@@ -234,6 +234,11 @@ pub struct RequestTabState {
     pub max_redirects: Option<usize>,
     pub max_redirects_text: String,
     pub encode_url: Option<bool>,
+    /// Variables saved with this request (request scope). Edited from the
+    /// saved request; carried so a send resolves them.
+    pub request_vars: Vec<rustman_core::domain::environment::EnvVariable>,
+    /// The folder the saved request sits in, for folder-scope variables.
+    pub saved_group_id: Option<String>,
 }
 
 /// Identifies the field an edit targets, so a run of keystrokes in one field
@@ -379,8 +384,13 @@ impl RequestTabState {
         };
         Request {
             id: self.id.clone().into(),
-            collection_id: String::new().into(),
-            group_id: None,
+            collection_id: self
+                .saved_as
+                .as_ref()
+                .map(|(c, _)| c.clone())
+                .unwrap_or_default()
+                .into(),
+            group_id: self.saved_group_id.clone().map(Into::into),
             sort_order: 0,
             name: self.title.clone(),
             method: self.method.clone(),
@@ -424,6 +434,7 @@ impl RequestTabState {
             follow_redirects: self.follow_redirects,
             max_redirects: self.max_redirects,
             encode_url: self.encode_url,
+            request_vars: self.request_vars.clone(),
         }
     }
 
@@ -544,6 +555,8 @@ impl RequestTabState {
             max_redirects: None,
             max_redirects_text: String::new(),
             encode_url: None,
+            request_vars: Vec::new(),
+            saved_group_id: None,
         }
     }
 
@@ -935,6 +948,8 @@ impl RequestTabState {
             max_redirects: req.max_redirects,
             max_redirects_text: req.max_redirects.map(|v| v.to_string()).unwrap_or_default(),
             encode_url: req.encode_url,
+            request_vars: req.request_vars.clone(),
+            saved_group_id: req.group_id.clone(),
             saved_as: Some((req.collection_id.clone(), req.id.clone())),
             ..Self::from_parts(EditorText {
                 url,
@@ -1014,6 +1029,8 @@ impl RequestTabState {
             max_redirects: snap.max_redirects,
             max_redirects_text: snap.max_redirects.map(|v| v.to_string()).unwrap_or_default(),
             encode_url: snap.encode_url,
+            request_vars: snap.request_vars,
+            saved_group_id: snap.saved_group_id,
             saved_as: snap.saved_as,
             active_request_tab: snap.active_request_tab,
             active_response_tab: snap.active_response_tab,
@@ -1518,6 +1535,10 @@ pub struct TabSnapshot {
     pub max_redirects: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encode_url: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_group_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub request_vars: Vec<rustman_core::domain::environment::EnvVariable>,
 }
 
 fn default_jwt_algo() -> String {
@@ -1559,6 +1580,8 @@ impl From<&RequestTabState> for TabSnapshot {
             follow_redirects: t.follow_redirects,
             max_redirects: t.max_redirects,
             encode_url: t.encode_url,
+            saved_group_id: t.saved_group_id.clone(),
+            request_vars: t.request_vars.clone(),
         }
     }
 }

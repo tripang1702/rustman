@@ -4,28 +4,19 @@ use std::net::IpAddr;
 use std::ops::Range;
 
 use crate::domain::environment::AppEnvironment;
+use crate::vars::VariableScope;
+pub use crate::vars::substitute_in;
 
 /// `text` with every `{{name}}` that `env` defines replaced by its value.
 /// Whitespace inside the braces is ignored; unknown names and unclosed
 /// braces stay literal. As in Postman, a name holds no braces, so a stray
 /// `{{` can't swallow the placeholder after it, and `{{{a}}}` is `{`, `a`'s
 /// value, then `}`.
+///
+/// This is the one-environment shortcut for [`substitute_in`]; a request
+/// resolving against every scope builds a [`VariableScope`] instead.
 pub fn substitute(text: &str, env: Option<&AppEnvironment>) -> String {
-    let Some(env) = env else {
-        return text.to_owned();
-    };
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some((span, name)) = next_placeholder(rest) {
-        out.push_str(&rest[..span.start]);
-        match env.variables.get(name) {
-            Some(value) => out.push_str(value),
-            None => out.push_str(&rest[span.clone()]),
-        }
-        rest = &rest[span.end..];
-    }
-    out.push_str(rest);
-    out
+    substitute_in(text, &VariableScope::from_env(env))
 }
 
 /// Whether `text` is only `{{name}}` placeholders, at least one, and
@@ -56,7 +47,7 @@ pub fn has_placeholder(text: &str) -> bool {
 }
 
 /// Where the first `{{name}}` in `text` is, and its name, trimmed.
-fn next_placeholder(text: &str) -> Option<(Range<usize>, &str)> {
+pub(crate) fn next_placeholder(text: &str) -> Option<(Range<usize>, &str)> {
     let mut from = 0;
     while let Some(i) = text[from..].find("{{") {
         let start = from + i;
@@ -77,7 +68,13 @@ fn next_placeholder(text: &str) -> Option<(Range<usize>, &str)> {
 /// Expansion has to come first because a variable may carry the scheme
 /// itself (`{{base}}/x` with `base = https://api.example.com`).
 pub fn resolve_url(raw_url: &str, env: Option<&AppEnvironment>) -> String {
-    let url = substitute(raw_url, env);
+    resolve_url_in(raw_url, &VariableScope::from_env(env))
+}
+
+/// The URL as sent against `scope`: [`resolve_url`]'s rules over every
+/// variable scope.
+pub fn resolve_url_in(raw_url: &str, scope: &VariableScope) -> String {
+    let url = substitute_in(raw_url, scope);
     let url = url.trim();
     if url.is_empty() {
         return String::new();
@@ -130,9 +127,13 @@ mod tests {
             name: "test".to_owned(),
             variables: vars
                 .iter()
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .map(|(k, v)| {
+                    crate::domain::environment::EnvVariable::new((*k).to_owned(), (*v).to_owned())
+                })
                 .collect(),
             is_active: true,
+            color: None,
+            parent_id: None,
         }
     }
 

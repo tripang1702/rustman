@@ -3,21 +3,65 @@
     {
       "id": "env-dev",
       "name": "Development",
-      "variables": {
-        "token": "dev-token",
-        "base_url": "http://localhost:8080"
-      },
-      "is_active": 0
+      "variables": [
+        {
+          "id": "env-dev-v0",
+          "key": "base_url",
+          "value": "http://localhost:8080",
+          "enabled": true,
+          "secret": false,
+          "kind": "string",
+          "description": ""
+        },
+        {
+          "id": "env-dev-v1",
+          "key": "token",
+          "value": "dev-token",
+          "enabled": true,
+          "secret": false,
+          "kind": "string",
+          "description": ""
+        }
+      ],
+      "is_active": 0,
+      "parent_id": null,
+      "color": null
     },
     {
       "id": "env-prod",
       "name": "Production",
-      "variables": {
-        "base_url": "https://api.example.com",
-        "empty": "",
-        "token": "{{vault_token}}"
-      },
-      "is_active": 1
+      "variables": [
+        {
+          "id": "env-prod-v0",
+          "key": "base_url",
+          "value": "https://api.example.com",
+          "enabled": true,
+          "secret": false,
+          "kind": "string",
+          "description": ""
+        },
+        {
+          "id": "env-prod-v1",
+          "key": "token",
+          "value": "{{vault_token}}",
+          "enabled": true,
+          "secret": false,
+          "kind": "string",
+          "description": ""
+        },
+        {
+          "id": "env-prod-v2",
+          "key": "empty",
+          "value": "",
+          "enabled": true,
+          "secret": false,
+          "kind": "string",
+          "description": ""
+        }
+      ],
+      "is_active": 1,
+      "parent_id": null,
+      "color": null
     }
   ]
 }

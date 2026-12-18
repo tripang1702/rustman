@@ -589,6 +589,8 @@ mod undo_key_tests {
             name: "dev".into(),
             variables: Default::default(),
             is_active: false,
+            color: None,
+            parent_id: None,
         };
         state.sidebar.undo = Some(Undo { seq: 1, item: Deleted::Environment { env, index: 0 } });
         let restores = |messages: &[Message]| messages.iter().any(|m| matches!(m, Message::Sidebar(SidebarMsg::UndoDelete)));

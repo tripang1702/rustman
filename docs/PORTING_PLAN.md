@@ -98,6 +98,15 @@ Files you will touch most, by concern:
 
 ## 3. Milestone 0 — Foundations
 
+> **Status (Dec 2026):** §0.1 `SendOptions` extension and §0.2 URL encoding
+> landed with M2 (see §5), and the variables part of §0.3/§0.4 landed with
+> M1 part 1 (see §4): `AppEnvironment`/`EnvVariable` with `color` and
+> `parent_id`, `Collection.variables`, `Group.variables`,
+> `SavedRequest.request_vars` (all additive, skipped when empty), and the
+> `environments_meta`/`collections_data`/`groups_data`/`global_variables`
+> migrations. The rest of §0.4 (auth, tags, description, examples) is still
+> to add with the milestones that use them.
+
 Everything below builds on these shared primitives. Land them first, in one
 or two PRs, so later milestones don't each invent their own.
 
@@ -231,6 +240,27 @@ store columns for collection-level or new tables need migrations.
 ---
 
 ## 4. Milestone 1 — Variable scopes, dynamic values, autocomplete
+
+> **Status (Dec 2026, part 1 — core resolver + storage, done):**
+> `AppEnvironment.variables` is now `Vec<EnvVariable>` (key/value/enabled/
+> secret/kind/description, plus `color`/`parent_id` on the environment),
+> with `decode_variables` reading the old `{key: value}` JSON. The resolver
+> lives in `rustman_core::vars` (`VariableScope`, `VariableLayer`,
+> `substitute_in`, `unresolved_names`, `reaches_self`) and is recursive with
+> a depth cap (`MAX_DEPTH = 10`) and cycle detection; `template::substitute`
+> and `resolve_url` are wrappers over it. Dynamic values are in
+> `rustman_core::dynamic::generate`. `Request::resolve_in`/
+> `SavedRequest::resolve_in` and `Runner::run_in`/`script::prepare_in`/
+> `run_tests_in` take a scope; the app (`AppState::scope_for`) and CLI
+> (`VariableScope::for_request`) build every layer (runtime > request >
+> folder > environment chain > collection > global > process env >
+> dynamic). Storage: migrations `environments_meta`, `collections_data`,
+> `groups_data`, `global_variables`; `Workspace.global_variables` and
+> `Change::SetGlobalVariables`; `Collection.variables`, `Group.variables`,
+> `SavedRequest.request_vars`. **Part 2 (UI): variables table with
+> type/secret/description, Vars tabs, autocomplete popup and undefined
+> tooltip still to do.** Typed JSON substitution stays deferred (string
+> interpolation only).
 
 **Bruno reference:** `variables/overview.md`, `variables/interpolation.md`,
 `testing/script/dynamic-variables.md`.

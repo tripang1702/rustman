@@ -32,9 +32,16 @@ mod tests {
             name: "test".to_owned(),
             variables: vars
                 .iter()
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .map(|(k, v)| {
+                    rustman_core::domain::environment::EnvVariable::new(
+                        (*k).to_owned(),
+                        (*v).to_owned(),
+                    )
+                })
                 .collect(),
             is_active: true,
+            color: None,
+            parent_id: None,
         }
     }
 

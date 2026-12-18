@@ -148,6 +148,8 @@ pub fn full_tab() -> TabSnapshot {
         follow_redirects: r.follow_redirects,
         max_redirects: r.max_redirects,
         encode_url: r.encode_url,
+        saved_group_id: r.group_id,
+        request_vars: r.request_vars,
     }
 }
 
@@ -186,6 +188,8 @@ pub fn scratch_tab() -> TabSnapshot {
         follow_redirects: None,
         max_redirects: None,
         encode_url: None,
+        saved_group_id: None,
+        request_vars: Vec::new(),
     }
 }
 

@@ -2,7 +2,6 @@
 //! and timestamps (so their serialized form can be compared byte-for-byte
 //! against golden files), JSON comparison helpers and self-cleaning temp dirs.
 
-use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -10,7 +9,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use rustman_core::domain::collection::{Collection, SavedRequest};
-use rustman_core::domain::environment::AppEnvironment;
+use rustman_core::domain::environment::{AppEnvironment, EnvVariable};
 use rustman_core::domain::group::{ImportedCollection, ImportedGroup};
 use rustman_core::domain::history::HistoryEntry;
 use rustman_core::domain::request::{
@@ -246,6 +245,7 @@ pub fn blank_request(id: &str, name: &str) -> SavedRequest {
         follow_redirects: None,
         max_redirects: None,
         encode_url: None,
+        request_vars: Vec::new(),
     }
 }
 
@@ -320,6 +320,7 @@ pub fn full_saved_request() -> SavedRequest {
         follow_redirects: None,
         max_redirects: None,
         encode_url: None,
+        request_vars: Vec::new(),
     }
 }
 
@@ -433,6 +434,7 @@ pub fn sample_collection() -> ImportedCollection {
             name: "Storefront API".into(),
             created_at: 1_785_000_000_000,
             source: None,
+            variables: Vec::new(),
         },
         requests: vec![root_first, root_second],
         groups: vec![
@@ -443,6 +445,7 @@ pub fn sample_collection() -> ImportedCollection {
                 name: "Catalog".into(),
                 sort_order: 0,
                 requests: vec![catalog_req],
+                variables: Vec::new(),
                 groups: vec![ImportedGroup {
                     id: "grp-products".into(),
                     parent_id: "grp-catalog".into(),
@@ -451,6 +454,7 @@ pub fn sample_collection() -> ImportedCollection {
                     sort_order: 0,
                     requests: vec![full, upload],
                     groups: Vec::new(),
+                    variables: Vec::new(),
                 }],
             },
             ImportedGroup {
@@ -461,6 +465,7 @@ pub fn sample_collection() -> ImportedCollection {
                 sort_order: 1,
                 requests: Vec::new(),
                 groups: Vec::new(),
+                variables: Vec::new(),
             },
         ],
     }
@@ -476,6 +481,7 @@ pub fn second_collection() -> ImportedCollection {
             name: "Auth service".into(),
             created_at: 1_785_000_100_000,
             source: None,
+            variables: Vec::new(),
         },
         requests: vec![req],
         groups: Vec::new(),
@@ -486,31 +492,46 @@ pub const GLOBAL_PRE_REQUEST_SCRIPT: &str = "env.set(\"run_id\", uuid())\n";
 pub const GLOBAL_TEST_SCRIPT: &str = "test(\"fast\", duration < 2000)\n";
 
 pub fn environments() -> Vec<AppEnvironment> {
-    let vars = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+    // Fixed ids so the environment golden is stable across runs.
+    let vars = |env: &str, pairs: &[(&str, &str)]| -> Vec<EnvVariable> {
         pairs
             .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .enumerate()
+            .map(|(i, (k, v))| EnvVariable {
+                id: format!("{env}-v{i}"),
+                ..EnvVariable::new((*k).to_owned(), (*v).to_owned())
+            })
             .collect()
     };
     vec![
         AppEnvironment {
             id: "env-dev".into(),
             name: "Development".into(),
-            variables: vars(&[
-                ("base_url", "http://localhost:8080"),
-                ("token", "dev-token"),
-            ]),
+            variables: vars(
+                "env-dev",
+                &[
+                    ("base_url", "http://localhost:8080"),
+                    ("token", "dev-token"),
+                ],
+            ),
             is_active: false,
+            color: None,
+            parent_id: None,
         },
         AppEnvironment {
             id: "env-prod".into(),
             name: "Production".into(),
-            variables: vars(&[
-                ("base_url", "https://api.example.com"),
-                ("token", "{{vault_token}}"),
-                ("empty", ""),
-            ]),
+            variables: vars(
+                "env-prod",
+                &[
+                    ("base_url", "https://api.example.com"),
+                    ("token", "{{vault_token}}"),
+                    ("empty", ""),
+                ],
+            ),
             is_active: true,
+            color: None,
+            parent_id: None,
         },
     ]
 }

@@ -373,8 +373,13 @@ pub fn import(json: &str) -> Result<ImportOutcome, String> {
         .then(|| AppEnvironment {
             id: uuid::Uuid::new_v4().to_string(),
             name: collection.collection.name.clone(),
-            variables: variables.into_iter().collect(),
+            variables: variables
+                .into_iter()
+                .map(|(key, value)| rustman_core::domain::environment::EnvVariable::new(key, value))
+                .collect(),
             is_active: false,
+            color: None,
+            parent_id: None,
         })
         .into_iter()
         .collect();
@@ -465,6 +470,7 @@ impl Importer {
             requests,
             groups,
             id,
+            variables: Vec::new(),
         }
     }
 
@@ -1211,7 +1217,7 @@ mod import_export_tests {
         let mut vars: Vec<(&str, &str)> = env
             .variables
             .iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .map(|v| (v.key.as_str(), v.value.as_str()))
             .collect();
         vars.sort_unstable();
         assert_eq!(
@@ -1225,10 +1231,12 @@ mod import_export_tests {
                 {"value": "keyless"}, "junk"]}"#,
         )
         .unwrap();
-        assert_eq!(
-            outcome.environments[0].variables,
-            [("n".to_owned(), "3".to_owned())].into()
-        );
+        let pairs: Vec<(&str, &str)> = outcome.environments[0]
+            .variables
+            .iter()
+            .map(|v| (v.key.as_str(), v.value.as_str()))
+            .collect();
+        assert_eq!(pairs, [("n", "3")]);
         let outcome = import(r#"{"info": {"name": "c"}, "item": [], "variable": {}}"#).unwrap();
         assert!(outcome.environments.is_empty());
     }

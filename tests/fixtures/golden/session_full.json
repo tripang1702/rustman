@@ -96,7 +96,8 @@
         "req-full"
       ],
       "active_request_tab": "Scripts",
-      "active_response_tab": "Tests"
+      "active_response_tab": "Tests",
+      "saved_group_id": "grp-products"
     },
     {
       "id": "tab-scratch",

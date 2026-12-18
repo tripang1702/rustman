@@ -85,7 +85,13 @@ pub(crate) fn load(data_dir: PathBuf) -> AppState {
         None
     });
     let writable = db.is_some() && storage_error.is_none();
-    let Workspace { collections, groups, requests: saved_requests, mut environments } = workspace.unwrap_or_default();
+    let Workspace {
+        collections,
+        groups,
+        requests: saved_requests,
+        mut environments,
+        global_variables,
+    } = workspace.unwrap_or_default();
     let mut requests: HashMap<String, Vec<SavedRequest>> =
         collections.iter().map(|c| (c.id.clone(), Vec::new())).collect();
     for request in saved_requests {
@@ -166,6 +172,7 @@ pub(crate) fn load(data_dir: PathBuf) -> AppState {
         requests,
         history,
         environments,
+        global_variables,
         http_client: std::cell::OnceCell::new(),
         store,
         _data_lock: data_lock,

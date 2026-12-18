@@ -1,18 +1,24 @@
 use rusqlite::{Connection, params};
 use rustman_core::domain::collection::{Collection, CollectionSource};
+use rustman_core::domain::environment::EnvVariable;
 
 use crate::error::{DbError, atomically};
 use crate::groups;
 use crate::rows::decode;
 
 pub(crate) fn all(conn: &Connection) -> Result<Vec<Collection>, DbError> {
-    let mut stmt = conn
-        .prepare("SELECT id, name, created_at, source FROM collections ORDER BY created_at ASC")?;
+    let mut stmt = conn.prepare(
+        "SELECT id, name, created_at, source, variables FROM collections ORDER BY created_at ASC",
+    )?;
     let rows = stmt.query_map([], |r| {
         let id: String = r.get(0)?;
         let source: Option<String> = r.get(3)?;
+        let variables: Option<String> = r.get(4)?;
         Ok(Collection {
             source: source.and_then(|json| decode(&json, "source of collection", &id)),
+            variables: variables
+                .and_then(|json| decode::<Vec<EnvVariable>>(&json, "variables of collection", &id))
+                .unwrap_or_default(),
             id,
             name: r.get(1)?,
             created_at: r.get(2)?,
@@ -23,24 +29,59 @@ pub(crate) fn all(conn: &Connection) -> Result<Vec<Collection>, DbError> {
 
 pub(crate) fn insert(conn: &Connection, c: &Collection) -> Result<(), DbError> {
     conn.execute(
-        "INSERT INTO collections (id, name, created_at, source) VALUES (?1, ?2, ?3, ?4)",
-        params![c.id, c.name, c.created_at, source_json(c.source.as_ref())?],
+        "INSERT INTO collections (id, name, created_at, source, variables) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            c.id,
+            c.name,
+            c.created_at,
+            source_json(c.source.as_ref())?,
+            variables_json(&c.variables)?
+        ],
     )?;
     Ok(())
 }
 
-/// Inserts `c`, or renames the collection with its id and sets its source.
+/// Inserts `c`, or renames the collection with its id and sets its source
+/// and variables.
 pub(crate) fn upsert(conn: &Connection, c: &Collection) -> Result<(), DbError> {
     conn.execute(
-        "INSERT INTO collections (id, name, created_at, source) VALUES (?1, ?2, ?3, ?4) \
-         ON CONFLICT(id) DO UPDATE SET name = excluded.name, source = excluded.source",
-        params![c.id, c.name, c.created_at, source_json(c.source.as_ref())?],
+        "INSERT INTO collections (id, name, created_at, source, variables) \
+         VALUES (?1, ?2, ?3, ?4, ?5) \
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, source = excluded.source, \
+             variables = excluded.variables",
+        params![
+            c.id,
+            c.name,
+            c.created_at,
+            source_json(c.source.as_ref())?,
+            variables_json(&c.variables)?
+        ],
     )?;
     Ok(())
 }
 
 fn source_json(source: Option<&CollectionSource>) -> Result<Option<String>, DbError> {
     Ok(source.map(serde_json::to_string).transpose()?)
+}
+
+fn variables_json(variables: &[EnvVariable]) -> Result<Option<String>, DbError> {
+    if variables.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::to_string(variables)?))
+}
+
+pub(crate) fn set_variables(
+    conn: &Connection,
+    id: &str,
+    variables: &[EnvVariable],
+) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE collections SET variables=?1 WHERE id=?2",
+        params![variables_json(variables)?, id],
+    )?;
+    Ok(())
 }
 
 pub(crate) fn rename(conn: &Connection, id: &str, name: &str) -> Result<(), DbError> {

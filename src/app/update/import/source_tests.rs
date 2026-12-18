@@ -42,12 +42,13 @@ fn serve_at_host(state: &mut AppState, response: Vec<u8>) -> std::thread::JoinHa
     state.environments = vec![AppEnvironment {
         id: "env".into(),
         name: "Local".into(),
-        variables: [
-            ("host".to_owned(), url.trim_start_matches("http://").to_owned()),
-            ("token".to_owned(), "t0k".to_owned()),
-        ]
-        .into(),
+        variables: vec![
+            crate::domain::environment::EnvVariable::new("host".to_owned(), url.trim_start_matches("http://").to_owned()),
+            crate::domain::environment::EnvVariable::new("token".to_owned(), "t0k".to_owned()),
+        ],
         is_active: true,
+        color: None,
+        parent_id: None,
     }];
     server
 }

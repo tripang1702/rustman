@@ -336,7 +336,7 @@ mod tests {
         }
         let [env] = state.environments.as_slice() else { panic!("{:?}", state.environments) };
         assert_eq!((env.name.as_str(), env.is_active), ("Shop", true), "the only environment is the active one");
-        assert_eq!(env.variables.get("base").map(String::as_str), Some("https://shop.example"));
+        assert_eq!(env.get("base"), Some("https://shop.example"));
         let _ = state.db();
         let reloaded = crate::app::boot::load(dir.path().to_path_buf());
         assert_eq!(reloaded.environments.len(), 1, "saved, and not added twice");

@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 
 use super::*;
 use crate::services::storage;
@@ -26,6 +25,7 @@ fn workspace(state: &mut AppState) -> (String, String) {
         name: "Acme API".into(),
         created_at: 0,
         source: None,
+        variables: Vec::new(),
     };
     storage::create_collection(db, &acme).unwrap();
     let users = Group::new("acme".into(), true, "Users".into(), 0);
@@ -167,8 +167,10 @@ fn an_undone_environment_comes_back_with_its_values_and_active_state() {
         let env = AppEnvironment {
             id: id.into(),
             name: id.into(),
-            variables: HashMap::from([("token".to_owned(), format!("{id}-secret"))]),
+            variables: vec![crate::domain::environment::EnvVariable::new("token".to_owned(), format!("{id}-secret"))],
             is_active: active,
+            color: None,
+            parent_id: None,
         };
         storage::save_environment(&state.db(), &env).unwrap();
         state.environments.push(env);
@@ -178,10 +180,10 @@ fn an_undone_environment_comes_back_with_its_values_and_active_state() {
     let _ = send(&mut state, SidebarMsg::UndoDelete);
     let ids: Vec<&str> = state.environments.iter().map(|e| e.id.as_str()).collect();
     assert_eq!(ids, ["dev", "prod"]);
-    assert_eq!(state.environments[0].variables["token"], "dev-secret");
+    assert_eq!(state.environments[0].get("token"), Some("dev-secret"));
     assert!(state.environments[1].is_active);
     let stored = storage::get_environments(&state.db()).unwrap();
-    assert!(stored.iter().any(|e| e.id == "dev" && e.variables["token"] == "dev-secret"));
+    assert!(stored.iter().any(|e| e.id == "dev" && e.get("token") == Some("dev-secret")));
 }
 
 #[test]

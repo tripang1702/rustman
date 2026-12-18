@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
 
-use rustman_core::domain::environment::AppEnvironment;
+use rustman_core::domain::environment::{AppEnvironment, EnvVariable};
 use rustman_core::domain::group::ImportedCollection;
 use rustman_core::domain::model::Scripts;
 use rustman_core::store::{SessionStore, Workspace, WorkspaceStore};
+
 use rustman_formats::import::{ImportOutcome, import_collection};
 use rustman_store::SqliteStore;
 use serde::Deserialize;
@@ -20,6 +21,14 @@ pub(crate) struct Loaded {
     /// lives for the whole run, so what one request's scripts set, the next
     /// one reads.
     pub(crate) env: AppEnvironment,
+    /// The `--var` pairs, as the highest-precedence runtime layer: they
+    /// override what a script sets, the same as typing them in for every
+    /// request.
+    pub(crate) runtime: std::collections::BTreeMap<String, String>,
+    /// The saved workspace's global variables, or none for a collection file.
+    pub(crate) global_variables: std::collections::BTreeMap<String, String>,
+    /// The saved workspace's environments, for `--env`'s parent chain.
+    pub(crate) all_envs: Vec<AppEnvironment>,
 }
 
 pub(crate) fn load(options: &RunOptions) -> Result<Loaded, String> {
@@ -43,18 +52,35 @@ pub(crate) fn load(options: &RunOptions) -> Result<Loaded, String> {
         _ => AppEnvironment {
             id: "rustman-cli".to_owned(),
             name: "rustman-cli".to_owned(),
-            variables: Default::default(),
+            variables: Vec::new(),
             is_active: true,
+            color: None,
+            parent_id: None,
         },
     };
-    for (key, value) in outcome.environments.into_iter().flat_map(|e| e.variables) {
-        env.variables.entry(key).or_insert(value);
+    for var in outcome.environments.into_iter().flat_map(|e| e.variables) {
+        if env.get(var.key.trim()).is_none() {
+            env.variables.push(EnvVariable::new(var.key, var.value));
+        }
     }
-    env.variables.extend(options.vars.iter().cloned());
+    for (key, value) in &options.vars {
+        env.set(key, value.clone());
+    }
+    let runtime: std::collections::BTreeMap<String, String> =
+        options.vars.iter().cloned().collect();
+    let global_variables = workspace
+        .map(|ws| ws.global_variables.clone())
+        .unwrap_or_default();
+    let all_envs = workspace
+        .map(|ws| ws.environments.clone())
+        .unwrap_or_default();
     Ok(Loaded {
         collections: outcome.collections,
         global,
         env,
+        runtime,
+        global_variables,
+        all_envs,
     })
 }
 

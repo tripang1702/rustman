@@ -12,6 +12,7 @@ use crate::domain::environment::AppEnvironment;
 use crate::domain::model::{BodyKind, Request};
 use crate::domain::request::KeyValue;
 use crate::domain::response::HttpResponse;
+use crate::vars::{VariableLayer, VariableScope};
 
 /// What a script can read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -163,11 +164,18 @@ impl ScriptInput {
     /// What a pre-request script reads: the request about to be resolved,
     /// so `{{variables}}` are still unfilled, and the body it would send.
     pub fn pre_request(request: &Request, env: Option<&AppEnvironment>) -> Self {
+        Self::pre_request_in(request, &VariableScope::from_env(env))
+    }
+
+    /// [`ScriptInput::pre_request`] with every variable scope the request
+    /// resolves against: `collection`, `folder`, `request` and `runtime`
+    /// layers, plus the environment named `env`.
+    pub fn pre_request_in(request: &Request, scope: &VariableScope) -> Self {
         Self {
-            env: env_pairs(env),
+            env: scope_pairs(scope),
             headers: enabled_pairs(&request.headers),
             cookies: cookie_pairs(request),
-            body: request.resolve(None).body.sent_text(),
+            body: request.resolve_in(scope).body.sent_text(),
             url: request.url.clone(),
             response: None,
         }
@@ -176,7 +184,12 @@ impl ScriptInput {
     /// Test scripts read the response's headers, but the request's body and
     /// URL as `env` fills them in: `body()` answers "what did I send".
     pub fn test(request: &Request, env: Option<&AppEnvironment>, response: &HttpResponse) -> Self {
-        Sent::of(request, env).input(request, env, response)
+        Self::test_in(request, &VariableScope::from_env(env), response)
+    }
+
+    /// [`ScriptInput::test`] with every variable scope.
+    pub fn test_in(request: &Request, scope: &VariableScope, response: &HttpResponse) -> Self {
+        Sent::of(request, scope).input(request, scope, response)
     }
 }
 
@@ -187,8 +200,8 @@ struct Sent {
 }
 
 impl Sent {
-    fn of(request: &Request, env: Option<&AppEnvironment>) -> Self {
-        let resolved = request.resolve(env);
+    fn of(request: &Request, scope: &VariableScope) -> Self {
+        let resolved = request.resolve_in(scope);
         Self {
             url: resolved.full_url(),
             body: resolved.body.sent_text(),
@@ -198,11 +211,11 @@ impl Sent {
     fn input(
         &self,
         request: &Request,
-        env: Option<&AppEnvironment>,
+        scope: &VariableScope,
         response: &HttpResponse,
     ) -> ScriptInput {
         ScriptInput {
-            env: env_pairs(env),
+            env: scope_pairs(scope),
             headers: response
                 .headers
                 .iter()
@@ -228,7 +241,21 @@ pub fn prepare(
     request: &mut Request,
     env: Option<&mut AppEnvironment>,
 ) -> ScriptsOutcome {
-    let outcome = run_pre_request(host, global, request, env);
+    let scope = VariableScope::from_env(env.as_deref());
+    prepare_in(host, global, request, &scope, env)
+}
+
+/// [`prepare`] with the request's other variable scopes. Scripts see those
+/// layers in `ScriptInput::env` and `{{variables}}` resolve against them;
+/// `set_env` still writes to `env` only.
+pub fn prepare_in(
+    host: &impl ScriptHost,
+    global: &str,
+    request: &mut Request,
+    scope: &VariableScope,
+    env: Option<&mut AppEnvironment>,
+) -> ScriptsOutcome {
+    let outcome = run_pre_request(host, global, request, scope, env);
     if outcome.error.is_none() {
         outcome.apply_to(request);
     }
@@ -241,6 +268,7 @@ fn run_pre_request(
     host: &impl ScriptHost,
     global: &str,
     request: &Request,
+    scope: &VariableScope,
     env: Option<&mut AppEnvironment>,
 ) -> ScriptsOutcome {
     let scripts = [
@@ -252,11 +280,11 @@ fn run_pre_request(
     ];
     run_scripts(host, &scripts, env, |done, env| {
         if done.headers.is_empty() && done.body.is_none() {
-            return ScriptInput::pre_request(request, env);
+            return ScriptInput::pre_request_in(request, &with_env(scope, env));
         }
         let mut so_far = request.clone();
         done.apply_to(&mut so_far);
-        ScriptInput::pre_request(&so_far, env)
+        ScriptInput::pre_request_in(&so_far, &with_env(scope, env))
     })
 }
 
@@ -269,15 +297,67 @@ pub fn run_tests(
     response: &HttpResponse,
     env: Option<&mut AppEnvironment>,
 ) -> ScriptsOutcome {
+    run_tests_in(
+        host,
+        global,
+        request,
+        response,
+        &VariableScope::from_env(env.as_deref()),
+        env,
+    )
+}
+
+/// [`run_tests`] with the request's other variable scopes.
+pub fn run_tests_in(
+    host: &impl ScriptHost,
+    global: &str,
+    request: &Request,
+    response: &HttpResponse,
+    scope: &VariableScope,
+    env: Option<&mut AppEnvironment>,
+) -> ScriptsOutcome {
     let scripts = [
         (ScriptSource::GlobalTest, global),
         (ScriptSource::Test, request.scripts.test.as_str()),
     ];
     // As sent, before a test script changes a variable it was sent with.
-    let sent = Sent::of(request, env.as_deref());
+    let sent = Sent::of(request, &with_env(scope, env.as_deref()));
     run_scripts(host, &scripts, env, |_, env| {
-        sent.input(request, env, response)
+        sent.input(request, &with_env(scope, env), response)
     })
+}
+
+/// `scope` with `env` as its current environment: the top `Environment`
+/// layer (the environment itself, with its ancestors below it) is replaced
+/// with `env`'s rows, so a script's `set_env` is what resolves next. With
+/// no `env`, no environment layer applies.
+pub fn with_env(scope: &VariableScope, env: Option<&AppEnvironment>) -> VariableScope {
+    let mut layers = scope.layers.clone();
+    let top_env = layers
+        .iter()
+        .rposition(|l| matches!(l, VariableLayer::Environment(_)));
+    match (top_env, env) {
+        (Some(i), Some(env)) => layers[i] = VariableLayer::Environment(env.variables.clone()),
+        (None, Some(env)) => {
+            // No environment layer yet: put it where environments belong,
+            // after process/global/collection and before folders, request
+            // and runtime.
+            let at = layers
+                .iter()
+                .position(|l| {
+                    matches!(
+                        l,
+                        VariableLayer::Folder(_)
+                            | VariableLayer::Request(_)
+                            | VariableLayer::Runtime(_)
+                    )
+                })
+                .unwrap_or(layers.len());
+            layers.insert(at, VariableLayer::Environment(env.variables.clone()));
+        }
+        (_, None) => layers.retain(|l| !matches!(l, VariableLayer::Environment(_))),
+    }
+    VariableScope { layers }
 }
 
 /// Runs the non-blank `scripts` in order until one fails, each with the
@@ -302,7 +382,7 @@ fn run_scripts(
             match effect {
                 Effect::SetEnv { name, value } => {
                     if let Some(env) = env.as_deref_mut() {
-                        env.variables.insert(name, value);
+                        env.set(&name, value);
                         outcome.env_changed = true;
                     }
                 }
@@ -319,14 +399,36 @@ fn run_scripts(
     outcome
 }
 
-fn env_pairs(env: Option<&AppEnvironment>) -> Vec<(String, String)> {
-    env.map(|e| {
-        e.variables
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect()
-    })
-    .unwrap_or_default()
+/// Every variable a script reads in `env()`: all scopes merged, the highest
+/// layer winning, in scope order with no repeated names.
+fn scope_pairs(scope: &VariableScope) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for layer in scope.layers.iter().rev() {
+        let names: Vec<String> = match layer {
+            VariableLayer::Runtime(map) | VariableLayer::Global(map) => {
+                map.keys().cloned().collect()
+            }
+            VariableLayer::Request(rows)
+            | VariableLayer::Folder(rows)
+            | VariableLayer::Environment(rows)
+            | VariableLayer::Collection(rows) => rows
+                .iter()
+                .filter(|v| v.enabled && !v.key.trim().is_empty())
+                .map(|v| v.key.trim().to_owned())
+                .collect(),
+            VariableLayer::ProcessEnv => Vec::new(),
+        };
+        for name in names {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            if let Some(value) = layer.get(&name) {
+                pairs.push((name, value));
+            }
+        }
+    }
+    pairs
 }
 
 fn enabled_pairs(rows: &[KeyValue]) -> Vec<(String, String)> {
@@ -397,8 +499,13 @@ pub(crate) mod tests {
         AppEnvironment {
             id: "e".into(),
             name: "e".into(),
-            variables: [("token".to_owned(), "old".to_owned())].into(),
+            variables: vec![crate::domain::environment::EnvVariable::new(
+                "token".into(),
+                "old".into(),
+            )],
             is_active: true,
+            color: None,
+            parent_id: None,
         }
     }
 
@@ -522,8 +629,7 @@ pub(crate) mod tests {
         sent.body.kind = BodyKind::Json;
         sent.body.text = "{\"token\": \"{{token}}\"}".into();
         let mut env = env();
-        env.variables
-            .insert("host".into(), "api.example.com".into());
+        env.set("host", "api.example.com".into());
 
         run_tests(
             &host,
@@ -558,7 +664,13 @@ pub(crate) mod tests {
         };
         let mut env = env();
 
-        let outcome = run_pre_request(&host, "global", &request("own", ""), Some(&mut env));
+        let outcome = run_pre_request(
+            &host,
+            "global",
+            &request("own", ""),
+            &VariableScope::empty(),
+            Some(&mut env),
+        );
 
         let inputs = host.inputs.borrow();
         let (_, own) = &inputs[1];
@@ -577,7 +689,7 @@ pub(crate) mod tests {
                 text: "hi".into()
             }]
         );
-        assert_eq!(env.variables["token"], "new");
+        assert_eq!(env.get("token"), Some("new"));
     }
 
     #[test]
@@ -588,7 +700,13 @@ pub(crate) mod tests {
         };
         let mut env = env();
 
-        let outcome = run_pre_request(&host, "global", &request("fail", ""), Some(&mut env));
+        let outcome = run_pre_request(
+            &host,
+            "global",
+            &request("fail", ""),
+            &VariableScope::empty(),
+            Some(&mut env),
+        );
         assert_eq!(
             outcome.error.as_deref(),
             Some("Pre-request script error: line 1: boom")
@@ -645,7 +763,13 @@ pub(crate) mod tests {
             effects: vec![("own", vec![set_env("token", "new")])],
             ..FakeHost::default()
         };
-        let outcome = run_pre_request(&host, "  \n", &request("own", ""), None);
+        let outcome = run_pre_request(
+            &host,
+            "  \n",
+            &request("own", ""),
+            &VariableScope::empty(),
+            None,
+        );
         assert_eq!(host.inputs.borrow().len(), 1);
         assert!(!outcome.env_changed);
     }

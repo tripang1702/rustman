@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
+use super::environment::EnvVariable;
 use super::request::{ApiKeyLocation, AuthType, BodyType, FormField, HttpMethod, KeyValue};
 
 fn default_jwt_algo() -> String {
@@ -19,6 +20,9 @@ pub struct Collection {
     /// fetched again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<CollectionSource>,
+    /// Variables that apply to every request in the collection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<EnvVariable>,
 }
 
 /// The document a collection was imported from, and what the last fetch of
@@ -74,6 +78,7 @@ impl Collection {
             name,
             created_at: crate::time::now_millis(),
             source: None,
+            variables: Vec::new(),
         }
     }
 }
@@ -128,6 +133,9 @@ pub struct SavedRequest {
     /// Percent-encode the URL before sending (Bruno's `encodeUrl`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encode_url: Option<bool>,
+    /// Variables that apply to this request only (`{{name}}`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub request_vars: Vec<EnvVariable>,
 }
 
 impl SavedRequest {
@@ -186,6 +194,7 @@ impl SavedRequest {
             follow_redirects: None,
             max_redirects: None,
             encode_url: None,
+            request_vars: Vec::new(),
         }
     }
 }

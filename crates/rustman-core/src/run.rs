@@ -12,7 +12,8 @@ use crate::domain::headers::Headers;
 use crate::domain::model::{Request, Scripts};
 use crate::domain::resolved::ResolvedRequest;
 use crate::domain::response::{HttpResponse, Redirect};
-use crate::script::{ScriptHost, ScriptsOutcome, prepare, run_tests};
+use crate::script::{ScriptHost, ScriptsOutcome, prepare_in, run_tests_in, with_env};
+use crate::vars::VariableScope;
 
 /// Redirects followed before giving up, when a request doesn't set a limit.
 pub const DEFAULT_MAX_REDIRECTS: usize = 10;
@@ -207,11 +208,34 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
         &self,
         host: &impl ScriptHost,
         global: &Scripts,
+        request: Request,
+        env: Option<&mut AppEnvironment>,
+    ) -> Run {
+        self.run_in(host, global, request, &VariableScope::empty(), env)
+            .await
+    }
+
+    /// [`Runner::run`] with every variable scope the request resolves
+    /// against: `scope` carries the layers in precedence order (see
+    /// [`VariableScope::for_request`]), environment layers included, and
+    /// `env` is the environment `set_env` writes to and whose rows replace
+    /// the top environment layer of `scope`.
+    pub async fn run_in(
+        &self,
+        host: &impl ScriptHost,
+        global: &Scripts,
         mut request: Request,
+        scope: &VariableScope,
         mut env: Option<&mut AppEnvironment>,
     ) -> Run {
-        let pre_request = prepare(host, &global.pre_request, &mut request, env.as_deref_mut());
-        let sent = request.resolve(env.as_deref());
+        let pre_request = prepare_in(
+            host,
+            &global.pre_request,
+            &mut request,
+            scope,
+            env.as_deref_mut(),
+        );
+        let sent = request.resolve_in(&with_env(scope, env.as_deref()));
         let url = sent.full_url();
         if pre_request.error.is_some() {
             return Run {
@@ -224,7 +248,7 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
         }
         let options = self.options_for(&request);
         let response = HttpResponse::from(self.execute_with(sent, options).await);
-        let tests = run_tests(host, &global.test, &request, &response, env);
+        let tests = run_tests_in(host, &global.test, &request, &response, scope, env);
         Run {
             request,
             url,
@@ -590,7 +614,7 @@ mod tests {
             }]
         );
         assert!(run.pre_request.env_changed);
-        assert_eq!(env.variables["token"], "new");
+        assert_eq!(env.get("token"), Some("new"));
     }
 
     #[test]
@@ -607,7 +631,7 @@ mod tests {
 
         let run = block_on(runner.run(&host, &Scripts::default(), request, Some(&mut env)));
 
-        assert_eq!(env.variables["token"], "after");
+        assert_eq!(env.get("token"), Some("after"));
         assert_eq!(*runner.transport.sent.borrow(), [run.url.as_str()]);
     }
 

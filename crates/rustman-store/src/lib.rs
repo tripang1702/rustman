@@ -12,6 +12,7 @@ mod collections;
 mod data_dir;
 mod environments;
 mod error;
+mod globals;
 mod groups;
 mod history;
 mod requests;
@@ -65,6 +66,15 @@ pub fn update_collection(conn: &Connection, id: &str, name: &str) -> Result<(), 
     reported(collections::rename(conn, id, name))
 }
 
+/// Replaces a collection's variables.
+pub fn update_collection_variables(
+    conn: &Connection,
+    id: &str,
+    variables: &[rustman_core::domain::environment::EnvVariable],
+) -> Result<(), String> {
+    reported(collections::set_variables(conn, id, variables))
+}
+
 /// Deletes a collection with every group and request inside it.
 pub fn delete_collection(conn: &Connection, id: &str) -> Result<(), String> {
     reported(collections::delete(conn, id))
@@ -83,6 +93,15 @@ pub fn create_group(conn: &Connection, g: &Group) -> Result<(), String> {
 /// Renames a group.
 pub fn update_group(conn: &Connection, id: &str, name: &str) -> Result<(), String> {
     reported(groups::rename(conn, id, name))
+}
+
+/// Replaces a folder's variables.
+pub fn update_group_variables(
+    conn: &Connection,
+    id: &str,
+    variables: &[rustman_core::domain::environment::EnvVariable],
+) -> Result<(), String> {
+    reported(groups::set_variables(conn, id, variables))
 }
 
 /// Moves a group under a new parent at a new position, in one write.
@@ -126,6 +145,21 @@ pub fn set_active_environment(conn: &Connection, id: Option<&str>) -> Result<(),
 /// Deletes an environment.
 pub fn delete_environment(conn: &Connection, id: &str) -> Result<(), String> {
     reported(environments::delete(conn, id))
+}
+
+/// Every workspace-wide variable, by key.
+pub fn get_global_variables(
+    conn: &Connection,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    reported(globals::all(conn))
+}
+
+/// Replaces the whole set of workspace-wide variables.
+pub fn set_global_variables(
+    conn: &Connection,
+    map: &std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    reported(globals::replace(conn, map))
 }
 
 /// The newest history entries, newest first. Unreadable rows are skipped.

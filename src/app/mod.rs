@@ -87,6 +87,8 @@ pub struct AppState {
     pub requests: HashMap<String, Vec<SavedRequest>>,
     pub history: Vec<HistorySummary>,
     pub environments: Vec<AppEnvironment>,
+    /// Workspace-wide variables, the lowest file scope (below collection).
+    pub global_variables: std::collections::BTreeMap<String, String>,
     pub http_client: OnceCell<reqwest::Client>,
     /// The storage thread; `None` when the database couldn't be opened.
     pub store: Option<store::Store>,
@@ -245,6 +247,63 @@ impl AppState {
 
     pub(crate) fn active_env(&self) -> Option<&AppEnvironment> {
         self.environments.iter().find(|e| e.is_active)
+    }
+
+    /// Every variable layer a request resolves against, lowest first:
+    /// process env, global, the request's collection, the environment chain
+    /// from root ancestor to `env` itself, the request's folders from
+    /// outermost to innermost, and the request's own variables on top.
+    pub(crate) fn scope_for(
+        &self,
+        request: &rustman_core::domain::model::Request,
+        env: Option<&AppEnvironment>,
+    ) -> rustman_core::vars::VariableScope {
+        use rustman_core::vars::{VariableLayer, VariableScope};
+        let mut scope = VariableScope::empty();
+        scope.push(VariableLayer::ProcessEnv);
+        if !self.global_variables.is_empty() {
+            scope.push(VariableLayer::Global(self.global_variables.clone()));
+        }
+        if let Some(collection) = self
+            .collections
+            .iter()
+            .find(|c| c.id == request.collection_id.as_str())
+            && !collection.variables.is_empty()
+        {
+            scope.push(VariableLayer::Collection(collection.variables.clone()));
+        }
+        if let Some(env) = env {
+            // Parent chain, root ancestor first, the environment itself last.
+            for e in env.chain(&self.environments) {
+                scope.push(VariableLayer::Environment(e.variables.clone()));
+            }
+        }
+        // Folders from outermost to innermost, each its own layer so the
+        // nearest one wins.
+        if let Some(group_id) = request.group_id.as_ref().map(|g| g.as_str()) {
+            let mut chain: Vec<&crate::domain::group::Group> = Vec::new();
+            let mut current = Some(group_id.to_owned());
+            let mut seen = std::collections::HashSet::new();
+            while let Some(id) = current {
+                if !seen.insert(id.clone()) {
+                    break;
+                }
+                let Some(group) = self.groups.iter().find(|g| g.id == id) else {
+                    break;
+                };
+                chain.push(group);
+                current = (!group.parent_is_collection).then(|| group.parent_id.clone());
+            }
+            for group in chain.into_iter().rev() {
+                if !group.variables.is_empty() {
+                    scope.push(VariableLayer::Folder(group.variables.clone()));
+                }
+            }
+        }
+        if !request.request_vars.is_empty() {
+            scope.push(VariableLayer::Request(request.request_vars.clone()));
+        }
+        scope
     }
 
     /// Queues `changes` on the storage thread, as one transaction.

@@ -1,5 +1,5 @@
 use iced::Task;
-use rustman_core::script::run_tests;
+use rustman_core::script::run_tests_in;
 use rustman_core::store::HistoryStore;
 
 use crate::app::AppState;
@@ -88,11 +88,12 @@ pub(super) fn handle(state: &mut AppState, msg: AppMsg) -> Task<Message> {
             tab.set_response(response, timeout_ms);
 
             let global_test_script = state.global_test_editor.text();
+            let scope = state.scope_for(&request, state.environments.iter().find(|e| Some(&e.id) == env_id.as_ref()));
             let env = state.environments.iter_mut().find(|e| Some(&e.id) == env_id.as_ref());
             let Some(response) = state.tabs.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.response.as_ref()) else {
                 return Task::none();
             };
-            let scripts = run_tests(&Engine, &global_test_script, &request, response, env);
+            let scripts = run_tests_in(&Engine, &global_test_script, &request, response, &scope, env);
             save_env_changes(state, env_id.as_deref(), &scripts);
 
             // What was sent, under an id of its own: the tab's id would make
@@ -368,8 +369,10 @@ mod response_tests {
         AppEnvironment {
             id: id.into(),
             name: id.into(),
-            variables: [("token".to_owned(), "old".to_owned())].into(),
+            variables: vec![crate::domain::environment::EnvVariable::new("token".into(), "old".into())],
             is_active,
+            color: None,
+            parent_id: None,
         }
     }
 
@@ -423,8 +426,8 @@ mod response_tests {
         state.environments[0].is_active = false;
         state.environments[1].is_active = true;
         respond(&mut state, generation, request, Some("a"));
-        assert_eq!(state.environments[0].variables["token"], "new");
-        assert_eq!(state.environments[1].variables["token"], "old", "switched to after the send");
+        assert_eq!(state.environments[0].get("token"), Some("new"));
+        assert_eq!(state.environments[1].get("token"), Some("old"), "switched to after the send");
     }
 
     /// The test-script run on a response, which happens on the UI thread.
@@ -440,7 +443,7 @@ mod response_tests {
         for (label, script) in [("no scripts", ""), ("one global test", "test(\"g\", true)")] {
             let start = std::time::Instant::now();
             for _ in 0..runs {
-                std::hint::black_box(run_tests(&Engine, script, &request, &response, None));
+                std::hint::black_box(run_tests_in(&Engine, script, &request, &response, &rustman_core::vars::VariableScope::empty(), None));
             }
             println!("{label}: {:?} per response", start.elapsed() / runs);
         }

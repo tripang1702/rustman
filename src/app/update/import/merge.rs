@@ -263,6 +263,7 @@ mod tests {
             sort_order: 0,
             requests,
             groups: Vec::new(),
+            variables: Vec::new(),
         }
     }
 

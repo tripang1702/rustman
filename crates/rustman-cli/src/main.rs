@@ -125,9 +125,24 @@ fn run(options: &RunOptions) -> Result<usize, String> {
     let mut outcomes = Vec::with_capacity(requests.len());
     for saved in requests {
         let request = Request::from(saved.clone());
-        // Every run goes through `Runner::run`: its options_for layers the
-        // request's own timeout, redirects and URL encoding on `base`.
-        let run = runtime.block_on(runner.run(&host, &loaded.global, request, Some(&mut env)));
+        let collection = loaded
+            .collections
+            .iter()
+            .find(|c| c.collection.id == saved.collection_id)
+            .expect("request came from one of loaded.collections");
+        let scope = rustman_core::vars::VariableScope::for_request(
+            collection,
+            saved,
+            Some(&env),
+            &loaded.all_envs,
+            &loaded.global_variables,
+            &loaded.runtime,
+        );
+        // Every run goes through `Runner::run_in`: its options_for layers the
+        // request's own timeout, redirects and URL encoding on `base`, and
+        // the scope resolves collection, folder and request variables.
+        let run =
+            runtime.block_on(runner.run_in(&host, &loaded.global, request, &scope, Some(&mut env)));
         let outcome = Outcome::new(&saved.name, run);
         if !options.json {
             report::line(&mut out, &outcome).map_err(output_error)?;

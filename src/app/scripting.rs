@@ -43,9 +43,11 @@ mod tests {
             name: "Test".into(),
             variables: vars
                 .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .map(|(k, v)| crate::domain::environment::EnvVariable::new(k.to_string(), v.to_string()))
                 .collect(),
             is_active: true,
+            color: None,
+            parent_id: None,
         }
     }
 

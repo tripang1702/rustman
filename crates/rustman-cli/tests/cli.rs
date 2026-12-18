@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use rustman_core::domain::collection::{Collection, SavedRequest};
-use rustman_core::domain::environment::AppEnvironment;
+use rustman_core::domain::environment::{AppEnvironment, EnvVariable};
 use rustman_core::domain::group::ImportedCollection;
 use rustman_core::domain::request::{HttpMethod, KeyValue};
 use rustman_core::store::{Change, SessionStore, WorkspaceStore};
@@ -80,6 +80,7 @@ fn collection() -> (Collection, Vec<SavedRequest>) {
         name: "Shop".into(),
         created_at: 0,
         source: None,
+        variables: Vec::new(),
     };
     let requests = vec![
         request(&collection, "Healthy", "/ok", 0),
@@ -197,12 +198,13 @@ fn saved_workspace(data_dir: &Path, base: &str) {
     let env = AppEnvironment {
         id: "env-staging".into(),
         name: "Staging".into(),
-        variables: [
-            ("base".to_owned(), base.to_owned()),
-            ("token".to_owned(), "from-env".to_owned()),
-        ]
-        .into(),
+        variables: vec![
+            EnvVariable::new("base".to_owned(), base.to_owned()),
+            EnvVariable::new("token".to_owned(), "from-env".to_owned()),
+        ],
         is_active: false,
+        color: None,
+        parent_id: None,
     };
     let mut changes = vec![
         Change::PutCollection(collection),
@@ -242,6 +244,123 @@ fn a_saved_collection_runs_with_a_saved_environment() {
     assert!(
         heads[0].to_ascii_lowercase().contains("x-token: from-env"),
         "{heads:?}"
+    );
+}
+
+fn header(key: &str, value: &str) -> KeyValue {
+    KeyValue {
+        id: key.into(),
+        key: key.into(),
+        value: value.into(),
+        enabled: true,
+    }
+}
+
+/// A saved workspace where every scope defines `level`/`over`/`from_*`
+/// (collection, folder, parent and child environments, request, global),
+/// and one request `Healthy` that sends them all.
+fn scoped_workspace(dir: &TempDir, host: &str) {
+    use rustman_core::domain::group::Group;
+    let (mut collection, requests) = collection();
+    collection.variables = vec![
+        EnvVariable::new("host".into(), host.to_owned()),
+        EnvVariable::new("level".into(), "collection".into()),
+        EnvVariable::new("from_collection".into(), "col".into()),
+    ];
+    let mut scoped = requests[0].clone();
+    scoped.url =
+        "http://{{host}}/{{from_collection}}/{{from_folder}}/{{from_parent}}/{{from_request}}"
+            .into();
+    scoped.params.clear();
+    scoped.headers = vec![
+        header("X-Level", "{{level}}"),
+        header("X-Global", "{{from_global}}"),
+        header("X-Over", "{{over}}"),
+    ];
+    scoped.group_id = Some("grp-folder".into());
+    scoped.request_vars = vec![EnvVariable::new("from_request".into(), "req".into())];
+    let folder = Group {
+        id: "grp-folder".into(),
+        parent_id: "col-cli".into(),
+        parent_is_collection: true,
+        name: "Folder".into(),
+        sort_order: 0,
+        variables: vec![
+            EnvVariable::new("from_folder".into(), "folder".into()),
+            EnvVariable::new("over".into(), "folder".into()),
+        ],
+    };
+    let env = |id: &str, name: &str, vars: Vec<EnvVariable>, parent: Option<&str>| AppEnvironment {
+        id: id.into(),
+        name: name.into(),
+        variables: vars,
+        is_active: false,
+        color: None,
+        parent_id: parent.map(str::to_owned),
+    };
+    let changes = vec![
+        Change::PutCollection(collection),
+        Change::AddGroup(folder),
+        Change::PutRequest(Box::new(scoped)),
+        Change::PutEnvironment(env(
+            "env-parent",
+            "Parent",
+            vec![
+                EnvVariable::new("from_parent".into(), "parent".into()),
+                EnvVariable::new("over".into(), "parent".into()),
+            ],
+            None,
+        )),
+        Change::PutEnvironment(env(
+            "env-child",
+            "Child",
+            vec![EnvVariable::new("level".into(), "env".into())],
+            Some("env-parent"),
+        )),
+        Change::SetGlobalVariables(std::collections::BTreeMap::from([(
+            "from_global".to_owned(),
+            "glob".to_owned(),
+        )])),
+    ];
+    SqliteStore::open(dir.path())
+        .unwrap()
+        .apply(&changes)
+        .unwrap();
+}
+
+#[test]
+fn every_saved_scope_resolves_and_the_nearest_layer_wins() {
+    let dir = TempDir::new("cli-scopes");
+    let (base, server) = serve();
+    scoped_workspace(&dir, base.trim_start_matches("http://"));
+    let data_dir = dir.path().to_string_lossy().into_owned();
+    let output = cli(&[
+        "run",
+        "Shop",
+        "--data-dir",
+        &data_dir,
+        "--env",
+        "Child",
+        "--request",
+        "Healthy",
+        "--var",
+        "over=cli",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let wire = heads(&server).remove(0);
+    let lower = wire.to_ascii_lowercase();
+    assert!(
+        wire.starts_with("GET /col/folder/parent/req HTTP/1.1"),
+        "collection > folder > parent env > request scopes: {wire}"
+    );
+    assert!(
+        lower.contains("x-level: env\r\n"),
+        "environment beats collection/folder: {wire}"
+    );
+    assert!(lower.contains("x-global: glob\r\n"), "{wire}");
+    assert!(
+        lower.contains("x-over: cli\r\n"),
+        "--var is the runtime override: {wire}"
     );
 }
 

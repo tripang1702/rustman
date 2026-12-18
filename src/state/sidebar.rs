@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use crate::domain::collection::SavedRequest;
-use crate::domain::environment::AppEnvironment;
+use crate::domain::environment::{AppEnvironment, EnvVariable};
 use crate::domain::group::ImportedCollection;
 use crate::domain::request::KeyValue;
 use crate::message::SidebarPanel;
@@ -245,17 +245,22 @@ impl SidebarState {
             if key.is_empty() || !seen.insert(key.to_owned()) {
                 return true;
             }
-            env.variables.get(key).inspect(|stored| row.value.clone_from(stored)).is_some()
+            env.get(key).map(|stored| row.value = stored.to_owned()).is_some()
         });
-        let added = variable_rows(env.variables.iter().filter(|(key, _)| !seen.contains(key.as_str())));
+        let added = variable_rows(env.variables.iter().filter(|v| v.enabled && !seen.contains(v.key.trim())));
         self.env_edit_rows.extend(added);
     }
 }
 
 /// Editor rows for `variables`, sorted by name.
-pub fn variable_rows<'a>(variables: impl Iterator<Item = (&'a String, &'a String)>) -> Vec<KeyValue> {
+pub fn variable_rows<'a>(variables: impl Iterator<Item = &'a EnvVariable>) -> Vec<KeyValue> {
     let mut rows: Vec<KeyValue> = variables
-        .map(|(key, value)| KeyValue { key: key.clone(), value: value.clone(), ..KeyValue::new_empty() })
+        .map(|v| KeyValue {
+            id: if v.id.is_empty() { KeyValue::new_empty().id } else { v.id.clone() },
+            key: v.key.clone(),
+            value: v.value.clone(),
+            enabled: v.enabled,
+        })
         .collect();
     rows.sort_by(|a, b| a.key.cmp(&b.key));
     rows

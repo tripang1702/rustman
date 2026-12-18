@@ -261,6 +261,7 @@ fn make_synthetic(dir: &Path) -> String {
         name: "Synthetic".to_owned(),
         created_at: 1,
         source: None,
+        variables: Vec::new(),
     };
     conn.execute_batch("BEGIN").unwrap();
     storage::create_collection(&conn, &col).unwrap();
@@ -272,6 +273,7 @@ fn make_synthetic(dir: &Path) -> String {
             parent_is_collection: true,
             name: format!("Folder {f}"),
             sort_order: f as i64,
+            variables: Vec::new(),
         };
         storage::create_group(&conn, &group).unwrap();
         for i in (f..SYNTH_REQUESTS).step_by(SYNTH_FOLDERS) {

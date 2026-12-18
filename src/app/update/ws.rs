@@ -126,8 +126,10 @@ mod tests {
         state.environments = vec![crate::domain::environment::AppEnvironment {
             id: "e".into(),
             name: "e".into(),
-            variables: [("host".to_owned(), "echo.example".to_owned())].into(),
+            variables: vec![crate::domain::environment::EnvVariable::new("host".to_owned(), "echo.example".to_owned())],
             is_active: true,
+            color: None,
+            parent_id: None,
         }];
         state.tabs.active_tab_mut().set_url("wss://{{host}}/socket".to_owned());
         let _ = crate::app::update::update(&mut state, Message::Request(crate::message::RequestMsg::WsConnect));

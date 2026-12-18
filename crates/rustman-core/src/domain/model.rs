@@ -42,6 +42,8 @@ pub struct Request {
     pub follow_redirects: Option<bool>,
     pub max_redirects: Option<usize>,
     pub encode_url: Option<bool>,
+    /// Variables that apply to this request only.
+    pub request_vars: Vec<crate::domain::environment::EnvVariable>,
 }
 
 /// The pre-request and test scripts.
@@ -451,6 +453,7 @@ impl From<SavedRequest> for Request {
             follow_redirects: r.follow_redirects,
             max_redirects: r.max_redirects,
             encode_url: r.encode_url,
+            request_vars: r.request_vars,
         }
     }
 }
@@ -497,6 +500,7 @@ impl From<Request> for SavedRequest {
             follow_redirects: r.follow_redirects,
             max_redirects: r.max_redirects,
             encode_url: r.encode_url,
+            request_vars: r.request_vars,
         }
     }
 }
@@ -541,6 +545,8 @@ struct SavedRequestRef<'a> {
     max_redirects: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     encode_url: Option<bool>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    request_vars: &'a [crate::domain::environment::EnvVariable],
 }
 
 impl Serialize for Request {
@@ -578,6 +584,7 @@ impl Serialize for Request {
             follow_redirects: self.follow_redirects,
             max_redirects: self.max_redirects,
             encode_url: self.encode_url,
+            request_vars: &self.request_vars,
         }
         .serialize(serializer)
     }

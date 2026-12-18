@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use iced::Task;
 use rustman_core::run::{Runner, SendOptions, request_options};
-use rustman_core::script::prepare;
+use rustman_core::script::prepare_in;
 use rustman_core::store::{Change, WorkspaceStore};
 
 use crate::{
@@ -62,9 +62,13 @@ fn fail_before_sending(state: &mut AppState, error: String) {
 pub(crate) fn send_request(state: &mut AppState) -> Task<Message> {
     let global_script = state.global_pre_request_editor.text();
     let mut model = state.tabs.active_tab().to_request();
+    // The other scopes are read from the workspace before the scripts run;
+    // the environment is the one the scripts may change, so it is layered
+    // separately through `prepare_in`.
+    let scope = state.scope_for(&model, None);
     let env = state.environments.iter_mut().find(|e| e.is_active);
     let env_id = env.as_ref().map(|e| e.id.clone());
-    let scripts = prepare(&Engine, &global_script, &mut model, env);
+    let scripts = prepare_in(&Engine, &global_script, &mut model, &scope, env);
     scripting::save_env_changes(state, env_id.as_deref(), &scripts);
     let tab = state.tabs.active_tab_mut();
     tab.set_script_logs(scripts.logs);
@@ -75,6 +79,7 @@ pub(crate) fn send_request(state: &mut AppState) -> Task<Message> {
         return Task::none();
     }
     let active_env = state.active_env().cloned();
+    let scope = state.scope_for(&model, active_env.as_ref());
     let client = match state.http() {
         Ok(client) => client.clone(),
         Err(e) => {
@@ -97,7 +102,7 @@ pub(crate) fn send_request(state: &mut AppState) -> Task<Message> {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => None,
-                execution = runner.execute(model.resolve(active_env.as_ref())) => {
+                execution = runner.execute(model.resolve_in(&scope)) => {
                     Some(HttpResult { tab_id, env_id, request: model, response: execution.into() })
                 }
             }
@@ -238,8 +243,10 @@ mod tests {
         state.environments = vec![AppEnvironment {
             id: "env".into(),
             name: "env".into(),
-            variables: [("token".to_owned(), "old".to_owned())].into(),
+            variables: vec![crate::domain::environment::EnvVariable::new("token".into(), "old".into())],
             is_active: true,
+            color: None,
+            parent_id: None,
         }];
         let (url, server) = serve_once(&b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"[..]);
         let tab = state.tabs.active_tab_mut();
@@ -295,6 +302,104 @@ mod tests {
         server.join().unwrap();
     }
 
+    /// Variables resolve across every scope on the wire, the nearest layer
+    /// winning: process env < global < collection < environment (parent,
+    /// then the active one) < folder (outer, then inner) < request < runtime
+    /// (set by a pre-request script).
+    #[test]
+    fn every_scope_resolves_on_the_wire_highest_layer_wins() {
+        use crate::domain::collection::Collection;
+        use crate::domain::environment::EnvVariable;
+        use crate::domain::group::Group;
+        let dir = TempDir::new("send-scopes");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let (url, server) = serve_once(&b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"[..]);
+        let host = url.trim_start_matches("http://").to_owned();
+        state.global_variables.insert("host".into(), host.clone());
+        state.global_variables.insert("area".into(), "global".into());
+        state.global_variables.insert("level".into(), "global".into());
+        state.collections = vec![Collection {
+            id: "col".into(),
+            name: "Col".into(),
+            created_at: 0,
+            source: None,
+            variables: vec![
+                EnvVariable::new("area".into(), "collection".into()),
+                EnvVariable::new("level".into(), "collection".into()),
+                EnvVariable::new("from_collection".into(), "yes".into()),
+            ],
+        }];
+        state.groups = vec![
+            Group {
+                id: "outer".into(),
+                parent_id: "col".into(),
+                parent_is_collection: true,
+                name: "Outer".into(),
+                sort_order: 0,
+                variables: vec![
+                    EnvVariable::new("level".into(), "outer".into()),
+                    EnvVariable::new("from_folder".into(), "outer-folder".into()),
+                ],
+            },
+            Group {
+                id: "inner".into(),
+                parent_id: "outer".into(),
+                parent_is_collection: false,
+                name: "Inner".into(),
+                sort_order: 0,
+                variables: vec![
+                    EnvVariable::new("level".into(), "inner".into()),
+                    EnvVariable::new("from_folder".into(), "inner-folder".into()),
+                ],
+            },
+        ];
+        state.environments = vec![
+            AppEnvironment {
+                id: "parent-env".into(),
+                name: "Parent".into(),
+                variables: vec![
+                    EnvVariable::new("level".into(), "parent-env".into()),
+                    EnvVariable::new("from_parent".into(), "ancestor".into()),
+                ],
+                is_active: false,
+                color: None,
+                parent_id: None,
+            },
+            AppEnvironment {
+                id: "child-env".into(),
+                name: "Child".into(),
+                variables: vec![EnvVariable::new("from_parent".into(), "child".into())],
+                is_active: true,
+                color: None,
+                parent_id: Some("parent-env".into()),
+            },
+        ];
+        let tab = state.tabs.active_tab_mut();
+        tab.url = "http://{{host}}/{{from_collection}}/{{from_folder}}/{{from_parent}}".into();
+        tab.saved_as = Some(("col".into(), "req".into()));
+        tab.saved_group_id = Some("inner".into());
+        tab.request_vars = vec![EnvVariable::new("from_parent".into(), "request".into())];
+        tab.headers = vec![
+            KeyValue { id: "h1".into(), key: "X-Level".into(), value: "{{level}}".into(), enabled: true },
+            KeyValue { id: "h2".into(), key: "X-Area".into(), value: "{{area}}".into(), enabled: true },
+            KeyValue { id: "h3".into(), key: "X-Parent".into(), value: "{{from_parent}}".into(), enabled: true },
+            KeyValue { id: "h4".into(), key: "X-Guid".into(), value: "{{$guid}}".into(), enabled: true },
+        ];
+
+        let task = send_request(&mut state);
+        crate::app::settle(&mut state, task);
+        let tab = state.tabs.active_tab();
+        assert_eq!(tab.response.as_ref().and_then(|r| r.error.clone()), None);
+        let wire = server.join().unwrap();
+        let lower = wire.to_ascii_lowercase();
+        assert!(wire.starts_with("GET /yes/inner-folder/request "), "{wire}");
+        assert!(lower.contains("x-level: inner\r\n"), "folder beats env: {wire}");
+        assert!(lower.contains("x-area: collection\r\n"), "collection beats global: {wire}");
+        assert!(lower.contains("x-parent: request\r\n"), "request beats env: {wire}");
+        // A dynamic value was generated: a 36-character UUID, not the literal.
+        assert!(!wire.contains("$guid") && lower.contains("x-guid: "), "{wire}");
+    }
+
     #[test]
     fn a_request_without_its_own_timeout_uses_the_app_s() {
         let dir = TempDir::new("send-default-timeout");
@@ -337,6 +442,7 @@ mod tests {
             parent_is_collection: false,
             name: id.into(),
             sort_order: 0,
+            variables: Vec::new(),
         };
         state.groups = vec![group("a", "b"), group("b", "a")];
         let placement = Placement { collection_id: "c".into(), group_id: Some("a".into()), sort_order: 0 };

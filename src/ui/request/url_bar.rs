@@ -331,8 +331,10 @@ mod tests {
         AppEnvironment {
             id: id.to_owned(),
             name: name.to_owned(),
-            variables: std::collections::HashMap::new(),
+            variables: Vec::new(),
             is_active: false,
+            color: None,
+            parent_id: None,
         }
     }
 

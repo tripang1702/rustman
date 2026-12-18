@@ -1,5 +1,6 @@
 //! What the app and the CLI need from storage, whatever backs it.
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
@@ -22,6 +23,8 @@ pub struct Workspace {
     pub requests: Vec<SavedRequest>,
     /// By name.
     pub environments: Vec<AppEnvironment>,
+    /// Workspace-wide variables that apply to every request.
+    pub global_variables: BTreeMap<String, String>,
 }
 
 /// One write to a workspace.
@@ -79,6 +82,8 @@ pub enum Change {
     DeleteEnvironment {
         id: String,
     },
+    /// Replaces the whole set of workspace-wide variables.
+    SetGlobalVariables(BTreeMap<String, String>),
 }
 
 /// Why a read or write failed, worded for the user.

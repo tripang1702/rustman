@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use rustman_core::store::Change;
 
 use crate::app::AppState;
@@ -14,8 +12,10 @@ pub(super) fn handle(state: &mut AppState, msg: SidebarMsg) {
             let env = AppEnvironment {
                 id: uuid::Uuid::new_v4().to_string(),
                 name: format!("Environment {}", state.environments.len() + 1),
-                variables: HashMap::new(),
+                variables: Vec::new(),
                 is_active: state.environments.is_empty(),
+                color: None,
+                parent_id: None,
             };
             save(state, &env);
             state.environments.push(env);
@@ -85,9 +85,9 @@ fn rekey(state: &mut AppState, env_id: &str, keys: &[&str]) {
     let Some(env) = state.environments.iter_mut().find(|e| e.id == env_id) else { return };
     for &key in keys.iter().filter(|k| !k.is_empty()) {
         match state.sidebar.env_edit_rows.iter().find(|r| r.key.trim() == key) {
-            Some(row) => env.variables.insert(key.to_owned(), row.value.clone()),
-            None => env.variables.remove(key),
-        };
+            Some(row) => env.upsert(key, &row.value),
+            None => env.remove(key),
+        }
     }
     save_by_id(state, env_id);
 }
@@ -126,9 +126,9 @@ mod tests {
         let first = row(&state, 0);
         send(&mut state, SidebarMsg::EnvironmentVarKeyChanged(id.clone(), first.clone(), " base_url ".into()));
         send(&mut state, SidebarMsg::EnvironmentVarValueChanged(id.clone(), first.clone(), "https://x".into()));
-        let vars = &state.environments[0].variables;
-        assert_eq!(vars.get("base_url").map(String::as_str), Some("https://x"));
-        assert_eq!(vars.len(), 1, "the blank second row is not saved");
+        let vars = &state.environments[0];
+        assert_eq!(vars.get("base_url"), Some("https://x"));
+        assert_eq!(vars.variables.len(), 1, "the blank second row is not saved");
 
         send(&mut state, SidebarMsg::EnvironmentVarRemoved(id.clone(), first));
         assert!(state.environments[0].variables.is_empty());
@@ -152,17 +152,17 @@ mod tests {
     #[test]
     fn a_value_a_script_set_survives_typing_in_another_row() {
         let (mut state, dir, id) = editing(&[("base", "https://x"), ("token", "old")]);
-        state.environments[0].variables.insert("token".into(), "fresh".into());
-        state.environments[0].variables.insert("session".into(), "s1".into());
+        state.environments[0].set("token", "fresh".into());
+        state.environments[0].set("session", "s1".into());
         let base = row(&state, 0);
         send(&mut state, SidebarMsg::EnvironmentVarValueChanged(id.clone(), base, "https://y".into()));
-        let vars = &state.environments[0].variables;
-        assert_eq!((vars["base"].as_str(), vars["token"].as_str(), vars["session"].as_str()), ("https://y", "fresh", "s1"));
+        let vars = &state.environments[0];
+        assert_eq!((vars.get("base"), vars.get("token"), vars.get("session")), (Some("https://y"), Some("fresh"), Some("s1")));
         let shown = state.sidebar.env_edit_rows.iter().any(|r| (r.key.as_str(), r.value.as_str()) == ("token", "fresh"));
         assert!(shown, "the rows show the new value");
         drop(state);
         let stored = crate::app::boot::load(dir.path().to_path_buf());
-        assert_eq!(stored.environments[0].variables["token"], "fresh");
+        assert_eq!(stored.environments[0].get("token"), Some("fresh"));
     }
 
     #[test]
@@ -170,10 +170,10 @@ mod tests {
         let (mut state, _dir, id) = editing(&[("a", "1"), ("a", "2")]);
         let rows = &state.sidebar.env_edit_rows;
         assert!(!crate::state::sidebar::shadowed(rows, 0) && crate::state::sidebar::shadowed(rows, 1));
-        assert_eq!(state.environments[0].variables["a"], "1", "the first row wins");
+        assert_eq!(state.environments[0].get("a"), Some("1"), "the first row wins");
         let first = row(&state, 0);
         send(&mut state, SidebarMsg::EnvironmentVarRemoved(id, first));
-        assert_eq!(state.environments[0].variables["a"], "2");
+        assert_eq!(state.environments[0].get("a"), Some("2"));
     }
 
     #[test]
@@ -184,8 +184,8 @@ mod tests {
             send(&mut state, SidebarMsg::EnvironmentVarRemoved(id.clone(), first.clone()));
         }
         send(&mut state, SidebarMsg::EnvironmentVarValueChanged(id, first, "x".into()));
-        let vars = &state.environments[0].variables;
-        assert_eq!((vars.len(), vars["b"].as_str()), (1, "2"), "the double remove took one variable");
+        let vars = &state.environments[0];
+        assert_eq!((vars.variables.len(), vars.get("b")), (1, Some("2")), "the double remove took one variable");
     }
 
     #[test]
@@ -207,7 +207,7 @@ mod tests {
         let active: Vec<&str> = reloaded.environments.iter().filter(|e| e.is_active).map(|e| e.id.as_str()).collect();
         assert_eq!(active, vec![second.as_str()]);
         let kept = reloaded.environments.iter().find(|e| e.id == first).unwrap();
-        assert!(kept.variables.contains_key("token"), "selecting never rewrites other environments' variables");
+        assert!(kept.get("token").is_some(), "selecting never rewrites other environments' variables");
     }
 
     #[test]

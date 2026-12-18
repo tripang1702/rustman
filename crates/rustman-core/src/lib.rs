@@ -4,6 +4,7 @@
 //! I/O.
 
 pub mod domain;
+pub mod dynamic;
 pub mod jwt;
 pub mod run;
 pub mod script;
@@ -13,3 +14,4 @@ pub mod template;
 pub mod text;
 pub mod time;
 pub mod url;
+pub mod vars;

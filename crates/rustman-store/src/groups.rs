@@ -1,18 +1,35 @@
 use std::collections::HashSet;
 
 use rusqlite::{Connection, params};
+use rustman_core::domain::environment::EnvVariable;
 use rustman_core::domain::group::Group;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{DbError, atomically};
+use crate::rows::decode;
+
+/// What `groups.data` holds: a JSON object, so later fields can join the
+/// folder's variables without another migration.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct GroupData {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    variables: Vec<EnvVariable>,
+}
 
 pub(crate) fn all(conn: &Connection) -> Result<Vec<Group>, DbError> {
     let mut stmt = conn.prepare(
-        "SELECT id, parent_id, parent_is_collection, name, sort_order \
+        "SELECT id, parent_id, parent_is_collection, name, sort_order, data \
          FROM groups ORDER BY sort_order ASC, rowid ASC",
     )?;
     let rows = stmt.query_map([], |r| {
+        let id: String = r.get(0)?;
+        let data: Option<String> = r.get(5)?;
         Ok(Group {
-            id: r.get(0)?,
+            variables: data
+                .and_then(|json| decode::<GroupData>(&json, "data of group", &id))
+                .map(|d| d.variables)
+                .unwrap_or_default(),
+            id,
             parent_id: r.get(1)?,
             parent_is_collection: r.get(2)?,
             name: r.get(3)?,
@@ -24,15 +41,37 @@ pub(crate) fn all(conn: &Connection) -> Result<Vec<Group>, DbError> {
 
 pub(crate) fn insert(conn: &Connection, g: &Group) -> Result<(), DbError> {
     conn.execute(
-        "INSERT INTO groups (id, parent_id, parent_is_collection, name, sort_order) \
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO groups (id, parent_id, parent_is_collection, name, sort_order, data) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             g.id,
             g.parent_id,
             g.parent_is_collection,
             g.name,
-            g.sort_order
+            g.sort_order,
+            data_json(&g.variables)?
         ],
+    )?;
+    Ok(())
+}
+
+fn data_json(variables: &[EnvVariable]) -> Result<Option<String>, DbError> {
+    if variables.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::to_string(&GroupData {
+        variables: variables.to_vec(),
+    })?))
+}
+
+pub(crate) fn set_variables(
+    conn: &Connection,
+    id: &str,
+    variables: &[EnvVariable],
+) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE groups SET data=?1 WHERE id=?2",
+        params![data_json(variables)?, id],
     )?;
     Ok(())
 }

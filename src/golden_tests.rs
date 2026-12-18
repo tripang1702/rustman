@@ -758,8 +758,33 @@ fn environments_golden_rows_load() {
         assert_eq!(got.id, want.id);
         assert_eq!(got.variables, want.variables);
     }
-    assert_eq!(envs[1].variables["token"], "{{vault_token}}");
-    assert_eq!(envs[1].variables["empty"], "");
+    assert_eq!(envs[1].get("token"), Some("{{vault_token}}"));
+    assert_eq!(envs[1].get("empty"), Some(""));
+}
+
+/// An environment saved before variables became rows (`{"key": "value"}`)
+/// still loads, its variables as enabled string rows in key order.
+#[test]
+fn legacy_environment_rows_load_and_keep_their_variables() {
+    let dir = TempDir::new("env-legacy-read");
+    let conn = storage::open(dir.path()).unwrap();
+    load_tables(&conn, &read_json("legacy/environments_2026_12.json"));
+    let envs = storage::get_environments(&conn).unwrap();
+    assert_eq!(envs.len(), 2);
+    let dev: Vec<(&str, &str)> = envs[0].pairs().collect();
+    assert_eq!(dev, [("base_url", "http://localhost:8080"), ("token", "dev-token")]);
+    let prod: Vec<(&str, &str)> = envs[1].pairs().collect();
+    assert_eq!(
+        prod,
+        [
+            ("base_url", "https://api.example.com"),
+            ("empty", ""),
+            ("token", "{{vault_token}}"),
+        ]
+    );
+    assert!(envs.iter().flat_map(|e| e.variables.iter()).all(|v| v.enabled
+        && !v.secret
+        && v.kind == rustman_core::domain::environment::VariableKind::String));
 }
 
 #[test]
@@ -896,7 +921,7 @@ fn aug_2026_database_upgrades_to_golden_schema_and_loads() {
     assert_eq!(history[0].duration_ms, 42);
     assert_eq!(history[0].request.name, "Get profile");
     let envs = storage::get_environments(&conn).unwrap();
-    assert_eq!(envs[0].variables["base_url"], "https://staging.example.com");
+    assert_eq!(envs[0].get("base_url"), Some("https://staging.example.com"));
     assert!(envs[0].is_active);
     let session = storage::load_session(&conn)
         .unwrap()

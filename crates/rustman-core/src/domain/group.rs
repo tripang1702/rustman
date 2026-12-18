@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::collection::{Collection, SavedRequest};
+use super::environment::EnvVariable;
 
 /// A folder inside a collection. Groups nest to any depth.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -14,6 +15,9 @@ pub struct Group {
     pub name: String,
     /// Manual order among siblings; lower sorts first.
     pub sort_order: i64,
+    /// Variables that apply to requests in this folder and below.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<EnvVariable>,
 }
 
 impl Group {
@@ -30,6 +34,7 @@ impl Group {
             parent_is_collection,
             name,
             sort_order,
+            variables: Vec::new(),
         }
     }
 }
@@ -44,6 +49,9 @@ pub struct ImportedGroup {
     pub sort_order: i64,
     pub requests: Vec<SavedRequest>,
     pub groups: Vec<ImportedGroup>,
+    /// Variables that apply to requests in this folder and below.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<EnvVariable>,
 }
 
 impl From<&ImportedGroup> for Group {
@@ -55,6 +63,7 @@ impl From<&ImportedGroup> for Group {
             parent_is_collection: g.parent_is_collection,
             name: g.name.clone(),
             sort_order: g.sort_order,
+            variables: g.variables.clone(),
         }
     }
 }
@@ -147,6 +156,7 @@ fn subtree(
             sort_order: g.sort_order,
             requests: direct_requests(requests, &g.id, false),
             groups: subtree(groups, requests, &g.id, false),
+            variables: g.variables.clone(),
         })
         .collect()
 }
@@ -178,6 +188,7 @@ mod tests {
             parent_is_collection,
             name: id.into(),
             sort_order: order,
+            variables: Vec::new(),
         }
     }
 
@@ -209,6 +220,7 @@ mod tests {
             name: "c".into(),
             created_at: 0,
             source: None,
+            variables: Vec::new(),
         };
         let tree = ImportedCollection::from_parts(collection, &groups, &requests);
 

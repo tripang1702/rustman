@@ -1254,9 +1254,11 @@ mod curl_export_tests {
             name: "env".into(),
             variables: [("user", "user-1"), ("jwt_key", "s3cret")]
                 .into_iter()
-                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .map(|(k, v)| crate::domain::environment::EnvVariable::new(k.to_owned(), v.to_owned()))
                 .collect(),
             is_active: true,
+            color: None,
+            parent_id: None,
         };
 
         let cmd = curl::export(&tab.to_request().resolve(Some(&env))).unwrap();

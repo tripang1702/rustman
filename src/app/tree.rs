@@ -468,6 +468,7 @@ mod drop_tests {
             name: id.to_owned(),
             created_at: 0,
             source: None,
+            variables: Vec::new(),
         }
     }
 
@@ -478,6 +479,7 @@ mod drop_tests {
             parent_is_collection,
             name: id.to_owned(),
             sort_order: order,
+            variables: Vec::new(),
         }
     }
 

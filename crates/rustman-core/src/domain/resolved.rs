@@ -8,8 +8,9 @@ use super::model::{Auth, Body, Request};
 use super::request::{
     ApiKeyLocation, FormField, FormFieldType, HttpMethod, KeyValue, graphql_body,
 };
-use crate::template::{resolve_url, substitute};
+use crate::template::resolve_url_in;
 use crate::url::{encode_query_component, split_fragment};
+use crate::vars::{VariableScope, substitute_in};
 
 /// What a request sends, variables expanded. File content is borrowed from
 /// the request it was resolved from.
@@ -63,6 +64,11 @@ pub enum FieldValue<'a> {
 impl Request {
     /// The request as sent with `env`'s variables.
     pub fn resolve(&self, env: Option<&AppEnvironment>) -> ResolvedRequest<'_> {
+        self.resolve_in(&VariableScope::from_env(env))
+    }
+
+    /// The request as sent against every variable scope in `scope`.
+    pub fn resolve_in(&self, scope: &VariableScope) -> ResolvedRequest<'_> {
         Sendable {
             method: &self.method,
             url: &self.url,
@@ -71,13 +77,18 @@ impl Request {
             auth: self.auth.effective(),
             body: self.body.effective(),
         }
-        .resolve(env)
+        .resolve(scope)
     }
 }
 
 impl SavedRequest {
     /// The request as sent with `env`'s variables.
     pub fn resolve(&self, env: Option<&AppEnvironment>) -> ResolvedRequest<'_> {
+        self.resolve_in(&VariableScope::from_env(env))
+    }
+
+    /// The request as sent against every variable scope in `scope`.
+    pub fn resolve_in(&self, scope: &VariableScope) -> ResolvedRequest<'_> {
         Sendable {
             method: &self.method,
             url: &self.url,
@@ -86,7 +97,7 @@ impl SavedRequest {
             auth: self.effective_auth(),
             body: self.effective_body(),
         }
-        .resolve(env)
+        .resolve(scope)
     }
 }
 
@@ -101,8 +112,8 @@ struct Sendable<'a> {
 }
 
 impl<'a> Sendable<'a> {
-    fn resolve(self, env: Option<&AppEnvironment>) -> ResolvedRequest<'a> {
-        let sub = |text: &str| substitute(text, env);
+    fn resolve(self, scope: &VariableScope) -> ResolvedRequest<'a> {
+        let sub = |text: &str| substitute_in(text, scope);
         let query: Vec<(String, String)> = self
             .params
             .iter()
@@ -112,7 +123,7 @@ impl<'a> Sendable<'a> {
         let auth = self.auth.map(sub);
         let carries_query = !query.is_empty()
             || matches!(&auth, Auth::ApiKey { name, location: ApiKeyLocation::Query, .. } if !name.is_empty());
-        let mut url = resolve_url(self.url, env);
+        let mut url = resolve_url_in(self.url, scope);
         // The query is sent from the params; a URL that still carries one
         // would send every value twice, which servers read as an array.
         if carries_query {
@@ -145,13 +156,13 @@ impl<'a> Sendable<'a> {
             query,
             headers,
             auth,
-            body: resolve_body(self.body, env),
+            body: resolve_body(self.body, scope),
         }
     }
 }
 
-fn resolve_body<'a>(body: Body<'a>, env: Option<&AppEnvironment>) -> ResolvedBody<'a> {
-    let sub = |text: &str| substitute(text, env);
+fn resolve_body<'a>(body: Body<'a>, scope: &VariableScope) -> ResolvedBody<'a> {
+    let sub = |text: &str| substitute_in(text, scope);
     match body {
         Body::None => ResolvedBody::None,
         Body::Json(text) => ResolvedBody::Json(sub(text)),
@@ -164,17 +175,17 @@ fn resolve_body<'a>(body: Body<'a>, env: Option<&AppEnvironment>) -> ResolvedBod
             fields
                 .iter()
                 .filter(|f| f.enabled)
-                .map(|f| resolve_field(f, env))
+                .map(|f| resolve_field(f, scope))
                 .collect(),
         ),
     }
 }
 
-fn resolve_field<'a>(field: &'a FormField, env: Option<&AppEnvironment>) -> ResolvedField<'a> {
+fn resolve_field<'a>(field: &'a FormField, scope: &VariableScope) -> ResolvedField<'a> {
     ResolvedField {
-        name: substitute(&field.key, env),
+        name: substitute_in(&field.key, scope),
         value: match field.field_type {
-            FormFieldType::Text => FieldValue::Text(substitute(&field.value, env)),
+            FormFieldType::Text => FieldValue::Text(substitute_in(&field.value, scope)),
             FormFieldType::File => FieldValue::File {
                 file_name: field.file_name.as_deref(),
                 data: field.file_data.as_deref(),
@@ -244,8 +255,6 @@ impl ResolvedRequest<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use super::*;
     use crate::domain::model::{AuthKind, BodyKind};
     use crate::domain::request::{AuthType, BodyType};
@@ -256,9 +265,13 @@ mod tests {
             name: "e".into(),
             variables: vars
                 .iter()
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-                .collect::<HashMap<_, _>>(),
+                .map(|(k, v)| {
+                    crate::domain::environment::EnvVariable::new((*k).to_owned(), (*v).to_owned())
+                })
+                .collect(),
             is_active: true,
+            color: None,
+            parent_id: None,
         }
     }
 
