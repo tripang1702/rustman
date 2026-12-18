@@ -130,6 +130,7 @@ fn fetch_source(
     let options = SendOptions {
         timeout: state.request_timeout(),
         body_limit: crate::consts::IMPORT_FILE_LIMIT,
+        ..SendOptions::default()
     };
     Task::perform(
         async move {

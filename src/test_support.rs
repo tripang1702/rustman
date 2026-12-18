@@ -144,6 +144,10 @@ pub fn full_tab() -> TabSnapshot {
         active_request_tab: RequestTab::Scripts,
         active_response_tab: ResponseTab::Tests,
         modified: false,
+        timeout_ms: r.timeout_ms,
+        follow_redirects: r.follow_redirects,
+        max_redirects: r.max_redirects,
+        encode_url: r.encode_url,
     }
 }
 
@@ -178,6 +182,10 @@ pub fn scratch_tab() -> TabSnapshot {
         active_request_tab: RequestTab::default(),
         active_response_tab: ResponseTab::default(),
         modified: false,
+        timeout_ms: None,
+        follow_redirects: None,
+        max_redirects: None,
+        encode_url: None,
     }
 }
 

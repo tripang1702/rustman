@@ -37,6 +37,11 @@ pub struct Request {
     /// What the scripting `cookie()` built-in reads. Not sent.
     pub script_cookies: Vec<KeyValue>,
     pub scripts: Scripts,
+    /// Per-request send settings; `None` falls back to the app/CLI default.
+    pub timeout_ms: Option<u64>,
+    pub follow_redirects: Option<bool>,
+    pub max_redirects: Option<usize>,
+    pub encode_url: Option<bool>,
 }
 
 /// The pre-request and test scripts.
@@ -442,6 +447,10 @@ impl From<SavedRequest> for Request {
                 pre_request: r.pre_request_script,
                 test: r.test_script,
             },
+            timeout_ms: r.timeout_ms,
+            follow_redirects: r.follow_redirects,
+            max_redirects: r.max_redirects,
+            encode_url: r.encode_url,
         }
     }
 }
@@ -484,6 +493,10 @@ impl From<Request> for SavedRequest {
             jwt_algo: JWT_ALGO.to_owned(),
             pre_request_script: r.scripts.pre_request,
             test_script: r.scripts.test,
+            timeout_ms: r.timeout_ms,
+            follow_redirects: r.follow_redirects,
+            max_redirects: r.max_redirects,
+            encode_url: r.encode_url,
         }
     }
 }
@@ -520,6 +533,14 @@ struct SavedRequestRef<'a> {
     jwt_algo: &'a str,
     pre_request_script: &'a str,
     test_script: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeout_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    follow_redirects: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_redirects: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    encode_url: Option<bool>,
 }
 
 impl Serialize for Request {
@@ -553,6 +574,10 @@ impl Serialize for Request {
             jwt_algo: JWT_ALGO,
             pre_request_script: &self.scripts.pre_request,
             test_script: &self.scripts.test,
+            timeout_ms: self.timeout_ms,
+            follow_redirects: self.follow_redirects,
+            max_redirects: self.max_redirects,
+            encode_url: self.encode_url,
         }
         .serialize(serializer)
     }

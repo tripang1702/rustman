@@ -233,6 +233,11 @@ pub enum RequestMsg {
     // Scripts
     PreRequestScriptEdited(iced_code_editor::Message),
     TestScriptEdited(iced_code_editor::Message),
+    // Settings (per-request)
+    TimeoutChanged(String),
+    FollowRedirectsToggled,
+    MaxRedirectsChanged(String),
+    EncodeUrlToggled,
     // WebSocket
     WsConnect,
     WsDisconnect,

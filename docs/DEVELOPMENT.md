@@ -171,7 +171,7 @@ The order is load bearing. A template like `{{API_BACKEND}}/graphql` has no lite
 ## Rough edges I know about
 
 - **`TabSnapshot::from` copies the request fields by hand.** `RequestTabState::to_request` is the one conversion for sending, saving and history, but the session snapshot still lists every field itself. A new field on `RequestTabState` has to be added there by hand, or it won't survive a restart.
-- **Timeout is global only.** `default_timeout_ms` lives on `AppState`, is editable in Settings → General, and round trips through the session. `request_ops` turns it into the `SendOptions` timeout, and a value under one second means 30 s. `SavedRequest` and the tab have no timeout field. See the roadmap.
+- **Per-request settings are opt-in over the app default.** A request can set `timeout_ms`, `follow_redirects`, `max_redirects` and `encode_url`; each `None` falls back to the app/CLI default via `rustman_core::run::request_options`. `encode_url` re-encodes the whole URL as typed, so a param row it already percent-encodes is encoded again (`%` → `%25`); leave it off when using param rows with encoded characters.
 - **The Save dialog always writes a new request.** It mints a fresh id, so saving an already saved tab through the dialog makes a copy and leaves the original where it was. Ctrl/Cmd+S on a saved tab updates it in place.
 - **Startup does work it could defer.** A restored session builds every tab's code editors at boot, including tabs never opened, and the first editor's font fallback search and the syntect setup run on the UI thread.
 
@@ -184,6 +184,7 @@ The order is load bearing. A template like `{{API_BACKEND}}/graphql` has no lite
 | Bodies | works | JSON and GraphQL imply `application/json`, Text implies `text/plain`, unless a header row or script sets `Content-Type`. A form goes out URL-encoded, or multipart once a field holds a file. |
 | File upload (multipart) | works | The file is read (devices, FIFOs and oversized files refused), stored base64 on the field, and sent as a part with a Content-Type guessed from its extension. Fully in memory, no streaming. |
 | Auth (Bearer, Basic, API key, Cookie, JWT HS256) | works | Values go through `substitute()`. The Auth tab's header replaces a header row with the same name. |
+| Per-request settings | works | A Settings tab per request overrides the app defaults: timeout (ms), follow redirects, max redirects, and `encode_url`. Each blank/off value inherits the default (`rustman_core::run::request_options`). The CLI applies a request's own settings over `--timeout`. |
 | WebSocket | works | A `ws://` or `wss://` URL switches the panel to WebSocket mode. Events stream in over a subscription per connected tab; binary frames show as size and hex; the list keeps the newest 1,000 messages. The URL comes back with the session, but the connection doesn't. |
 | Import cURL | works | Shell splitting for bash, Windows cmd and PowerShell, option grammar and flag handling in `rustman-formats` (`curl/`). Pasted into the URL bar, or Ctrl/Cmd+I from the clipboard. Unsupported options are reported as notes. Unit and fuzz tested. |
 | Import HTTPie | works | Detected from the URL bar like cURL. |

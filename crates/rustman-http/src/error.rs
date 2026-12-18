@@ -25,8 +25,8 @@ pub(crate) enum SendError {
     ReadBody(reqwest::Error),
     #[error("Read body: error decoding response body: {0}")]
     Decode(std::io::Error),
-    #[error("Too many redirects (more than {})", crate::redirect::MAX_REDIRECTS)]
-    TooManyRedirects,
+    #[error("Too many redirects (more than {0})")]
+    TooManyRedirects(usize),
     #[error(
         "Refused a redirect from HTTPS to plain HTTP, which would expose the request's headers, auth or body"
     )]

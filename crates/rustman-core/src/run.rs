@@ -14,6 +14,9 @@ use crate::domain::resolved::ResolvedRequest;
 use crate::domain::response::{HttpResponse, Redirect};
 use crate::script::{ScriptHost, ScriptsOutcome, prepare, run_tests};
 
+/// Redirects followed before giving up, when a request doesn't set a limit.
+pub const DEFAULT_MAX_REDIRECTS: usize = 10;
+
 /// How a request is sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SendOptions {
@@ -23,6 +26,13 @@ pub struct SendOptions {
     /// rather than buffering a body of any size: a small gzip bomb
     /// decompresses to gigabytes.
     pub body_limit: usize,
+    /// Whether redirects are followed at all; a 3xx is returned as-is when
+    /// not.
+    pub follow_redirects: bool,
+    /// Redirects followed before giving up.
+    pub max_redirects: usize,
+    /// Percent-encode the URL before sending (Bruno's `encodeUrl`).
+    pub encode_url: bool,
 }
 
 impl Default for SendOptions {
@@ -30,7 +40,25 @@ impl Default for SendOptions {
         Self {
             timeout: Duration::from_secs(30),
             body_limit: 10_000_000,
+            follow_redirects: true,
+            max_redirects: DEFAULT_MAX_REDIRECTS,
+            encode_url: false,
         }
+    }
+}
+
+/// The settings a request is sent with: `base`'s defaults, with the request's
+/// own timeout, redirect and encoding settings on top. The one rule the app
+/// and the CLI both send through.
+pub fn request_options(base: SendOptions, request: &Request) -> SendOptions {
+    SendOptions {
+        timeout: request
+            .timeout_ms
+            .map_or(base.timeout, Duration::from_millis),
+        follow_redirects: request.follow_redirects.unwrap_or(base.follow_redirects),
+        max_redirects: request.max_redirects.unwrap_or(base.max_redirects),
+        encode_url: request.encode_url.unwrap_or(base.encode_url),
+        ..base
     }
 }
 
@@ -144,13 +172,31 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
         }
     }
 
+    /// Sends `request` with this runner's options.
     pub async fn execute(&self, request: ResolvedRequest<'_>) -> Execution {
+        self.execute_with(request, self.options).await
+    }
+
+    /// Sends `request` with `options` instead of this runner's own: the
+    /// per-request timeout, redirects and URL encoding of a runner shared
+    /// across many requests.
+    pub async fn execute_with(
+        &self,
+        request: ResolvedRequest<'_>,
+        options: SendOptions,
+    ) -> Execution {
         let start = self.clock.now();
-        let outcome = self.transport.send(request, &self.options).await;
+        let outcome = self.transport.send(request, &options).await;
         Execution {
             duration: self.clock.now().saturating_sub(start),
             outcome,
         }
+    }
+
+    /// The options `request` is sent with: this runner's defaults, with the
+    /// request's own timeout, redirect and encoding settings on top.
+    pub fn options_for(&self, request: &Request) -> SendOptions {
+        request_options(self.options, request)
     }
 
     /// Runs `request` the whole way: the pre-request scripts (`global`'s,
@@ -176,7 +222,8 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
                 tests: ScriptsOutcome::default(),
             };
         }
-        let response = HttpResponse::from(self.execute(sent).await);
+        let options = self.options_for(&request);
+        let response = HttpResponse::from(self.execute_with(sent, options).await);
         let tests = run_tests(host, &global.test, &request, &response, env);
         Run {
             request,
@@ -279,9 +326,81 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use super::*;
+    use std::sync::Mutex;
+
     use crate::domain::collection::SavedRequest;
+    use crate::domain::headers::Headers;
     use crate::script::tests::{FakeHost, env, set_env, set_header};
     use crate::script::{Effect, TestResult};
+
+    /// Answers every request with `reply`, remembering the options it was sent with.
+    struct OptionsSpy {
+        seen: Mutex<Vec<SendOptions>>,
+    }
+
+    impl HttpTransport for OptionsSpy {
+        fn send(
+            &self,
+            _: ResolvedRequest<'_>,
+            options: &SendOptions,
+        ) -> impl Future<Output = Result<Response, TransportError>> + Send {
+            self.seen.lock().unwrap().push(*options);
+            ready(Ok(Response {
+                status: 200,
+                reason: "OK".to_owned(),
+                headers: Headers::default(),
+                body: Vec::new(),
+                truncated: false,
+                size: BodySize::default(),
+                redirects: Vec::new(),
+            }))
+        }
+    }
+
+    #[test]
+    fn a_run_sends_with_the_request_s_own_timeout_redirects_and_encoding() {
+        let spy = OptionsSpy {
+            seen: Mutex::new(Vec::new()),
+        };
+        let runner = Runner::new(spy, SendOptions::default());
+        let mut request: Request = SavedRequest::new_in("c".into(), "r".into()).into();
+        request.url = "x.io/a".into();
+        request.timeout_ms = Some(7_000);
+        request.follow_redirects = Some(false);
+        request.max_redirects = Some(3);
+        request.encode_url = Some(true);
+
+        let run = block_on(runner.run(&FakeHost::default(), &Scripts::default(), request, None));
+
+        assert!(run.response.is_some());
+        let seen = runner.transport.seen.lock().unwrap();
+        assert_eq!(
+            *seen,
+            [SendOptions {
+                timeout: Duration::from_millis(7_000),
+                follow_redirects: false,
+                max_redirects: 3,
+                encode_url: true,
+                ..SendOptions::default()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_run_without_request_settings_uses_the_runner_s() {
+        let spy = OptionsSpy {
+            seen: Mutex::new(Vec::new()),
+        };
+        let base = SendOptions {
+            timeout: Duration::from_secs(45),
+            ..SendOptions::default()
+        };
+        let runner = Runner::new(spy, base);
+        let mut request: Request = SavedRequest::new_in("c".into(), "r".into()).into();
+        request.url = "x.io/a".into();
+        block_on(runner.run(&FakeHost::default(), &Scripts::default(), request, None));
+        assert_eq!(*runner.transport.seen.lock().unwrap(), [base]);
+    }
 
     /// Drives a future that never waits on I/O.
     fn block_on<F: Future>(future: F) -> F::Output {
@@ -490,6 +609,71 @@ mod tests {
 
         assert_eq!(env.variables["token"], "after");
         assert_eq!(*runner.transport.sent.borrow(), [run.url.as_str()]);
+    }
+
+    #[test]
+    fn request_settings_override_the_runner_defaults() {
+        let base = SendOptions::default();
+        let mut request = Request::from(SavedRequest::new_in("c".into(), "r".into()));
+        assert_eq!(
+            request_options(base, &request),
+            base,
+            "nothing set: defaults"
+        );
+
+        request.timeout_ms = Some(5_000);
+        request.follow_redirects = Some(false);
+        request.max_redirects = Some(2);
+        request.encode_url = Some(true);
+        assert_eq!(
+            request_options(base, &request),
+            SendOptions {
+                timeout: Duration::from_millis(5_000),
+                follow_redirects: false,
+                max_redirects: 2,
+                encode_url: true,
+                ..base
+            }
+        );
+    }
+
+    #[test]
+    fn a_request_timeout_wins_over_the_runner_default() {
+        let base = SendOptions {
+            timeout: Duration::from_secs(45),
+            ..SendOptions::default()
+        };
+        let mut request = Request::from(SavedRequest::new_in("c".into(), "r".into()));
+        assert_eq!(
+            request_options(base, &request).timeout,
+            Duration::from_secs(45)
+        );
+        request.timeout_ms = Some(1_500);
+        assert_eq!(
+            request_options(base, &request).timeout,
+            Duration::from_millis(1_500)
+        );
+    }
+
+    #[test]
+    fn a_run_sends_with_the_request_s_own_options() {
+        let runner = scripted_runner();
+        let mut request: Request = SavedRequest::new_in("c".into(), "r".into()).into();
+        request.url = "x.io/a".into();
+        request.timeout_ms = Some(7_000);
+        request.follow_redirects = Some(false);
+        request.max_redirects = Some(3);
+        request.encode_url = Some(true);
+        assert_eq!(
+            runner.options_for(&request),
+            SendOptions {
+                timeout: Duration::from_millis(7_000),
+                follow_redirects: false,
+                max_redirects: 3,
+                encode_url: true,
+                ..SendOptions::default()
+            }
+        );
     }
 
     #[test]

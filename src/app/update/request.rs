@@ -18,6 +18,12 @@ use rustman_core::text::human_size;
 /// paste never adds parsing time to iced's own input shaping.
 const ASYNC_IMPORT_LEN: usize = 256 * 1024;
 
+/// A typed timeout in milliseconds: a blank, non-numeric or zero field means
+/// "use the app's default timeout".
+fn parse_ms(text: &str) -> Option<u64> {
+    text.trim().parse::<u64>().ok().filter(|ms| *ms > 0)
+}
+
 /// The active tab as a cURL command. `{{variables}}` are filled from the
 /// active environment, so the command runs as copied, unless the user
 /// asked to keep them.
@@ -90,7 +96,13 @@ fn send(state: &mut AppState) -> Task<Message> {
         return Task::none();
     }
     let task = send_request(state);
-    let timeout_ms = state.default_timeout_ms;
+    // What the response view compares against the elapsed time: the request's
+    // own timeout when it set one, the app's otherwise.
+    let timeout_ms = state
+        .tabs
+        .active_tab()
+        .timeout_ms
+        .unwrap_or(state.default_timeout_ms);
     let env = state.environments.iter().find(|e| e.is_active);
     let tab = state.tabs.active_tab_mut();
     let url = rustman_core::template::resolve_url(&tab.url, env);
@@ -271,6 +283,31 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
             }
             let task = tab.test_editor.update(&msg);
             return for_tab(&tab.id, task, RequestMsg::TestScriptEdited);
+        }
+        RequestMsg::TimeoutChanged(v) => {
+            tab.timeout_text = v;
+            // A blank field means "use the global timeout".
+            tab.timeout_ms = parse_ms(&tab.timeout_text);
+            tab.modified = true;
+        }
+        RequestMsg::FollowRedirectsToggled => {
+            // `None` (inherit the app's "follow") → off; off → inherit; a
+            // pinned on → off.
+            tab.follow_redirects = match tab.follow_redirects {
+                None => Some(false),
+                Some(false) => None,
+                Some(true) => Some(false),
+            };
+            tab.modified = true;
+        }
+        RequestMsg::MaxRedirectsChanged(v) => {
+            tab.max_redirects_text = v;
+            tab.max_redirects = tab.max_redirects_text.trim().parse::<usize>().ok();
+            tab.modified = true;
+        }
+        RequestMsg::EncodeUrlToggled => {
+            tab.encode_url = Some(!tab.encode_url.unwrap_or(false));
+            tab.modified = true;
         }
         RequestMsg::ForTab(..) => {}
         RequestMsg::NewTab => {
@@ -903,6 +940,27 @@ fn edit_class(tab: &RequestTabState, msg: &RequestMsg) -> EditClass {
         M::FormValueEdited(id, m) if editor_message_edits_content(m) => {
             form(id).map_or(Skip, |_| Coalesce(K::FormValue(id.clone()), Keeps::Form))
         }
+        M::TimeoutChanged(v) => {
+            let parsed = parse_ms(v);
+            if tab.timeout_text == *v {
+                Skip
+            } else if tab.timeout_ms == parsed {
+                Coalesce(K::Timeout, Keeps::Fields)
+            } else {
+                Discrete(Keeps::Fields)
+            }
+        }
+        M::MaxRedirectsChanged(v) => {
+            let parsed = v.trim().parse::<usize>().ok();
+            if tab.max_redirects_text == *v {
+                Skip
+            } else if tab.max_redirects == parsed {
+                Coalesce(K::MaxRedirects, Keeps::Fields)
+            } else {
+                Discrete(Keeps::Fields)
+            }
+        }
+        M::FollowRedirectsToggled | M::EncodeUrlToggled => Discrete(Keeps::Fields),
         // Imports and picked files checkpoint the tab they land in
         // (`import_into`, `attach_upload`): it may not be the active one.
         _ => Skip,
@@ -2854,5 +2912,70 @@ mod bulk_edit_tests {
         for s in ["a\nb", "%0A", "%250a", "%%0D", "50%2", "%25\n", "é%"] {
             assert_eq!(unescape_line_breaks(&escape_line_breaks(s)), s);
         }
+    }
+
+    #[test]
+    fn settings_edits_update_the_tab_and_mark_it_modified() {
+        let dir = TempDir::new("request-settings");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let tab = state.tabs.active_tab();
+        assert_eq!(
+            (tab.timeout_ms, tab.follow_redirects, tab.max_redirects, tab.encode_url),
+            (None, None, None, None)
+        );
+
+        let _ = handle(&mut state, RequestMsg::TimeoutChanged("5000".into()));
+        let _ = handle(&mut state, RequestMsg::MaxRedirectsChanged("3".into()));
+        let _ = handle(&mut state, RequestMsg::EncodeUrlToggled);
+        let _ = handle(&mut state, RequestMsg::FollowRedirectsToggled);
+        let _ = handle(&mut state, RequestMsg::FollowRedirectsToggled);
+        let _ = handle(&mut state, RequestMsg::FollowRedirectsToggled);
+
+        let tab = state.tabs.active_tab();
+        assert_eq!(tab.timeout_ms, Some(5000));
+        assert_eq!(tab.max_redirects, Some(3));
+        assert_eq!(tab.encode_url, Some(true));
+        assert_eq!(tab.follow_redirects, Some(false), "toggled off after on and off");
+        assert!(tab.modified);
+
+        let model = tab.to_request();
+        assert_eq!(model.timeout_ms, Some(5000));
+        assert_eq!(model.max_redirects, Some(3));
+        assert_eq!(model.encode_url, Some(true));
+        assert_eq!(model.follow_redirects, Some(false));
+
+        // Clearing a field goes back to inheriting the app default.
+        let _ = handle(&mut state, RequestMsg::TimeoutChanged(String::new()));
+        let _ = handle(&mut state, RequestMsg::MaxRedirectsChanged(String::new()));
+        let tab = state.tabs.active_tab();
+        assert_eq!((tab.timeout_ms, tab.max_redirects), (None, None));
+        assert_eq!(
+            (tab.to_request().timeout_ms, tab.to_request().max_redirects),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn request_settings_round_trip_through_snapshots() {
+        let dir = TempDir::new("request-settings-snapshot");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let _ = handle(&mut state, RequestMsg::TimeoutChanged("7000".into()));
+        let _ = handle(&mut state, RequestMsg::MaxRedirectsChanged("4".into()));
+        let _ = handle(&mut state, RequestMsg::EncodeUrlToggled);
+        let _ = handle(&mut state, RequestMsg::FollowRedirectsToggled);
+
+        let snap = crate::state::tabs::TabSnapshot::from(state.tabs.active_tab());
+        assert_eq!(snap.timeout_ms, Some(7000));
+        assert_eq!(snap.max_redirects, Some(4));
+        assert_eq!(snap.encode_url, Some(true));
+        assert_eq!(snap.follow_redirects, Some(false));
+
+        let restored = crate::state::tabs::RequestTabState::from_snapshot(snap);
+        assert_eq!(restored.timeout_ms, Some(7000));
+        assert_eq!(restored.timeout_text, "7000");
+        assert_eq!(restored.max_redirects, Some(4));
+        assert_eq!(restored.max_redirects_text, "4");
+        assert_eq!(restored.encode_url, Some(true));
+        assert_eq!(restored.follow_redirects, Some(false));
     }
 }

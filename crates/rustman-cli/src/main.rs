@@ -106,13 +106,11 @@ fn run(options: &RunOptions) -> Result<usize, String> {
         accept_invalid_certs: options.insecure,
         ..TlsOptions::default()
     })?;
-    let runner = Runner::new(
-        ReqwestTransport::new(client),
-        SendOptions {
-            timeout: options.timeout,
-            ..SendOptions::default()
-        },
-    );
+    let base = SendOptions {
+        timeout: options.timeout,
+        ..SendOptions::default()
+    };
+    let runner = Runner::new(ReqwestTransport::new(client), base);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -127,6 +125,8 @@ fn run(options: &RunOptions) -> Result<usize, String> {
     let mut outcomes = Vec::with_capacity(requests.len());
     for saved in requests {
         let request = Request::from(saved.clone());
+        // Every run goes through `Runner::run`: its options_for layers the
+        // request's own timeout, redirects and URL encoding on `base`.
         let run = runtime.block_on(runner.run(&host, &loaded.global, request, Some(&mut env)));
         let outcome = Outcome::new(&saved.name, run);
         if !options.json {

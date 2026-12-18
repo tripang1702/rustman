@@ -117,6 +117,17 @@ pub struct SavedRequest {
     pub jwt_algo: String,
     pub pre_request_script: String,
     pub test_script: String,
+    /// Per-request timeout; `None` uses the global one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    /// Per-request redirect policy; `None` follows redirects up to the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_redirects: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_redirects: Option<usize>,
+    /// Percent-encode the URL before sending (Bruno's `encodeUrl`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encode_url: Option<bool>,
 }
 
 impl SavedRequest {
@@ -171,6 +182,10 @@ impl SavedRequest {
             jwt_algo: default_jwt_algo(),
             pre_request_script: String::new(),
             test_script: String::new(),
+            timeout_ms: None,
+            follow_redirects: None,
+            max_redirects: None,
+            encode_url: None,
         }
     }
 }

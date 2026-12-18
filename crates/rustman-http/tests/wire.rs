@@ -166,6 +166,22 @@ async fn send(req: &SavedRequest) -> HttpResponse {
     )
 }
 
+/// Sends `req` the way the app does: the runner's defaults, with the
+/// request's own per-request settings on top.
+async fn send_with(req: &SavedRequest) -> HttpResponse {
+    let transport = ReqwestTransport::new(build_client_with(TlsOptions::default()).unwrap());
+    let base = SendOptions {
+        timeout: Duration::from_secs(5),
+        ..SendOptions::default()
+    };
+    let options = rustman_core::run::request_options(base, &req.clone().into());
+    HttpResponse::from(
+        Runner::new(transport, options)
+            .execute(req.resolve(None))
+            .await,
+    )
+}
+
 /// Sends `req` and asserts it went through, before anyone joins the server.
 async fn send_to_test_server(req: &SavedRequest) -> HttpResponse {
     let response = send(req).await;
@@ -235,6 +251,72 @@ async fn a_redirect_loop_stops_after_ten_hops_keeping_same_origin_headers() {
         ["k"],
         "the same origin keeps its headers"
     );
+}
+
+#[tokio::test]
+async fn a_redirect_is_returned_as_is_when_the_request_does_not_follow_redirects() {
+    let (url, server) = serve_once(redirect("302 Found", "/elsewhere"));
+    let mut req = credentialed(url);
+    req.follow_redirects = Some(false);
+
+    let response = send_with(&req).await;
+
+    assert_eq!(response.error, None);
+    assert_eq!(response.status, 302);
+    assert_eq!(
+        response.headers.get("location").map(String::as_str),
+        Some("/elsewhere")
+    );
+    assert!(response.redirects.is_empty());
+    let wire = server.join().unwrap();
+    assert_eq!(wire.header("authorization"), ["Bearer secret"]);
+}
+
+#[tokio::test]
+async fn a_request_s_max_redirects_caps_the_hops() {
+    // Two answers: the first redirect is followed, the second refused, so the
+    // server stops after two requests.
+    let (url, server) = serve(vec![
+        redirect("301 Moved Permanently", "/loop"),
+        redirect("301 Moved Permanently", "/loop"),
+    ]);
+    let mut req = credentialed(url);
+    req.max_redirects = Some(1);
+
+    let response = send_with(&req).await;
+
+    assert_eq!(
+        response.error.as_deref(),
+        Some("Too many redirects (more than 1)")
+    );
+    assert_eq!(
+        server.join().unwrap().len(),
+        2,
+        "one hop followed, the second refused"
+    );
+}
+
+#[tokio::test]
+async fn encode_url_percent_encodes_the_path_before_sending() {
+    let (url, server) = serve_once(ok());
+    let mut req = credentialed(format!("{url}/a b/c{{id}}/d"));
+    req.encode_url = Some(true);
+
+    send_to_test_server(&req).await;
+
+    let wire = server.join().unwrap();
+    assert_eq!(wire.target(), "/a%20b/c%7Bid%7D/d", "{}", wire.head);
+}
+
+#[tokio::test]
+async fn without_encode_url_the_path_goes_out_as_written() {
+    let (url, server) = serve_once(ok());
+    let req = credentialed(format!("{url}/a%20b/c:d"));
+
+    send_to_test_server(&req).await;
+
+    let wire = server.join().unwrap();
+    assert_eq!(wire.target(), "/a%20b/c:d", "{}", wire.head);
 }
 
 #[tokio::test]

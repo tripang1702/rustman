@@ -8,6 +8,7 @@ use rustman_core::domain::request::{HttpMethod, graphql_body};
 use rustman_core::domain::resolved::{
     FieldValue, ResolvedBody, ResolvedField, ResolvedRequest, is_multipart_form,
 };
+use rustman_core::url::encode_url;
 
 use crate::auth::auth_header;
 use crate::error::SendError;
@@ -21,8 +22,15 @@ pub(crate) struct Built {
     pub(crate) has_payload: bool,
 }
 
-pub(crate) fn build(client: &Client, request: ResolvedRequest<'_>) -> Result<Built, SendError> {
+/// Builds `request` for sending. With `encode` the URL is percent-encoded
+/// first (Bruno's `encodeUrl`), before reqwest parses it.
+pub(crate) fn build(
+    client: &Client,
+    request: ResolvedRequest<'_>,
+    encode: bool,
+) -> Result<Built, SendError> {
     let url = request.full_url();
+    let url = if encode { encode_url(&url) } else { url };
     let ResolvedRequest {
         method,
         mut headers,

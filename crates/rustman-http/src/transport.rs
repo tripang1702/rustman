@@ -45,7 +45,7 @@ async fn exchange(
     let Built {
         request: mut next,
         has_payload,
-    } = request::build(client, request)?;
+    } = request::build(client, request, options.encode_url)?;
     let mut redirects = Vec::new();
     loop {
         // A streamed body (a multipart upload) can't be sent twice, so its
@@ -53,14 +53,16 @@ async fn exchange(
         let again = next.try_clone();
         *next.timeout_mut() = Some(deadline.saturating_duration_since(Instant::now()));
         let response = client.execute(next).await.map_err(SendError::Transport)?;
-        let followed = again.zip(redirect::target(&response));
+        let followed = again
+            .zip(redirect::target(&response))
+            .filter(|_| options.follow_redirects);
         let Some((again, to)) = followed else {
             let mut out = response::read(response, options.body_limit).await?;
             out.redirects = redirects;
             return Ok(out);
         };
-        if redirects.len() == redirect::MAX_REDIRECTS {
-            return Err(SendError::TooManyRedirects);
+        if redirects.len() >= options.max_redirects {
+            return Err(SendError::TooManyRedirects(options.max_redirects));
         }
         redirects.push(Redirect {
             status: response.status().as_u16(),

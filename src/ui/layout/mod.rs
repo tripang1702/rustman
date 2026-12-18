@@ -368,7 +368,8 @@ fn panes<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
 fn request_pane<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
     let tab = state.tabs.active_tab();
     let content: Element<Message> = match tab.active_request_tab {
-        RequestTab::Params | RequestTab::Settings => request::params::view(tab, t),
+        RequestTab::Params => request::params::view(tab, t),
+        RequestTab::Settings => request::settings::view(tab, t),
         RequestTab::Headers => request::headers::view(tab, state.chrome.open_menu, t),
         RequestTab::Body => request::body::view(tab),
         RequestTab::Auth => request::auth::view(tab),

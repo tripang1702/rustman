@@ -227,6 +227,13 @@ pub struct RequestTabState {
     pub headers_bulk: Option<text_editor::Content>,
     pub params_bulk: Option<text_editor::Content>,
     pub show_basic_pass: bool,
+    /// Per-request settings; `None` uses the app default (Settings → General).
+    pub timeout_ms: Option<u64>,
+    pub timeout_text: String,
+    pub follow_redirects: Option<bool>,
+    pub max_redirects: Option<usize>,
+    pub max_redirects_text: String,
+    pub encode_url: Option<bool>,
 }
 
 /// Identifies the field an edit targets, so a run of keystrokes in one field
@@ -254,6 +261,8 @@ pub enum EditKind {
     FormValue(String),
     /// The body or GraphQL variables editor, which keep their own history.
     Body,
+    Timeout,
+    MaxRedirects,
 }
 
 /// What a checkpoint keeps besides the request line, params, headers, auth
@@ -291,6 +300,12 @@ pub struct EditSnapshot {
     body_type: BodyType,
     form_fields: Option<Vec<FormField>>,
     body: Option<Box<BodySnapshot>>,
+    timeout_ms: Option<u64>,
+    timeout_text: String,
+    follow_redirects: Option<bool>,
+    max_redirects: Option<usize>,
+    max_redirects_text: String,
+    encode_url: Option<bool>,
 }
 
 impl EditSnapshot {
@@ -405,6 +420,10 @@ impl RequestTabState {
                 pre_request: self.pre_request_editor.content(),
                 test: self.test_editor.content(),
             },
+            timeout_ms: self.timeout_ms,
+            follow_redirects: self.follow_redirects,
+            max_redirects: self.max_redirects,
+            encode_url: self.encode_url,
         }
     }
 
@@ -519,6 +538,12 @@ impl RequestTabState {
             headers_bulk: None,
             params_bulk: None,
             show_basic_pass: false,
+            timeout_ms: None,
+            timeout_text: String::new(),
+            follow_redirects: None,
+            max_redirects: None,
+            max_redirects_text: String::new(),
+            encode_url: None,
         }
     }
 
@@ -558,6 +583,12 @@ impl RequestTabState {
                     graphql_variables: self.graphql_variables_editor.content(),
                 })
             }),
+            timeout_ms: self.timeout_ms,
+            timeout_text: self.timeout_text.clone(),
+            follow_redirects: self.follow_redirects,
+            max_redirects: self.max_redirects,
+            max_redirects_text: self.max_redirects_text.clone(),
+            encode_url: self.encode_url,
         }
     }
 
@@ -594,6 +625,12 @@ impl RequestTabState {
             body_type,
             form_fields,
             body,
+            timeout_ms: replace(&mut self.timeout_ms, s.timeout_ms),
+            timeout_text: replace(&mut self.timeout_text, s.timeout_text),
+            follow_redirects: replace(&mut self.follow_redirects, s.follow_redirects),
+            max_redirects: replace(&mut self.max_redirects, s.max_redirects),
+            max_redirects_text: replace(&mut self.max_redirects_text, s.max_redirects_text),
+            encode_url: replace(&mut self.encode_url, s.encode_url),
         };
         self.url_editor = text_editor::Content::with_text(&self.url);
         replaced
@@ -892,6 +929,12 @@ impl RequestTabState {
             jwt_secret: req.jwt_secret.clone(),
             jwt_subject: req.jwt_subject.clone(),
             jwt_algo: req.jwt_algo.clone(),
+            timeout_ms: req.timeout_ms,
+            timeout_text: req.timeout_ms.map(|v| v.to_string()).unwrap_or_default(),
+            follow_redirects: req.follow_redirects,
+            max_redirects: req.max_redirects,
+            max_redirects_text: req.max_redirects.map(|v| v.to_string()).unwrap_or_default(),
+            encode_url: req.encode_url,
             saved_as: Some((req.collection_id.clone(), req.id.clone())),
             ..Self::from_parts(EditorText {
                 url,
@@ -965,6 +1008,12 @@ impl RequestTabState {
             jwt_secret: snap.jwt_secret,
             jwt_subject: snap.jwt_subject,
             jwt_algo: snap.jwt_algo,
+            timeout_ms: snap.timeout_ms,
+            timeout_text: snap.timeout_ms.map(|v| v.to_string()).unwrap_or_default(),
+            follow_redirects: snap.follow_redirects,
+            max_redirects: snap.max_redirects,
+            max_redirects_text: snap.max_redirects.map(|v| v.to_string()).unwrap_or_default(),
+            encode_url: snap.encode_url,
             saved_as: snap.saved_as,
             active_request_tab: snap.active_request_tab,
             active_response_tab: snap.active_response_tab,
@@ -1461,6 +1510,14 @@ pub struct TabSnapshot {
     pub active_response_tab: crate::message::ResponseTab,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub modified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_redirects: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_redirects: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encode_url: Option<bool>,
 }
 
 fn default_jwt_algo() -> String {
@@ -1498,6 +1555,10 @@ impl From<&RequestTabState> for TabSnapshot {
             active_request_tab: t.active_request_tab.clone(),
             active_response_tab: t.active_response_tab.clone(),
             modified: t.modified,
+            timeout_ms: t.timeout_ms,
+            follow_redirects: t.follow_redirects,
+            max_redirects: t.max_redirects,
+            encode_url: t.encode_url,
         }
     }
 }

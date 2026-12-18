@@ -28,3 +28,8 @@ target
 /target
 
 scripts/uploads/
+packaging/
+
+# Local agent instructions, not shared with upstream
+AGENTS.md
+CLAUDE.md

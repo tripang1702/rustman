@@ -15,12 +15,13 @@ use crate::ui::components::{icon_button, tooltip};
 use crate::ui::icons;
 use crate::ui::theme::{SPACE_XS, TEXT_SM, Tokens};
 
-const TABS: [(RequestTab, &str); 5] = [
+const TABS: [(RequestTab, &str); 6] = [
     (RequestTab::Params, "Params"),
     (RequestTab::Headers, "Headers"),
     (RequestTab::Body, "Body"),
     (RequestTab::Auth, "Auth"),
     (RequestTab::Scripts, "Scripts"),
+    (RequestTab::Settings, "Settings"),
 ];
 
 const BODY_TYPES: [(BodyType, &str); 5] = [

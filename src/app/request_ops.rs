@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use iced::Task;
-use rustman_core::run::{Runner, SendOptions};
+use rustman_core::run::{Runner, SendOptions, request_options};
 use rustman_core::script::prepare;
 use rustman_core::store::{Change, WorkspaceStore};
 
@@ -89,10 +89,8 @@ pub(crate) fn send_request(state: &mut AppState) -> Task<Message> {
     let (generation, cancel) = tab.jobs.start(JobKind::Request);
 
     let tab_id = tab.id.clone();
-    let runner = Runner::new(
-        ReqwestTransport::new(client),
-        send_options(state.request_timeout()),
-    );
+    let options = options_for(state.request_timeout(), &model);
+    let runner = Runner::new(ReqwestTransport::new(client), options);
 
     Task::perform(
         async move {
@@ -113,6 +111,15 @@ pub(crate) fn send_request(state: &mut AppState) -> Task<Message> {
 
 fn send_options(timeout: Duration) -> SendOptions {
     SendOptions { timeout, ..SendOptions::default() }
+}
+
+/// The options a request is sent with: the app's timeout as the default, with
+/// the request's own timeout, redirects and URL encoding on top.
+fn options_for(
+    timeout: Duration,
+    model: &rustman_core::domain::model::Request,
+) -> SendOptions {
+    request_options(send_options(timeout), model)
 }
 
 /// Where a saved request lives.
@@ -260,6 +267,42 @@ mod tests {
         assert_eq!(tab.script_error, None);
         let results: Vec<_> = tab.test_results.iter().map(|t| (t.name.as_str(), t.passed)).collect();
         assert_eq!(results, [("saw the sent body", true)], "body() in a test is the body sent");
+    }
+
+    #[test]
+    fn a_request_s_own_settings_override_the_app_defaults() {
+        let dir = TempDir::new("send-with-request-settings");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let (url, server) = serve_once(
+            &b"HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"[..],
+        );
+        let tab = state.tabs.active_tab_mut();
+        tab.url = url;
+        tab.follow_redirects = Some(false);
+        tab.timeout_ms = Some(5_000);
+
+        let options = options_for(state.request_timeout(), &state.tabs.active_tab().to_request());
+        assert_eq!(options.timeout, Duration::from_secs(5));
+        assert!(!options.follow_redirects);
+
+        let task = send_request(&mut state);
+        crate::app::settle(&mut state, task);
+
+        let tab = state.tabs.active_tab();
+        let response = tab.response.as_ref().expect("a response");
+        assert_eq!(response.error, None);
+        assert_eq!(response.status, 302, "the redirect was not followed");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_request_without_its_own_timeout_uses_the_app_s() {
+        let dir = TempDir::new("send-default-timeout");
+        let state = crate::app::scratch_state(dir.path().to_path_buf());
+        let options = options_for(state.request_timeout(), &state.tabs.active_tab().to_request());
+        assert_eq!(options.timeout, state.request_timeout());
+        assert!(options.follow_redirects);
+        assert!(!options.encode_url);
     }
 
     #[test]
