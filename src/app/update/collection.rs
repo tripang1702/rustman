@@ -194,6 +194,8 @@ pub(super) fn handle(state: &mut AppState, msg: CollectionMsg) -> Task<Message> 
         CollectionMsg::CookieStringChanged(v) => edit_auth(state, |a| a.cookie_string = v),
         CollectionMsg::JwtSecretChanged(v) => edit_auth(state, |a| a.jwt_secret = v),
         CollectionMsg::JwtSubjectChanged(v) => edit_auth(state, |a| a.jwt_subject = v),
+        CollectionMsg::WsseUsernameChanged(v) => edit_auth(state, |a| a.wsse_username = v),
+        CollectionMsg::WssePasswordChanged(v) => edit_auth(state, |a| a.wsse_password = v),
         CollectionMsg::PreRequestEdited(action) => {
             edit_script(state, ScriptSlot::PreRequest, action);
         }

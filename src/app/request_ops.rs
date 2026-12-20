@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use iced::Task;
 use rustman_core::domain::collection::CollectionSettings;
-use rustman_core::domain::model::{AuthKind, Request};
+use rustman_core::domain::group::folder_auth_chain;
+use rustman_core::domain::model::{resolve_auth_settings, Request};
 use rustman_core::run::{Runner, SendOptions, request_options};
 use rustman_core::script::prepare_with_collection_in;
 use rustman_core::store::{Change, WorkspaceStore};
@@ -63,7 +64,12 @@ fn fail_before_sending(state: &mut AppState, error: String) {
 /// as a task, and the test scripts run when its result arrives.
 /// Applies the collection's headers and inherited auth to `request`.
 /// Enabled request headers win case-insensitively over collection headers.
-pub(crate) fn apply_collection_request(request: &mut Request, settings: &CollectionSettings) {
+/// Auth resolves request, then nearest folder first, then collection.
+pub(crate) fn apply_collection_request(
+    request: &mut Request,
+    settings: &CollectionSettings,
+    groups: &[crate::domain::group::Group],
+) {
     for header in &settings.headers {
         let key = header.key.trim();
         let already_sent = request
@@ -80,12 +86,10 @@ pub(crate) fn apply_collection_request(request: &mut Request, settings: &Collect
             enabled: true,
         });
     }
-    if request.auth.active == AuthKind::Inherit {
-        request.auth = settings.auth.to_auth_settings();
-        if request.auth.active == AuthKind::Inherit {
-            request.auth.active = AuthKind::None;
-        }
-    }
+    let chain = folder_auth_chain(groups, request.group_id.as_ref().map(|g| g.as_str()));
+    let folder_refs: Vec<&_> = chain.iter().collect();
+    let collection = settings.auth.to_auth_settings();
+    request.auth = resolve_auth_settings(&request.auth, &folder_refs, Some(&collection));
 }
 
 pub(crate) fn send_request(state: &mut AppState) -> Task<Message> {
@@ -97,7 +101,7 @@ pub(crate) fn send_request(state: &mut AppState) -> Task<Message> {
         .find(|c| c.id == model.collection_id.as_str())
         .map(|c| c.settings_or_default());
     if let Some(settings) = &collection {
-        apply_collection_request(&mut model, settings);
+        apply_collection_request(&mut model, settings, &state.groups);
     }
     // The other scopes are read from the workspace before the scripts run;
     // the environment is the one the scripts may change, so it is layered
@@ -382,6 +386,7 @@ mod tests {
                     EnvVariable::new("level".into(), "outer".into()),
                     EnvVariable::new("from_folder".into(), "outer-folder".into()),
                 ],
+                auth: None,
             },
             Group {
                 id: "inner".into(),
@@ -393,6 +398,7 @@ mod tests {
                     EnvVariable::new("level".into(), "inner".into()),
                     EnvVariable::new("from_folder".into(), "inner-folder".into()),
                 ],
+                auth: None,
             },
         ];
         state.environments = vec![
@@ -485,6 +491,7 @@ mod tests {
             name: id.into(),
             sort_order: 0,
             variables: Vec::new(),
+            auth: None,
         };
         state.groups = vec![group("a", "b"), group("b", "a")];
         let placement = Placement { collection_id: "c".into(), group_id: Some("a".into()), sort_order: 0 };
@@ -496,6 +503,7 @@ mod tests {
     #[test]
     fn inherited_auth_only_applies_when_the_request_inherits() {
         use crate::domain::collection::{CollectionAuth, CollectionSettings, SavedRequest};
+        use rustman_core::domain::model::AuthKind;
         use rustman_core::domain::request::AuthType;
         use rustman_core::vars::VariableScope;
 
@@ -508,7 +516,7 @@ mod tests {
 
         let mut inherited: Request = SavedRequest::new_in("col".into(), "r".into()).into();
         inherited.auth.active = AuthKind::Inherit;
-        apply_collection_request(&mut inherited, &settings);
+        apply_collection_request(&mut inherited, &settings, &[]);
         let resolved = inherited.resolve_in(&VariableScope::empty());
         assert_eq!(
             resolved.auth.header(),
@@ -518,11 +526,72 @@ mod tests {
         let mut explicit: Request = SavedRequest::new_in("col".into(), "r".into()).into();
         explicit.auth.active = AuthKind::Bearer;
         explicit.auth.bearer.token = "request-token".into();
-        apply_collection_request(&mut explicit, &settings);
+        apply_collection_request(&mut explicit, &settings, &[]);
         let resolved = explicit.resolve_in(&VariableScope::empty());
         assert_eq!(
             resolved.auth.header(),
             Some(("Authorization", "Bearer request-token".into()))
+        );
+    }
+
+    #[test]
+    fn inherited_auth_prefers_the_nearest_folder() {
+        use crate::domain::collection::{CollectionAuth, CollectionSettings, SavedRequest};
+        use crate::domain::group::Group;
+        use rustman_core::domain::model::AuthKind;
+        use rustman_core::domain::request::AuthType;
+        use rustman_core::vars::VariableScope;
+
+        let mut settings = CollectionSettings::default();
+        settings.auth = CollectionAuth {
+            auth_type: AuthType::Bearer,
+            bearer_token: "collection-token".into(),
+            ..CollectionAuth::default()
+        };
+        let mut outer = Group::new("col".into(), true, "Outer".into(), 0);
+        outer.id = "outer".into();
+        outer.auth = Some(CollectionAuth {
+            auth_type: AuthType::Bearer,
+            bearer_token: "outer-token".into(),
+            ..CollectionAuth::default()
+        });
+        let mut inner = Group::new("outer".into(), false, "Inner".into(), 0);
+        inner.id = "inner".into();
+        inner.auth = Some(CollectionAuth {
+            auth_type: AuthType::Bearer,
+            bearer_token: "inner-token".into(),
+            ..CollectionAuth::default()
+        });
+        let groups = [outer, inner];
+
+        let mut in_inner: Request = SavedRequest::new_in("col".into(), "r".into()).into();
+        in_inner.auth.active = AuthKind::Inherit;
+        in_inner.group_id = Some("inner".into());
+        apply_collection_request(&mut in_inner, &settings, &groups);
+        assert_eq!(
+            in_inner.resolve_in(&VariableScope::empty()).auth.header(),
+            Some(("Authorization", "Bearer inner-token".into()))
+        );
+
+        let mut in_outer: Request = SavedRequest::new_in("col".into(), "r".into()).into();
+        in_outer.auth.active = AuthKind::Inherit;
+        in_outer.group_id = Some("outer".into());
+        apply_collection_request(&mut in_outer, &settings, &groups);
+        assert_eq!(
+            in_outer.resolve_in(&VariableScope::empty()).auth.header(),
+            Some(("Authorization", "Bearer outer-token".into()))
+        );
+
+        // A folder with no auth defers to the collection.
+        let mut bare = Group::new("col".into(), true, "Bare".into(), 0);
+        bare.id = "bare".into();
+        let mut at_root: Request = SavedRequest::new_in("col".into(), "r".into()).into();
+        at_root.auth.active = AuthKind::Inherit;
+        at_root.group_id = Some("bare".into());
+        apply_collection_request(&mut at_root, &settings, &[bare]);
+        assert_eq!(
+            at_root.resolve_in(&VariableScope::empty()).auth.header(),
+            Some(("Authorization", "Bearer collection-token".into()))
         );
     }
 

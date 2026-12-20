@@ -115,13 +115,15 @@ fn select_body<'a>(
 pub enum AuthKind {
     #[default]
     None,
-    /// Use the collection's auth; resolved before the request is sent.
+    /// Use the nearest folder's or the collection's auth; resolved before
+    /// the request is sent.
     Inherit,
     Basic,
     Bearer,
     ApiKey,
     Cookie,
     Jwt,
+    Wsse,
 }
 
 /// The auth as edited: the active scheme plus what every scheme holds.
@@ -133,6 +135,7 @@ pub struct AuthSettings {
     pub api_key: ApiKeyAuth,
     pub cookie: CookieAuth,
     pub jwt: JwtAuth,
+    pub wsse: WsseAuth,
 }
 
 /// HTTP Basic credentials.
@@ -169,6 +172,13 @@ pub struct JwtAuth {
     pub subject: String,
 }
 
+/// A WSSE `UsernameToken`: the password is digested fresh for every send.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WsseAuth {
+    pub username: String,
+    pub password: String,
+}
+
 /// The auth that is sent, over borrowed (`&str`) or resolved (`String`) text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Auth<S> {
@@ -191,6 +201,10 @@ pub enum Auth<S> {
     Jwt {
         secret: S,
         subject: S,
+    },
+    Wsse {
+        username: S,
+        password: S,
     },
 }
 
@@ -221,6 +235,10 @@ impl<S> Auth<S> {
                 secret: f(secret),
                 subject: f(subject),
             },
+            Self::Wsse { username, password } => Auth::Wsse {
+                username: f(username),
+                password: f(password),
+            },
         }
     }
 }
@@ -249,6 +267,14 @@ impl Auth<String> {
                 "Authorization",
                 format!("Bearer {}", make_jwt(subject, secret)),
             ),
+            Self::Wsse { username, password }
+                if crate::wsse::wsse_credentials_present(username, password) =>
+            {
+                (
+                    "X-WSSE",
+                    crate::wsse::wsse_header(username, password).expect("credentials checked"),
+                )
+            }
             _ => return None,
         })
     }
@@ -269,9 +295,76 @@ impl AuthSettings {
                 cookies: &self.cookie.cookies,
                 jwt_secret: &self.jwt.secret,
                 jwt_subject: &self.jwt.subject,
+                wsse_user: &self.wsse.username,
+                wsse_pass: &self.wsse.password,
             },
         )
     }
+
+    /// Whether this auth defers to the nearest folder or the collection.
+    pub fn is_inherit(&self) -> bool {
+        self.active == AuthKind::Inherit
+    }
+}
+
+/// Where a request's effective auth came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthSource {
+    /// The request's own auth (including an explicit No Auth).
+    Request,
+    /// A folder's auth; the folder's id, nearest first.
+    Folder(String),
+    /// The collection's auth.
+    Collection,
+}
+
+/// The auth a request actually sends when it (or its folders) inherit:
+/// the request's own auth first, then the nearest folder's, then the
+/// collection's; the first one that is not `Inherit` wins, `None`
+/// included. `folders` is nearest first.
+pub fn resolve_auth<'a>(
+    request: &'a AuthSettings,
+    folders: &[(&str, &'a AuthSettings)],
+    collection: Option<&'a AuthSettings>,
+) -> (Auth<&'a str>, AuthSource) {
+    let mut candidates: Vec<(&AuthSettings, AuthSource)> = Vec::with_capacity(folders.len() + 2);
+    candidates.push((request, AuthSource::Request));
+    candidates.extend(
+        folders
+            .iter()
+            .map(|(id, settings)| (*settings, AuthSource::Folder((*id).to_owned()))),
+    );
+    if let Some(collection) = collection {
+        candidates.push((collection, AuthSource::Collection));
+    }
+    for (settings, source) in &candidates {
+        if !settings.is_inherit() {
+            return (settings.effective(), source.clone());
+        }
+    }
+    // Every level inherits (or there is no parent auth at all): no auth.
+    (Auth::None, AuthSource::Collection)
+}
+
+/// [`resolve_auth`] as an owned [`AuthSettings`], for the send path: the
+/// winning level's settings, verbatim.
+pub fn resolve_auth_settings(
+    request: &AuthSettings,
+    folders: &[&AuthSettings],
+    collection: Option<&AuthSettings>,
+) -> AuthSettings {
+    let mut candidates: Vec<&AuthSettings> = Vec::with_capacity(folders.len() + 2);
+    candidates.push(request);
+    candidates.extend_from_slice(folders);
+    if let Some(collection) = collection {
+        candidates.push(collection);
+    }
+    for settings in candidates {
+        if !settings.is_inherit() {
+            return settings.clone();
+        }
+    }
+    AuthSettings::default()
 }
 
 /// Every scheme's settings, borrowed, for picking the active one.
@@ -286,6 +379,8 @@ struct AuthFields<'a> {
     cookies: &'a str,
     jwt_secret: &'a str,
     jwt_subject: &'a str,
+    wsse_user: &'a str,
+    wsse_pass: &'a str,
 }
 
 fn select_auth(kind: AuthKind, f: AuthFields<'_>) -> Auth<&str> {
@@ -306,6 +401,10 @@ fn select_auth(kind: AuthKind, f: AuthFields<'_>) -> Auth<&str> {
             secret: f.jwt_secret,
             subject: f.jwt_subject,
         },
+        AuthKind::Wsse => Auth::Wsse {
+            username: f.wsse_user,
+            password: f.wsse_pass,
+        },
     }
 }
 
@@ -324,6 +423,8 @@ impl SavedRequest {
                 cookies: &self.cookie_string,
                 jwt_secret: &self.jwt_secret,
                 jwt_subject: &self.jwt_subject,
+                wsse_user: &self.wsse_username,
+                wsse_pass: &self.wsse_password,
             },
         )
     }
@@ -352,6 +453,7 @@ impl Default for AuthSettings {
             },
             cookie: CookieAuth::default(),
             jwt: JwtAuth::default(),
+            wsse: WsseAuth::default(),
         }
     }
 }
@@ -379,6 +481,10 @@ impl super::collection::CollectionAuth {
             jwt: JwtAuth {
                 secret: self.jwt_secret.clone(),
                 subject: self.jwt_subject.clone(),
+            },
+            wsse: WsseAuth {
+                username: self.wsse_username.clone(),
+                password: self.wsse_password.clone(),
             },
         }
     }
@@ -418,6 +524,7 @@ impl From<AuthType> for AuthKind {
             AuthType::ApiKey => Self::ApiKey,
             AuthType::Cookie => Self::Cookie,
             AuthType::JwtUser => Self::Jwt,
+            AuthType::Wsse => Self::Wsse,
         }
     }
 }
@@ -432,6 +539,7 @@ impl From<AuthKind> for AuthType {
             AuthKind::ApiKey => Self::ApiKey,
             AuthKind::Cookie => Self::Cookie,
             AuthKind::Jwt => Self::JwtUser,
+            AuthKind::Wsse => Self::Wsse,
         }
     }
 }
@@ -475,6 +583,10 @@ impl From<SavedRequest> for Request {
                     secret: r.jwt_secret,
                     subject: r.jwt_subject,
                 },
+                wsse: WsseAuth {
+                    username: r.wsse_username,
+                    password: r.wsse_password,
+                },
             },
             script_cookies: r.cookies,
             scripts: Scripts {
@@ -499,6 +611,7 @@ impl From<Request> for SavedRequest {
             api_key,
             cookie,
             jwt,
+            wsse,
         } = r.auth;
         Self {
             id: r.id.into(),
@@ -526,6 +639,8 @@ impl From<Request> for SavedRequest {
             jwt_secret: jwt.secret,
             jwt_subject: jwt.subject,
             jwt_algo: JWT_ALGO.to_owned(),
+            wsse_username: wsse.username,
+            wsse_password: wsse.password,
             pre_request_script: r.scripts.pre_request,
             test_script: r.scripts.test,
             timeout_ms: r.timeout_ms,
@@ -567,6 +682,10 @@ struct SavedRequestRef<'a> {
     jwt_secret: &'a str,
     jwt_subject: &'a str,
     jwt_algo: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    wsse_username: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    wsse_password: &'a str,
     pre_request_script: &'a str,
     test_script: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -579,6 +698,10 @@ struct SavedRequestRef<'a> {
     encode_url: Option<bool>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     request_vars: &'a [crate::domain::environment::EnvVariable],
+}
+
+fn is_empty_str(s: &&str) -> bool {
+    s.is_empty()
 }
 
 impl Serialize for Request {
@@ -610,6 +733,8 @@ impl Serialize for Request {
             jwt_secret: &auth.jwt.secret,
             jwt_subject: &auth.jwt.subject,
             jwt_algo: JWT_ALGO,
+            wsse_username: &auth.wsse.username,
+            wsse_password: &auth.wsse.password,
             pre_request_script: &self.scripts.pre_request,
             test_script: &self.scripts.test,
             timeout_ms: self.timeout_ms,
@@ -646,6 +771,10 @@ mod tests {
                 secret: "s".into(),
                 subject: "sub".into(),
             },
+            wsse: WsseAuth {
+                username: "wu".into(),
+                password: "wp".into(),
+            },
         }
     }
 
@@ -676,6 +805,13 @@ mod tests {
                 Auth::Jwt {
                     secret: "s",
                     subject: "sub",
+                },
+            ),
+            (
+                AuthKind::Wsse,
+                Auth::Wsse {
+                    username: "wu",
+                    password: "wp",
                 },
             ),
         ];
@@ -729,15 +865,101 @@ mod tests {
         assert_eq!(body.effective(), Body::Form(&[]));
     }
 
+    fn bearer(token: &str) -> AuthSettings {
+        AuthSettings {
+            active: AuthKind::Bearer,
+            bearer: BearerAuth {
+                token: token.into(),
+            },
+            ..AuthSettings::default()
+        }
+    }
+
+    fn inheriting() -> AuthSettings {
+        AuthSettings {
+            active: AuthKind::Inherit,
+            ..AuthSettings::default()
+        }
+    }
+
+    #[test]
+    fn resolve_auth_walks_request_folder_then_collection() {
+        let request = inheriting();
+        let inner = inheriting();
+        let outer = bearer("folder");
+        let collection = bearer("collection");
+        let folders = [("inner", &inner), ("outer", &outer)];
+
+        let (auth, source) = resolve_auth(&request, &folders, Some(&collection));
+        assert_eq!(auth, Auth::Bearer { token: "folder" });
+        assert_eq!(source, AuthSource::Folder("outer".into()));
+
+        let request = bearer("own");
+        let (auth, source) = resolve_auth(&request, &folders, Some(&collection));
+        assert_eq!(auth, Auth::Bearer { token: "own" });
+        assert_eq!(source, AuthSource::Request);
+
+        let none_request = inheriting();
+        let (auth, source) = resolve_auth(&none_request, &[], Some(&collection));
+        assert_eq!(
+            auth,
+            Auth::Bearer {
+                token: "collection"
+            }
+        );
+        assert_eq!(source, AuthSource::Collection);
+
+        let none_request = inheriting();
+        let (auth, _) = resolve_auth(&none_request, &[], None);
+        assert_eq!(auth, Auth::None);
+    }
+
+    #[test]
+    fn resolve_auth_settings_clones_the_winner() {
+        let request = inheriting();
+        let collection = bearer("collection");
+        let resolved = resolve_auth_settings(&request, &[], Some(&collection));
+        assert_eq!(resolved.active, AuthKind::Bearer);
+        assert_eq!(resolved.bearer.token, "collection");
+        assert_eq!(
+            resolve_auth_settings(&inheriting(), &[], None),
+            AuthSettings::default()
+        );
+    }
+
+    #[test]
+    fn wsse_auth_sends_an_x_wsse_header() {
+        let auth = Auth::Wsse {
+            username: "u".into(),
+            password: "p".into(),
+        };
+        let header = auth.header().expect("WSSE header");
+        assert_eq!(header.0, "X-WSSE");
+        assert!(
+            header
+                .1
+                .starts_with("UsernameToken Username=\"u\", PasswordDigest=\""),
+            "{}",
+            header.1
+        );
+        let empty = Auth::Wsse {
+            username: String::new(),
+            password: "p".into(),
+        };
+        assert_eq!(empty.header(), None);
+    }
+
     #[test]
     fn kinds_map_to_the_legacy_enums_and_back() {
         for kind in [
             AuthKind::None,
+            AuthKind::Inherit,
             AuthKind::Basic,
             AuthKind::Bearer,
             AuthKind::ApiKey,
             AuthKind::Cookie,
             AuthKind::Jwt,
+            AuthKind::Wsse,
         ] {
             assert_eq!(AuthKind::from(AuthType::from(kind)), kind);
         }

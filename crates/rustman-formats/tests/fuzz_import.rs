@@ -978,6 +978,7 @@ fn random_collection(rng: &mut Rng) -> ImportedCollection {
                 .collect(),
             groups: Vec::new(),
             variables: Vec::new(),
+            auth: None,
         })
         .collect();
     ImportedCollection {

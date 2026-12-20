@@ -170,6 +170,9 @@ fn apply(state: &mut AppState, mut collections: Vec<ImportedCollection>) {
         if let Some(local) = state.collections.iter().find(|c| c.id == incoming.collection.id) {
             vcs::keep_local_collection_secrets(incoming, local);
         }
+        // Group ids are unique across collections, so the whole workspace's
+        // groups are safe to match against by id.
+        vcs::keep_local_group_secrets(incoming, &state.groups);
     }
     super::apply_sync(state, collections);
 }

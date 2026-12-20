@@ -55,6 +55,10 @@ const AUTH_TYPES: &[Choice] = &[
         id: "cookie",
         label: "Cookie",
     },
+    Choice {
+        id: "wsse",
+        label: "WSSE",
+    },
 ];
 
 const KEY_LOCATIONS: &[Choice] = &[
@@ -216,6 +220,28 @@ pub fn view<'a>(page: &'a CollectionPageState, t: &'a Tokens) -> Element<'a, Mes
             .spacing(SPACE_MD)
             .align_y(Alignment::Center),
             hint(t, "A fresh token is signed for every request (exp = now + 1h)"),
+        ]
+        .spacing(6)
+        .into(),
+
+        AuthType::Wsse => column![
+            labeled_input(
+                t,
+                "Username",
+                "Username",
+                &auth.wsse_username,
+                false,
+                |s| Message::Collection(CollectionMsg::WsseUsernameChanged(s)),
+            ),
+            labeled_input(
+                t,
+                "Password",
+                "Password",
+                &auth.wsse_password,
+                true,
+                |s| Message::Collection(CollectionMsg::WssePasswordChanged(s)),
+            ),
+            hint(t, "Sent as an X-WSSE UsernameToken header, digested fresh for every request"),
         ]
         .spacing(6)
         .into(),

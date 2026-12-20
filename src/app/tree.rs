@@ -481,6 +481,7 @@ mod drop_tests {
             name: id.to_owned(),
             sort_order: order,
             variables: Vec::new(),
+            auth: None,
         }
     }
 

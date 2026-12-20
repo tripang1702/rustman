@@ -7,7 +7,7 @@ use std::fmt;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::domain::collection::{Collection, CollectionSettings, SavedRequest};
+use crate::domain::collection::{Collection, CollectionAuth, CollectionSettings, SavedRequest};
 use crate::domain::environment::{AppEnvironment, EnvVariable};
 use crate::domain::group::Group;
 use crate::domain::history::HistoryEntry;
@@ -57,6 +57,11 @@ pub enum Change {
     SetGroupVariables {
         id: String,
         variables: Vec<EnvVariable>,
+    },
+    /// Replaces a folder's inherited auth, or clears it with `None`.
+    SetGroupAuth {
+        id: String,
+        auth: Option<CollectionAuth>,
     },
     RenameGroup {
         id: String,

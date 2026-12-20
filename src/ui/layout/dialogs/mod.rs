@@ -19,10 +19,12 @@ use crate::ui::theme::{
     SPACE_MD, SPACE_XL, SPACE_XS, TEXT_MD, TEXT_SM, TEXT_XL, Tokens, UI_FONT_MEDIUM, line,
 };
 
+mod folder_auth;
 mod locations;
 mod source;
 mod variables;
 
+pub(super) use folder_auth::folder_auth_dialog;
 pub(super) use locations::{folder_dialog, save_dialog};
 pub(super) use source::refresh_dialog;
 pub(super) use variables::variables_dialog;

@@ -124,12 +124,26 @@ fn run(options: &RunOptions) -> Result<usize, String> {
     let mut out = io::stdout().lock();
     let mut outcomes = Vec::with_capacity(requests.len());
     for saved in requests {
-        let request = Request::from(saved.clone());
+        let mut request = Request::from(saved.clone());
         let collection = loaded
             .collections
             .iter()
             .find(|c| c.collection.id == saved.collection_id)
             .expect("request came from one of loaded.collections");
+        // Inherited auth resolves request, nearest folder first, then the
+        // collection — the same chain the app resolves on send.
+        let chain = collection.folder_auth_chain(saved);
+        let folder_refs: Vec<&_> = chain.iter().collect();
+        let collection_auth = collection
+            .collection
+            .settings_or_default()
+            .auth
+            .to_auth_settings();
+        request.auth = rustman_core::domain::model::resolve_auth_settings(
+            &request.auth,
+            &folder_refs,
+            Some(&collection_auth),
+        );
         let scope = rustman_core::vars::VariableScope::for_request(
             collection,
             saved,

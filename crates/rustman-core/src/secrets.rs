@@ -1,6 +1,8 @@
 //! Which saved values are credentials, so a shared file can leave them out.
 
-use crate::domain::collection::{CollectionSettings, CollectionSource, SavedRequest};
+use crate::domain::collection::{
+    CollectionAuth, CollectionSettings, CollectionSource, SavedRequest,
+};
 use crate::domain::group::{ImportedCollection, ImportedGroup};
 use crate::template::{has_placeholder, is_only_placeholders};
 use crate::url::{decode_query_component, split_fragment, userinfo_password};
@@ -59,6 +61,7 @@ pub fn strip_secrets(request: &mut SavedRequest) {
         &mut request.api_key_value,
         &mut request.jwt_secret,
         &mut request.cookie_string,
+        &mut request.wsse_password,
     ];
     let cookies = request.cookies.iter_mut().map(|row| &mut row.value);
     let headers = request
@@ -141,6 +144,7 @@ pub fn strip_collection_settings_secrets(settings: &mut CollectionSettings) {
         &mut settings.auth.api_key_value,
         &mut settings.auth.jwt_secret,
         &mut settings.auth.cookie_string,
+        &mut settings.auth.wsse_password,
     ];
     let headers = settings
         .headers
@@ -177,7 +181,27 @@ pub fn strip_collection_secrets(collection: &mut ImportedCollection) {
     collection.groups.iter_mut().for_each(strip_group_secrets);
 }
 
+/// Blanks the credentials a folder's inherited auth holds, like
+/// [`strip_collection_settings_secrets`] does for a collection's.
+pub fn strip_group_auth_secrets(auth: &mut CollectionAuth) {
+    for value in [
+        &mut auth.bearer_token,
+        &mut auth.basic_pass,
+        &mut auth.api_key_value,
+        &mut auth.jwt_secret,
+        &mut auth.cookie_string,
+        &mut auth.wsse_password,
+    ] {
+        if is_secret_value(value) {
+            value.clear();
+        }
+    }
+}
+
 fn strip_group_secrets(group: &mut ImportedGroup) {
+    if let Some(auth) = &mut group.auth {
+        strip_group_auth_secrets(auth);
+    }
     group.requests.iter_mut().for_each(strip_secrets);
     group.groups.iter_mut().for_each(strip_group_secrets);
 }
@@ -223,6 +247,8 @@ mod tests {
         request.jwt_secret = "signing".into();
         request.jwt_subject = "user-1".into();
         request.cookie_string = "sid=abc".into();
+        request.wsse_username = "wsse-user".into();
+        request.wsse_password = "wsse-pass".into();
 
         strip_secrets(&mut request);
 
@@ -231,6 +257,8 @@ mod tests {
         assert_eq!(request.api_key_value, "");
         assert_eq!(request.jwt_secret, "");
         assert_eq!(request.cookie_string, "");
+        assert_eq!(request.wsse_password, "");
+        assert_eq!(request.wsse_username, "wsse-user");
         assert_eq!(
             (
                 request.basic_user.as_str(),
@@ -255,6 +283,8 @@ mod tests {
                 cookie_string: "sid=abc".into(),
                 jwt_secret: "signing".into(),
                 jwt_subject: "user-1".into(),
+                wsse_username: "wsse-user".into(),
+                wsse_password: "wsse-pass".into(),
                 ..CollectionAuth::default()
             },
             headers: vec![
@@ -294,8 +324,10 @@ mod tests {
                 settings.auth.cookie_string.as_str(),
                 settings.auth.jwt_secret.as_str(),
                 settings.auth.jwt_subject.as_str(),
+                settings.auth.wsse_password.as_str(),
+                settings.auth.wsse_username.as_str(),
             ),
-            ("", "{{password}}", "", "", "", "user-1")
+            ("", "{{password}}", "", "", "", "user-1", "", "wsse-user")
         );
         assert_eq!(
             rows(&settings.headers),

@@ -125,6 +125,9 @@ pub enum SidebarMsg {
     /// Open the variables editor for a collection or folder.
     VariablesOpened(VariablesTarget),
     VariablesDialog(VariablesDialogMsg),
+    /// Open the auth editor for a folder.
+    FolderAuthOpened(String),
+    FolderAuthDialog(FolderAuthDialogMsg),
     ToggleCollapsed,
 }
 
@@ -134,6 +137,24 @@ pub enum VariablesTarget {
     Collection(String),
     Folder(String),
     Global,
+}
+
+/// Messages from the folder auth dialog.
+#[derive(Debug, Clone)]
+pub enum FolderAuthDialogMsg {
+    AuthTypeChanged(String),
+    BearerTokenChanged(String),
+    BasicUserChanged(String),
+    BasicPassChanged(String),
+    ApiKeyNameChanged(String),
+    ApiKeyValueChanged(String),
+    ApiKeyLocationChanged(String),
+    CookieStringChanged(String),
+    JwtSecretChanged(String),
+    JwtSubjectChanged(String),
+    WsseUsernameChanged(String),
+    WssePasswordChanged(String),
+    Closed,
 }
 
 /// Messages from the collection/folder variables dialog.
@@ -200,6 +221,8 @@ pub enum CollectionMsg {
     CookieStringChanged(String),
     JwtSecretChanged(String),
     JwtSubjectChanged(String),
+    WsseUsernameChanged(String),
+    WssePasswordChanged(String),
     // Script and Tests editors
     PreRequestEdited(iced::widget::text_editor::Action),
     PostResponseEdited(iced::widget::text_editor::Action),
@@ -334,6 +357,8 @@ pub enum RequestMsg {
     JwtSecretChanged(String),
     JwtSubjectChanged(String),
     JwtAlgoChanged(String),
+    WsseUsernameChanged(String),
+    WssePasswordChanged(String),
     // Form file upload
     FormFieldTypeToggled(String),
     FormFieldPickFile(String),

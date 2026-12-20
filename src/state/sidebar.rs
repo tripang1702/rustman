@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use crate::domain::collection::SavedRequest;
+use crate::domain::collection::{CollectionAuth, SavedRequest};
 use crate::domain::environment::{AppEnvironment, EnvVariable};
 use crate::domain::group::ImportedCollection;
 use crate::message::{SidebarPanel, VariablesTarget};
@@ -209,6 +209,8 @@ pub struct SidebarState {
     pub env_edit_rows: Vec<EnvVariable>,
     /// The open collection/folder/global variables dialog.
     pub variables_dialog: Option<VariablesDialog>,
+    /// The open folder auth dialog.
+    pub folder_auth_dialog: Option<FolderAuthDialog>,
     pub collapsed: bool,
     /// Collection names for files a pending commit deletes, from the last commit.
     pub git_removed_names: HashMap<String, String>,
@@ -274,6 +276,14 @@ impl SidebarState {
     }
 }
 
+/// An open auth editor for a folder. `auth.auth_type == Inherit` means the
+/// folder defers to its parent, stored as no auth at all.
+#[derive(Debug, Clone)]
+pub struct FolderAuthDialog {
+    pub id: String,
+    pub auth: CollectionAuth,
+}
+
 /// An open variables editor for a collection, folder or the workspace.
 #[derive(Debug, Clone)]
 pub struct VariablesDialog {
@@ -314,6 +324,7 @@ impl Default for SidebarState {
             env_editing: None,
             env_edit_rows: Vec::new(),
             variables_dialog: None,
+            folder_auth_dialog: None,
             collapsed: false,
             git_removed_names: HashMap::new(),
             tree_cache: RefCell::default(),

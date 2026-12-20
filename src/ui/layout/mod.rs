@@ -62,6 +62,8 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         dialogs::delete_confirm_dialog(state)
     } else if state.sidebar.folder_dialog.is_some() {
         dialogs::folder_dialog(state)
+    } else if state.sidebar.folder_auth_dialog.is_some() {
+        dialogs::folder_auth_dialog(state)
     } else if state.sidebar.variables_dialog.is_some() {
         dialogs::variables_dialog(state)
     } else if state.save_dialog.is_some() {
@@ -422,7 +424,7 @@ fn request_pane<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> 
         RequestTab::Settings => request::settings::view(tab, t),
         RequestTab::Headers => request::headers::view(tab, state, t),
         RequestTab::Body => request::body::view(tab),
-        RequestTab::Auth => request::auth::view(tab),
+        RequestTab::Auth => request::auth::view(tab, state),
         RequestTab::Vars => request::vars::view(tab, state, t),
         RequestTab::Scripts => request::scripts::view(tab),
         RequestTab::WebSocket => request::websocket::view(tab),

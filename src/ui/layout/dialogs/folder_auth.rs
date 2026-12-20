@@ -1,0 +1,254 @@
+//! The folder auth dialog: the scheme requests in this folder inherit when
+//! they choose `Inherit`. `Inherit` defers to the parent folder, then the
+//! collection; every other choice, No Auth included, stops the chain here.
+
+use iced::widget::{Space, column, container, pick_list, row, text, text_input};
+use iced::{Alignment, Element, Length, Padding};
+
+use crate::app::AppState;
+use crate::domain::request::AuthType;
+use crate::message::{FolderAuthDialogMsg, Message, SidebarMsg};
+use crate::ui::styles;
+use crate::ui::theme::{SPACE_MD, SPACE_XS, TEXT_CAPTION, TEXT_SM, Tokens};
+
+use super::{Dialog, cancel, title};
+
+const WIDTH: f32 = 560.0;
+const LABEL_WIDTH: f32 = 96.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Choice {
+    id: &'static str,
+    label: &'static str,
+}
+
+impl std::fmt::Display for Choice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label)
+    }
+}
+
+const AUTH_TYPES: &[Choice] = &[
+    Choice {
+        id: "inherit",
+        label: "Inherit from parent",
+    },
+    Choice {
+        id: "none",
+        label: "No Auth",
+    },
+    Choice {
+        id: "bearer",
+        label: "Bearer Token",
+    },
+    Choice {
+        id: "basic",
+        label: "Basic Auth",
+    },
+    Choice {
+        id: "apikey",
+        label: "API Key",
+    },
+    Choice {
+        id: "jwt-user",
+        label: "JWT (HS256)",
+    },
+    Choice {
+        id: "cookie",
+        label: "Cookie",
+    },
+    Choice {
+        id: "wsse",
+        label: "WSSE",
+    },
+];
+
+const KEY_LOCATIONS: &[Choice] = &[
+    Choice {
+        id: "header",
+        label: "Header",
+    },
+    Choice {
+        id: "query",
+        label: "Query Params",
+    },
+];
+
+fn send(msg: FolderAuthDialogMsg) -> Message {
+    Message::Sidebar(SidebarMsg::FolderAuthDialog(msg))
+}
+
+fn choice(list: &'static [Choice], id: &str) -> Option<Choice> {
+    list.iter().copied().find(|c| c.id == id)
+}
+
+pub(in crate::ui::layout) fn folder_auth_dialog(state: &AppState) -> Element<'_, Message> {
+    let t = state.tokens();
+    let Some(dialog) = &state.sidebar.folder_auth_dialog else {
+        return Space::new().into();
+    };
+    let name = state
+        .groups
+        .iter()
+        .find(|g| g.id == dialog.id)
+        .map_or("Folder", |g| g.name.as_str());
+    let auth = &dialog.auth;
+    let picker = row![
+        field_label(t, "Mode"),
+        pick_list(
+            AUTH_TYPES,
+            choice(AUTH_TYPES, auth.auth_type.as_str()),
+            |c: Choice| send(FolderAuthDialogMsg::AuthTypeChanged(c.id.to_owned())),
+        )
+        .text_size(TEXT_SM)
+        .padding([5, 10])
+        .style(styles::pick_list)
+        .width(200),
+    ]
+    .spacing(SPACE_MD)
+    .align_y(Alignment::Center);
+    let fields: Element<Message> = match &auth.auth_type {
+        AuthType::Bearer => column![
+            labeled_input(t, "Token", "Paste a token", &auth.bearer_token, false, |s| send(
+                FolderAuthDialogMsg::BearerTokenChanged(s)
+            )),
+            hint(t, "Sent as  Authorization: Bearer <token>"),
+        ]
+        .spacing(6)
+        .into(),
+        AuthType::Basic => column![
+            labeled_input(t, "Username", "Username", &auth.basic_user, false, |s| send(
+                FolderAuthDialogMsg::BasicUserChanged(s)
+            )),
+            labeled_input(t, "Password", "Password", &auth.basic_pass, true, |s| send(
+                FolderAuthDialogMsg::BasicPassChanged(s)
+            )),
+            hint(t, "Sent as  Authorization: Basic base64(username:password)"),
+        ]
+        .spacing(6)
+        .into(),
+        AuthType::ApiKey => column![
+            labeled_input(t, "Key", "e.g. X-API-Key", &auth.api_key_name, false, |s| send(
+                FolderAuthDialogMsg::ApiKeyNameChanged(s)
+            )),
+            labeled_input(t, "Value", "Paste the key", &auth.api_key_value, true, |s| send(
+                FolderAuthDialogMsg::ApiKeyValueChanged(s)
+            )),
+            row![
+                field_label(t, "Add to"),
+                pick_list(
+                    KEY_LOCATIONS,
+                    choice(KEY_LOCATIONS, auth.api_key_location.as_str()),
+                    |c: Choice| send(FolderAuthDialogMsg::ApiKeyLocationChanged(c.id.to_owned())),
+                )
+                .text_size(TEXT_SM)
+                .padding([5, 10])
+                .style(styles::pick_list)
+                .width(200),
+            ]
+            .spacing(SPACE_MD)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(6)
+        .into(),
+        AuthType::Cookie => column![
+            labeled_input(t, "Cookie", "name=value; other=value", &auth.cookie_string, false, |s| {
+                send(FolderAuthDialogMsg::CookieStringChanged(s))
+            }),
+            hint(t, "Sent as the Cookie header on every request in this folder"),
+        ]
+        .spacing(6)
+        .into(),
+        AuthType::JwtUser => column![
+            labeled_input(t, "Subject", "sub claim, e.g. user-42", &auth.jwt_subject, false, |s| {
+                send(FolderAuthDialogMsg::JwtSubjectChanged(s))
+            }),
+            labeled_input(t, "Secret", "HMAC signing secret", &auth.jwt_secret, true, |s| send(
+                FolderAuthDialogMsg::JwtSecretChanged(s)
+            )),
+            hint(t, "A fresh token is signed for every request (exp = now + 1h)"),
+        ]
+        .spacing(6)
+        .into(),
+        AuthType::Wsse => column![
+            labeled_input(t, "Username", "Username", &auth.wsse_username, false, |s| send(
+                FolderAuthDialogMsg::WsseUsernameChanged(s)
+            )),
+            labeled_input(t, "Password", "Password", &auth.wsse_password, true, |s| send(
+                FolderAuthDialogMsg::WssePasswordChanged(s)
+            )),
+            hint(t, "Sent as an X-WSSE UsernameToken header, digested fresh for every request"),
+        ]
+        .spacing(6)
+        .into(),
+        AuthType::Inherit => container(
+            text("This folder defers to its parent folder, then the collection.")
+                .size(TEXT_SM)
+                .color(t.on_raised.text_muted),
+        )
+        .width(Length::Fill)
+        .into(),
+        AuthType::None => container(
+            text("Requests in this folder that inherit send no credentials.")
+                .size(TEXT_SM)
+                .color(t.on_raised.text_muted),
+        )
+        .width(Length::Fill)
+        .into(),
+    };
+    let body = column![picker, Space::new().height(SPACE_XS), fields]
+        .spacing(SPACE_MD)
+        .width(Length::Fill)
+        .padding(Padding {
+            top: SPACE_MD,
+            ..Padding::ZERO
+        });
+    Dialog {
+        width: WIDTH,
+        title: title(t, format!("Auth · {name}")),
+        subtitle: None,
+        body: body.into(),
+        footer: vec![cancel(t, "Done", send(FolderAuthDialogMsg::Closed))],
+        dismiss: send(FolderAuthDialogMsg::Closed),
+    }
+    .view(t)
+}
+
+fn field_label<'a>(t: &'a Tokens, label: &'static str) -> Element<'a, Message> {
+    text(label)
+        .size(TEXT_SM)
+        .color(t.on_raised.text_muted)
+        .width(LABEL_WIDTH)
+        .into()
+}
+
+fn hint<'a>(t: &'a Tokens, message: &'static str) -> Element<'a, Message> {
+    row![
+        Space::new().width(LABEL_WIDTH),
+        text(message).size(TEXT_CAPTION).color(t.text_subtle),
+    ]
+    .spacing(8)
+    .into()
+}
+
+fn labeled_input<'a>(
+    t: &'a Tokens,
+    label: &'static str,
+    placeholder: &'static str,
+    value: &'a str,
+    secure: bool,
+    on_input: impl Fn(String) -> Message + Copy + 'a,
+) -> Element<'a, Message> {
+    row![
+        field_label(t, label),
+        text_input(placeholder, value)
+            .on_input(on_input)
+            .secure(secure)
+            .size(TEXT_SM)
+            .padding([6, 10])
+            .width(Length::Fill),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
+}

@@ -165,6 +165,7 @@ pub fn every_auth_type() -> Vec<AuthType> {
         AuthType::ApiKey,
         AuthType::JwtUser,
         AuthType::Cookie,
+        AuthType::Wsse,
     ];
     for a in &all {
         match a {
@@ -174,7 +175,8 @@ pub fn every_auth_type() -> Vec<AuthType> {
             | AuthType::Bearer
             | AuthType::ApiKey
             | AuthType::JwtUser
-            | AuthType::Cookie => {}
+            | AuthType::Cookie
+            | AuthType::Wsse => {}
         }
     }
     all.to_vec()
@@ -241,6 +243,8 @@ pub fn blank_request(id: &str, name: &str) -> SavedRequest {
         jwt_secret: String::new(),
         jwt_subject: String::new(),
         jwt_algo: "HS256".into(),
+        wsse_username: String::new(),
+        wsse_password: String::new(),
         pre_request_script: String::new(),
         test_script: String::new(),
         timeout_ms: None,
@@ -316,6 +320,8 @@ pub fn full_saved_request() -> SavedRequest {
         jwt_secret: "jwt-signing-secret".into(),
         jwt_subject: "user-42".into(),
         jwt_algo: "HS256".into(),
+        wsse_username: String::new(),
+        wsse_password: String::new(),
         pre_request_script: "env.set(\"started\", now())\n".into(),
         test_script: "test(\"ok\", status == 200)\n".into(),
         timeout_ms: None,
@@ -375,6 +381,12 @@ pub fn request_variants() -> Vec<SavedRequest> {
     inherit.url = "{{base_url}}/me".into();
     inherit.auth_type = AuthType::Inherit;
 
+    let mut wsse = blank_request("req-wsse", "WSSE login");
+    wsse.url = "{{base_url}}/wsse".into();
+    wsse.auth_type = AuthType::Wsse;
+    wsse.wsse_username = "wsse-user".into();
+    wsse.wsse_password = "wsse-pass".into();
+
     let mut cookie = blank_request("req-head", "Check session");
     cookie.method = HttpMethod::Head;
     cookie.url = "{{base_url}}/session".into();
@@ -401,6 +413,7 @@ pub fn request_variants() -> Vec<SavedRequest> {
         cookie,
         api_key_query,
         inherit,
+        wsse,
     ];
     for (i, r) in out.iter_mut().enumerate() {
         r.sort_order = i64::try_from(i).expect("a handful of variants");
@@ -454,6 +467,7 @@ pub fn sample_collection() -> ImportedCollection {
                 sort_order: 0,
                 requests: vec![catalog_req],
                 variables: Vec::new(),
+                auth: None,
                 groups: vec![ImportedGroup {
                     id: "grp-products".into(),
                     parent_id: "grp-catalog".into(),
@@ -463,6 +477,7 @@ pub fn sample_collection() -> ImportedCollection {
                     requests: vec![full, upload],
                     groups: Vec::new(),
                     variables: Vec::new(),
+                    auth: None,
                 }],
             },
             ImportedGroup {
@@ -474,6 +489,7 @@ pub fn sample_collection() -> ImportedCollection {
                 requests: Vec::new(),
                 groups: Vec::new(),
                 variables: Vec::new(),
+                auth: None,
             },
         ],
     }

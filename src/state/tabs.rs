@@ -181,6 +181,8 @@ pub struct RequestTabState {
     pub jwt_secret: String,
     pub jwt_subject: String,
     pub jwt_algo: String,
+    pub wsse_username: String,
+    pub wsse_password: String,
     pub pre_request_editor: CodeEditor,
     pub test_editor: CodeEditor,
     pub active_request_tab: crate::message::RequestTab,
@@ -287,6 +289,8 @@ pub enum EditKind {
     Cookie,
     JwtSecret,
     JwtSubject,
+    WsseUsername,
+    WssePassword,
     /// A form row's field, by the row's id.
     FormKey(String),
     FormValue(String),
@@ -332,6 +336,8 @@ pub struct EditSnapshot {
     jwt_secret: String,
     jwt_subject: String,
     jwt_algo: String,
+    wsse_username: String,
+    wsse_password: String,
     body_type: BodyType,
     form_fields: Option<Vec<FormField>>,
     body: Option<Box<BodySnapshot>>,
@@ -372,6 +378,8 @@ impl EditSnapshot {
             &self.jwt_secret,
             &self.jwt_subject,
             &self.jwt_algo,
+            &self.wsse_username,
+            &self.wsse_password,
         ];
         let form = self.form_fields.as_ref().map_or(0, |form| {
             form.iter()
@@ -416,7 +424,7 @@ impl RequestTabState {
     pub fn to_request(&self) -> rustman_core::domain::model::Request {
         use rustman_core::domain::model::{
             ApiKeyAuth, AuthSettings, BasicAuth, BearerAuth, BodySettings, CookieAuth, JwtAuth,
-            Request, Scripts,
+            Request, Scripts, WsseAuth,
         };
         Request {
             id: self.id.clone().into(),
@@ -459,6 +467,10 @@ impl RequestTabState {
                 jwt: JwtAuth {
                     secret: self.jwt_secret.clone(),
                     subject: self.jwt_subject.clone(),
+                },
+                wsse: WsseAuth {
+                    username: self.wsse_username.clone(),
+                    password: self.wsse_password.clone(),
                 },
             },
             script_cookies: self.cookies.clone(),
@@ -553,6 +565,8 @@ impl RequestTabState {
             jwt_secret: String::new(),
             jwt_subject: String::new(),
             jwt_algo: "HS256".to_owned(),
+            wsse_username: String::new(),
+            wsse_password: String::new(),
             pre_request_editor: make_code_editor(text.pre_request_script, "txt"),
             test_editor: make_code_editor(text.test_script, "txt"),
             active_request_tab: crate::message::RequestTab::Params,
@@ -631,6 +645,8 @@ impl RequestTabState {
             jwt_secret: self.jwt_secret.clone(),
             jwt_subject: self.jwt_subject.clone(),
             jwt_algo: self.jwt_algo.clone(),
+            wsse_username: self.wsse_username.clone(),
+            wsse_password: self.wsse_password.clone(),
             body_type: self.body_type.clone(),
             form_fields: (keeps != Keeps::Fields).then(|| self.form_fields.clone()),
             body: (keeps == Keeps::Body).then(|| {
@@ -679,6 +695,8 @@ impl RequestTabState {
             jwt_secret: replace(&mut self.jwt_secret, s.jwt_secret),
             jwt_subject: replace(&mut self.jwt_subject, s.jwt_subject),
             jwt_algo: replace(&mut self.jwt_algo, s.jwt_algo),
+            wsse_username: replace(&mut self.wsse_username, s.wsse_username),
+            wsse_password: replace(&mut self.wsse_password, s.wsse_password),
             body_type,
             form_fields,
             body,
@@ -987,6 +1005,8 @@ impl RequestTabState {
             jwt_secret: req.jwt_secret.clone(),
             jwt_subject: req.jwt_subject.clone(),
             jwt_algo: req.jwt_algo.clone(),
+            wsse_username: req.wsse_username.clone(),
+            wsse_password: req.wsse_password.clone(),
             timeout_ms: req.timeout_ms,
             timeout_text: req.timeout_ms.map(|v| v.to_string()).unwrap_or_default(),
             follow_redirects: req.follow_redirects,
@@ -1068,6 +1088,8 @@ impl RequestTabState {
             jwt_secret: snap.jwt_secret,
             jwt_subject: snap.jwt_subject,
             jwt_algo: snap.jwt_algo,
+            wsse_username: snap.wsse_username,
+            wsse_password: snap.wsse_password,
             timeout_ms: snap.timeout_ms,
             timeout_text: snap.timeout_ms.map(|v| v.to_string()).unwrap_or_default(),
             follow_redirects: snap.follow_redirects,
@@ -1563,6 +1585,10 @@ pub struct TabSnapshot {
     pub jwt_subject: String,
     #[serde(default = "default_jwt_algo")]
     pub jwt_algo: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wsse_username: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wsse_password: String,
     pub pre_request_script: String,
     pub test_script: String,
     pub saved_as: Option<(String, String)>,
@@ -1615,6 +1641,8 @@ impl From<&RequestTabState> for TabSnapshot {
             jwt_secret: t.jwt_secret.clone(),
             jwt_subject: t.jwt_subject.clone(),
             jwt_algo: t.jwt_algo.clone(),
+            wsse_username: t.wsse_username.clone(),
+            wsse_password: t.wsse_password.clone(),
             pre_request_script: t.pre_request_editor.content(),
             test_script: t.test_editor.content(),
             saved_as: t.saved_as.clone(),

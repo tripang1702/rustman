@@ -45,6 +45,13 @@ pub fn row_menu(t: &'static Tokens, row: &Row) -> Element<'static, Message> {
                     .icon(icons::braces())
                     .into(),
             );
+            if !parent_is_collection {
+                entries.push(
+                    Item::new("Auth…", side(SidebarMsg::FolderAuthOpened(id.clone())))
+                        .icon(icons::lock())
+                        .into(),
+                );
+            }
             if let RowKind::Collection { refreshable: true, .. } = row.kind {
                 entries.push(refresh(id.clone()));
             }

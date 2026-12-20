@@ -81,6 +81,10 @@ pub struct CollectionAuth {
     pub jwt_secret: String,
     pub jwt_subject: String,
     pub jwt_algo: String,
+    #[serde(default)]
+    pub wsse_username: String,
+    #[serde(default)]
+    pub wsse_password: String,
 }
 
 impl Default for CollectionAuth {
@@ -97,6 +101,8 @@ impl Default for CollectionAuth {
             jwt_secret: String::new(),
             jwt_subject: String::new(),
             jwt_algo: default_jwt_algo(),
+            wsse_username: String::new(),
+            wsse_password: String::new(),
         }
     }
 }
@@ -435,6 +441,11 @@ pub struct SavedRequest {
     pub jwt_subject: String,
     #[serde(default = "default_jwt_algo")]
     pub jwt_algo: String,
+    /// WSSE `UsernameToken` credentials; empty unless the scheme is used.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wsse_username: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wsse_password: String,
     pub pre_request_script: String,
     pub test_script: String,
     /// Per-request timeout; `None` uses the global one.
@@ -503,6 +514,8 @@ impl SavedRequest {
             jwt_secret: String::new(),
             jwt_subject: String::new(),
             jwt_algo: default_jwt_algo(),
+            wsse_username: String::new(),
+            wsse_password: String::new(),
             pre_request_script: String::new(),
             test_script: String::new(),
             timeout_ms: None,

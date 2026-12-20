@@ -1,5 +1,6 @@
 mod delete;
 mod environments;
+mod folder_auth;
 mod folder_dialog;
 mod history;
 mod tree;
@@ -49,6 +50,7 @@ pub(super) fn handle(state: &mut AppState, msg: SidebarMsg) -> Task<Message> {
         | SidebarMsg::EnvironmentColorChanged(..)
         | SidebarMsg::EnvironmentParentChanged(..) => environments::handle(state, msg),
         SidebarMsg::VariablesOpened(_) | SidebarMsg::VariablesDialog(_) => variables::handle(state, msg),
+        SidebarMsg::FolderAuthOpened(_) | SidebarMsg::FolderAuthDialog(_) => folder_auth::handle(state, msg),
         tree_msg => return tree::handle(state, tree_msg),
     }
     Task::none()

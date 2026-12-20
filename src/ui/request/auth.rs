@@ -39,7 +39,7 @@ const AUTH_TYPES: &[Choice] = &[
     },
     Choice {
         id: "inherit",
-        label: "Inherit from Collection",
+        label: "Inherit from folder or collection",
     },
     Choice {
         id: "bearer",
@@ -61,6 +61,10 @@ const AUTH_TYPES: &[Choice] = &[
         id: "cookie",
         label: "Cookie",
     },
+    Choice {
+        id: "wsse",
+        label: "WSSE",
+    },
 ];
 
 const KEY_LOCATIONS: &[Choice] = &[
@@ -78,7 +82,7 @@ fn choice(list: &'static [Choice], id: &str) -> Option<Choice> {
     list.iter().copied().find(|c| c.id == id)
 }
 
-pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
+pub fn view<'a>(tab: &'a RequestTabState, state: &'a crate::app::AppState) -> Element<'a, Message> {
     let type_picker = row![
         field_label("Type"),
         pick_list(
@@ -204,17 +208,98 @@ pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
         .spacing(6)
         .into(),
 
+        AuthType::Wsse => column![
+            labeled_input("Username", "Username", &tab.wsse_username, |s| {
+                Message::Request(RequestMsg::WsseUsernameChanged(s))
+            }),
+            labeled_input_secure("Password", "Password", &tab.wsse_password, true, |s| {
+                Message::Request(RequestMsg::WssePasswordChanged(s))
+            }),
+            hint("Sent as an X-WSSE UsernameToken header, digested fresh for every request"),
+        ]
+        .spacing(6)
+        .into(),
+
         AuthType::Inherit => no_auth_with(
-            "This request inherits authorization from its collection",
-            "Set an auth type in the collection page, or pick a type above to override it.",
+            "This request inherits authorization from its folder or collection",
+            "Pick a type above to override it for this request only.",
         ),
 
         AuthType::None => no_auth(),
     };
 
-    let col = column![type_picker, fields].spacing(10);
+    let banner = if tab.auth_type == AuthType::Inherit {
+        inherit_banner(tab, state)
+    } else {
+        None
+    };
+    let col = match banner {
+        Some(banner) => column![type_picker, banner, fields].spacing(10),
+        None => column![type_picker, fields].spacing(10),
+    };
 
     container(col).padding([12, 14]).width(Length::Fill).into()
+}
+
+/// Where this request's inherited auth actually comes from, resolved the
+/// same way the send path resolves it.
+fn inherit_banner<'a>(tab: &'a RequestTabState, state: &'a crate::app::AppState) -> Option<Element<'a, Message>> {
+    use rustman_core::domain::model::{AuthKind, AuthSource, resolve_auth};
+    let request = tab.to_request().auth;
+    let mut folders: Vec<(String, rustman_core::domain::model::AuthSettings)> = Vec::new();
+    let mut current = tab.saved_group_id.as_deref();
+    for _ in 0..=state.groups.len() {
+        let id = current?;
+        let group = state.groups.iter().find(|g| g.id == id)?;
+        if let Some(auth) = &group.auth {
+            folders.push((group.id.clone(), auth.to_auth_settings()));
+        }
+        if group.parent_is_collection {
+            break;
+        }
+        current = Some(group.parent_id.as_str());
+    }
+    let collection = tab.saved_as.as_ref().and_then(|(id, _)| {
+        state
+            .collections
+            .iter()
+            .find(|c| &c.id == id)
+            .map(|c| c.settings_or_default().auth.to_auth_settings())
+    });
+    let folder_refs: Vec<(&str, &rustman_core::domain::model::AuthSettings)> = folders
+        .iter()
+        .map(|(id, auth)| (id.as_str(), auth))
+        .collect();
+    let (_auth, source) = resolve_auth(&request, &folder_refs, collection.as_ref());
+    let scheme = |kind: &AuthKind| match kind {
+        AuthKind::None => "No Auth",
+        AuthKind::Basic => "Basic Auth",
+        AuthKind::Bearer => "Bearer Token",
+        AuthKind::ApiKey => "API Key",
+        AuthKind::Cookie => "Cookie",
+        AuthKind::Jwt => "JWT (HS256)",
+        AuthKind::Wsse => "WSSE",
+        AuthKind::Inherit => "Inherit",
+    };
+    let banner_text = match &source {
+        AuthSource::Folder(id) => {
+            let name = state.groups.iter().find(|g| &g.id == id).map_or(id.as_str(), |g| g.name.as_str());
+            let kind = folders.iter().find(|(fid, _)| fid == id).map(|(_, a)| a.active.clone()).unwrap_or_default();
+            format!("Inheriting {} from folder \u{201c}{name}\u{201d}", scheme(&kind))
+        }
+        AuthSource::Collection => match collection.as_ref().map(|a| &a.active) {
+            Some(AuthKind::None) => "No parent sets auth — this request sends no credentials".to_owned(),
+            Some(kind) => format!("Inheriting {} from the collection", scheme(kind)),
+            None => "No parent sets auth — this request sends no credentials".to_owned(),
+        },
+        AuthSource::Request => "This request's own auth".to_owned(),
+    };
+    Some(
+        container(text(banner_text).size(TEXT_SM).color(Palette::text_muted()))
+            .padding([8, 10])
+            .width(Length::Fill)
+            .into(),
+    )
 }
 
 /// The "No Auth" state: a short explanation instead of a blank panel.

@@ -290,6 +290,7 @@ fn scoped_workspace(dir: &TempDir, host: &str) {
             EnvVariable::new("from_folder".into(), "folder".into()),
             EnvVariable::new("over".into(), "folder".into()),
         ],
+        auth: None,
     };
     let env = |id: &str, name: &str, vars: Vec<EnvVariable>, parent: Option<&str>| AppEnvironment {
         id: id.into(),
@@ -632,5 +633,73 @@ fn a_saved_collection_runs_the_app_s_global_scripts() {
     assert_eq!(
         report["requests"][0]["tests"],
         serde_json::json!([{ "name": "global", "passed": true }])
+    );
+}
+
+#[test]
+fn inherited_auth_resolves_folder_first_then_collection() {
+    use rustman_core::domain::collection::{CollectionAuth, CollectionSettings};
+    use rustman_core::domain::group::Group;
+    use rustman_core::domain::request::AuthType;
+
+    let dir = TempDir::new("cli-inherit-auth");
+    let (base, server) = serve();
+    let (mut collection, requests) = collection();
+    let settings = CollectionSettings {
+        auth: CollectionAuth {
+            auth_type: AuthType::Bearer,
+            bearer_token: "collection-token".into(),
+            ..CollectionAuth::default()
+        },
+        ..CollectionSettings::default()
+    };
+    collection.settings = Some(Box::new(settings));
+
+    let mut in_folder = requests[0].clone();
+    in_folder.id = "req-in-folder".into();
+    in_folder.name = "InFolder".into();
+    in_folder.url = base.clone() + "/in-folder";
+    in_folder.auth_type = AuthType::Inherit;
+    in_folder.group_id = Some("grp-auth".into());
+    let mut at_root = requests[0].clone();
+    at_root.id = "req-at-root".into();
+    at_root.name = "AtRoot".into();
+    at_root.url = base.clone() + "/at-root";
+    at_root.auth_type = AuthType::Inherit;
+
+    let mut folder = Group::new("col-cli".into(), true, "Authed".into(), 0);
+    folder.id = "grp-auth".into();
+    folder.auth = Some(CollectionAuth {
+        auth_type: AuthType::Basic,
+        basic_user: "folder-user".into(),
+        basic_pass: "folder-pass".into(),
+        ..CollectionAuth::default()
+    });
+
+    SqliteStore::open(dir.path())
+        .unwrap()
+        .apply(&[
+            Change::PutCollection(collection),
+            Change::AddGroup(folder),
+            Change::PutRequest(Box::new(in_folder)),
+            Change::PutRequest(Box::new(at_root)),
+        ])
+        .unwrap();
+
+    let data_dir = dir.path().to_string_lossy().into_owned();
+    let output = cli(&["run", "Shop", "--data-dir", &data_dir]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let wire = heads(&server);
+    assert_eq!(wire.len(), 2, "both requests sent: {wire:?}");
+    let expected_basic = "Zm9sZGVyLXVzZXI6Zm9sZGVyLXBhc3M="; // base64("folder-user:folder-pass")
+    assert!(
+        wire.iter()
+            .any(|w| w.contains(&format!("authorization: Basic {expected_basic}"))),
+        "folder auth wins: {wire:?}"
+    );
+    assert!(
+        wire.iter()
+            .any(|w| w.contains("authorization: Bearer collection-token")),
+        "collection auth applies at the root: {wire:?}"
     );
 }

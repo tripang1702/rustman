@@ -349,3 +349,56 @@ fn renaming_a_request_changes_only_its_name() {
     assert_eq!(as_written(renamed), as_written(&request));
     eprintln!("renaming a request with a 5 MB body: {renaming:?}");
 }
+
+#[test]
+fn group_auth_round_trips_and_survives_variable_edits() {
+    use rustman_core::domain::collection::CollectionAuth;
+    use rustman_core::domain::environment::EnvVariable;
+    use rustman_core::domain::request::AuthType;
+
+    let mut store = store();
+    let sample = sample_collection();
+    let group = Group::from(sample.all_groups().first().copied().unwrap());
+    store.apply(&added(&sample)).unwrap();
+
+    let auth = CollectionAuth {
+        auth_type: AuthType::Bearer,
+        bearer_token: "folder-token".into(),
+        ..CollectionAuth::default()
+    };
+    store
+        .apply(&[Change::SetGroupAuth {
+            id: group.id.clone(),
+            auth: Some(auth.clone()),
+        }])
+        .unwrap();
+    let ws = store.load_workspace().unwrap();
+    assert_eq!(ws.groups[0].auth, Some(auth.clone()));
+
+    store
+        .apply(&[Change::SetGroupVariables {
+            id: group.id.clone(),
+            variables: vec![EnvVariable::new("k".into(), "v".into())],
+        }])
+        .unwrap();
+    let ws = store.load_workspace().unwrap();
+    assert_eq!(
+        ws.groups[0].auth,
+        Some(auth),
+        "auth survives a variable edit"
+    );
+    assert_eq!(ws.groups[0].variables[0].key, "k");
+
+    store
+        .apply(&[Change::SetGroupAuth {
+            id: group.id.clone(),
+            auth: None,
+        }])
+        .unwrap();
+    let ws = store.load_workspace().unwrap();
+    assert_eq!(ws.groups[0].auth, None);
+    assert_eq!(
+        ws.groups[0].variables[0].key, "k",
+        "variables survive clearing auth"
+    );
+}

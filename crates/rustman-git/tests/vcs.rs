@@ -883,3 +883,33 @@ fn working_diff_is_capped() {
     assert!(diff.len() <= 2 * 1024 * 1024 + 64, "{} bytes", diff.len());
     assert!(diff.ends_with("… diff truncated at 2 MB\n"));
 }
+
+#[test]
+fn blank_incoming_folder_auth_secrets_keep_the_local_ones() {
+    use rustman_core::domain::collection::CollectionAuth;
+    use rustman_core::domain::group::Group;
+    use rustman_core::domain::request::AuthType;
+
+    let mut local = sample_collection();
+    let mut folder_auth = CollectionAuth {
+        auth_type: AuthType::Basic,
+        basic_user: "folder-user".into(),
+        basic_pass: "folder-pass".into(),
+        ..CollectionAuth::default()
+    };
+    folder_auth.wsse_username = "wsse-user".into();
+    folder_auth.wsse_password = "wsse-pass".into();
+    local.groups[0].auth = Some(folder_auth.clone());
+
+    let mut pulled = without_secrets(&local);
+    assert_eq!(pulled.groups[0].auth.as_ref().unwrap().basic_pass, "");
+    assert_eq!(pulled.groups[0].auth.as_ref().unwrap().wsse_password, "");
+
+    let local_groups: Vec<Group> = local.all_groups().into_iter().map(Group::from).collect();
+    keep_local_group_secrets(&mut pulled, &local_groups);
+
+    let auth = pulled.groups[0].auth.as_ref().unwrap();
+    assert_eq!(auth.basic_pass, "folder-pass");
+    assert_eq!(auth.wsse_password, "wsse-pass");
+    assert_eq!(auth.wsse_username, "wsse-user");
+}

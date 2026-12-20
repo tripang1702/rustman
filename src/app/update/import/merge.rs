@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::domain::collection::{Collection, SavedRequest};
 use crate::domain::group::{ImportedCollection, ImportedGroup};
 use crate::domain::request::{AuthType, FormField, KeyValue};
-use crate::services::vcs::{keep_local_collection_secrets, keep_local_secrets};
+use crate::services::vcs::{keep_local_collection_secrets, keep_local_group_secrets, keep_local_secrets};
 use crate::state::source::RefreshSummary;
 
 /// `upstream` as the new contents of `local`, which keeps its id, name and
@@ -43,6 +43,12 @@ pub(super) fn merge(local: &ImportedCollection, mut upstream: ImportedCollection
     let local_requests: Vec<SavedRequest> = mine.iter().map(|r| (*r).clone()).collect();
     keep_local_secrets(&mut upstream, &local_requests);
     keep_local_collection_secrets(&mut upstream, &local.collection);
+    let local_groups: Vec<crate::domain::group::Group> = local
+        .all_groups()
+        .into_iter()
+        .map(crate::domain::group::Group::from)
+        .collect();
+    keep_local_group_secrets(&mut upstream, &local_groups);
     let before: HashMap<&str, &SavedRequest> = mine.iter().map(|r| (r.id.as_str(), *r)).collect();
     summary.changed = upstream
         .all_requests()
@@ -265,6 +271,7 @@ mod tests {
             requests,
             groups: Vec::new(),
             variables: Vec::new(),
+            auth: None,
         }
     }
 

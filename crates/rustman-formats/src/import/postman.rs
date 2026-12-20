@@ -471,6 +471,7 @@ impl Importer {
             groups,
             id,
             variables: Vec::new(),
+            auth: None,
         }
     }
 
@@ -984,7 +985,9 @@ fn export_auth(req: &SavedRequest) -> Value {
     let setting = |key: &str, value: &str| json!({ "key": key, "value": value, "type": "string" });
     match req.auth_type {
         // Cookie auth travels as a header; see `export_request`.
-        AuthType::None | AuthType::Inherit | AuthType::Cookie => json!({ "type": "noauth" }),
+        AuthType::None | AuthType::Inherit | AuthType::Cookie | AuthType::Wsse => {
+            json!({ "type": "noauth" })
+        }
         AuthType::Bearer => json!({
             "type": "bearer",
             "bearer": [setting("token", &req.bearer_token)],
@@ -1668,6 +1671,7 @@ mod import_export_tests {
                 r.jwt_algo.as_str(),
             ],
             AuthType::Cookie => vec![r.cookie_string.as_str()],
+            AuthType::Wsse => vec![r.wsse_username.as_str(), r.wsse_password.as_str()],
         };
         (r.auth_type.clone(), settings)
     }
@@ -1676,8 +1680,11 @@ mod import_export_tests {
     fn every_auth_postman_can_hold_survives_export_and_import() {
         let mut covered = Vec::new();
         for want in request_variants() {
-            if matches!(want.auth_type, AuthType::Cookie | AuthType::Inherit) {
-                continue; // Postman has no cookie or inherited auth here.
+            if matches!(
+                want.auth_type,
+                AuthType::Cookie | AuthType::Inherit | AuthType::Wsse
+            ) {
+                continue; // Postman has no cookie, inherited or WSSE auth here.
             }
             let got = round_trip(want.clone());
             assert_eq!(active_auth(&got), active_auth(&want), "{}", want.name);

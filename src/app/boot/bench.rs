@@ -275,6 +275,7 @@ fn make_synthetic(dir: &Path) -> String {
             name: format!("Folder {f}"),
             sort_order: f as i64,
             variables: Vec::new(),
+            auth: None,
         };
         storage::create_group(&conn, &group).unwrap();
         for i in (f..SYNTH_REQUESTS).step_by(SYNTH_FOLDERS) {

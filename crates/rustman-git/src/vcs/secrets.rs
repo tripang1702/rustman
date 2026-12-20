@@ -4,8 +4,9 @@
 
 use std::collections::HashMap;
 
+use rustman_core::domain::collection::CollectionAuth;
 use rustman_core::domain::collection::{Collection, SavedRequest};
-use rustman_core::domain::group::{ImportedCollection, ImportedGroup};
+use rustman_core::domain::group::{Group, ImportedCollection, ImportedGroup};
 use rustman_core::domain::request::KeyValue;
 use rustman_core::secrets::{is_secret_value, strip_collection_settings_secrets, strip_secrets};
 
@@ -45,6 +46,7 @@ pub fn keep_local_collection_secrets(incoming: &mut ImportedCollection, local: &
     keep(&mut theirs.auth.api_key_value, &mine.auth.api_key_value);
     keep(&mut theirs.auth.jwt_secret, &mine.auth.jwt_secret);
     keep(&mut theirs.auth.cookie_string, &mine.auth.cookie_string);
+    keep(&mut theirs.auth.wsse_password, &mine.auth.wsse_password);
     keep(&mut theirs.proxy.password, &mine.proxy.password);
     keep_rows(&mut theirs.headers, &mine.headers, &stripped.headers);
     for (index, cert) in theirs.client_certificates.iter_mut().enumerate() {
@@ -63,6 +65,34 @@ pub fn keep_local_collection_secrets(incoming: &mut ImportedCollection, local: &
     }
 }
 
+/// The folder-auth counterpart: local folder auth secrets stay local while
+/// every other folder change follows the incoming collection.
+pub fn keep_local_group_secrets(incoming: &mut ImportedCollection, local: &[Group]) {
+    fn walk(group: &mut ImportedGroup, local: &HashMap<&str, &Group>) {
+        if let (Some(theirs), Some(mine)) = (&mut group.auth, local.get(group.id.as_str()))
+            && let Some(mine) = &mine.auth
+        {
+            keep_auth(theirs, mine);
+        }
+        for child in &mut group.groups {
+            walk(child, local);
+        }
+    }
+    let local: HashMap<&str, &Group> = local.iter().map(|g| (g.id.as_str(), g)).collect();
+    for group in &mut incoming.groups {
+        walk(group, &local);
+    }
+}
+
+fn keep_auth(theirs: &mut CollectionAuth, mine: &CollectionAuth) {
+    keep(&mut theirs.bearer_token, &mine.bearer_token);
+    keep(&mut theirs.basic_pass, &mine.basic_pass);
+    keep(&mut theirs.api_key_value, &mine.api_key_value);
+    keep(&mut theirs.jwt_secret, &mine.jwt_secret);
+    keep(&mut theirs.cookie_string, &mine.cookie_string);
+    keep(&mut theirs.wsse_password, &mine.wsse_password);
+}
+
 fn merge(theirs: &mut SavedRequest, mine: &SavedRequest) {
     let mut stripped = mine.clone();
     strip_secrets(&mut stripped);
@@ -71,6 +101,7 @@ fn merge(theirs: &mut SavedRequest, mine: &SavedRequest) {
     keep(&mut theirs.api_key_value, &mine.api_key_value);
     keep(&mut theirs.jwt_secret, &mine.jwt_secret);
     keep(&mut theirs.cookie_string, &mine.cookie_string);
+    keep(&mut theirs.wsse_password, &mine.wsse_password);
     keep_rows(&mut theirs.headers, &mine.headers, &stripped.headers);
     keep_rows(&mut theirs.cookies, &mine.cookies, &stripped.cookies);
     if theirs.url == stripped.url {

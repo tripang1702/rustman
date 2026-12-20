@@ -847,6 +847,14 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
                 tab.modified = true;
             }
         }
+        RequestMsg::WsseUsernameChanged(v) => {
+            tab.wsse_username = v;
+            tab.modified = true;
+        }
+        RequestMsg::WssePasswordChanged(v) => {
+            tab.wsse_password = v;
+            tab.modified = true;
+        }
         RequestMsg::FormFieldTypeToggled(id) => {
             use crate::domain::request::FormFieldType;
             if let Some(field) = tab.form_fields.iter_mut().find(|f| f.id == id) {
@@ -1278,6 +1286,8 @@ fn edit_class(tab: &RequestTabState, msg: &RequestMsg) -> EditClass {
         M::JwtSecretChanged(v) => field(&tab.jwt_secret, v, K::JwtSecret),
         M::JwtSubjectChanged(v) => field(&tab.jwt_subject, v, K::JwtSubject),
         M::JwtAlgoChanged(v) => picked(tab.jwt_algo != *v, Keeps::Fields),
+        M::WsseUsernameChanged(v) => field(&tab.wsse_username, v, K::WsseUsername),
+        M::WssePasswordChanged(v) => field(&tab.wsse_password, v, K::WssePassword),
         M::AuthTypeChanged(v) => picked(v.parse::<AuthType>().is_ok_and(|a| a != tab.auth_type), Keeps::Fields),
         M::ApiKeyLocationChanged(v) => {
             picked(v.parse::<ApiKeyLocation>().is_ok_and(|l| l != tab.api_key_location), Keeps::Fields)

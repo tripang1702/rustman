@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use rusqlite::{Connection, params};
+use rustman_core::domain::collection::CollectionAuth;
 use rustman_core::domain::environment::EnvVariable;
 use rustman_core::domain::group::Group;
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,8 @@ use crate::rows::decode;
 struct GroupData {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     variables: Vec<EnvVariable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auth: Option<CollectionAuth>,
 }
 
 pub(crate) fn all(conn: &Connection) -> Result<Vec<Group>, DbError> {
@@ -24,11 +27,13 @@ pub(crate) fn all(conn: &Connection) -> Result<Vec<Group>, DbError> {
     let rows = stmt.query_map([], |r| {
         let id: String = r.get(0)?;
         let data: Option<String> = r.get(5)?;
+        let data = data
+            .as_deref()
+            .and_then(|json| decode::<GroupData>(json, "data of group", &id))
+            .unwrap_or_default();
         Ok(Group {
-            variables: data
-                .and_then(|json| decode::<GroupData>(&json, "data of group", &id))
-                .map(|d| d.variables)
-                .unwrap_or_default(),
+            variables: data.variables,
+            auth: data.auth,
             id,
             parent_id: r.get(1)?,
             parent_is_collection: r.get(2)?,
@@ -49,19 +54,42 @@ pub(crate) fn insert(conn: &Connection, g: &Group) -> Result<(), DbError> {
             g.parent_is_collection,
             g.name,
             g.sort_order,
-            data_json(&g.variables)?
+            data_json(&g.variables, g.auth.as_ref())?
         ],
     )?;
     Ok(())
 }
 
-fn data_json(variables: &[EnvVariable]) -> Result<Option<String>, DbError> {
-    if variables.is_empty() {
+fn data_json(
+    variables: &[EnvVariable],
+    auth: Option<&CollectionAuth>,
+) -> Result<Option<String>, DbError> {
+    if variables.is_empty() && auth.is_none() {
         return Ok(None);
     }
     Ok(Some(serde_json::to_string(&GroupData {
         variables: variables.to_vec(),
+        auth: auth.cloned(),
     })?))
+}
+
+fn read_data(conn: &Connection, id: &str) -> Result<GroupData, DbError> {
+    let data: Option<String> = conn
+        .query_row("SELECT data FROM groups WHERE id=?1", params![id], |r| {
+            r.get(0)
+        })
+        .ok();
+    Ok(data
+        .and_then(|json| decode::<GroupData>(&json, "data of group", id))
+        .unwrap_or_default())
+}
+
+fn write_data(conn: &Connection, id: &str, data: &GroupData) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE groups SET data=?1 WHERE id=?2",
+        params![data_json(&data.variables, data.auth.as_ref())?, id],
+    )?;
+    Ok(())
 }
 
 pub(crate) fn set_variables(
@@ -69,11 +97,19 @@ pub(crate) fn set_variables(
     id: &str,
     variables: &[EnvVariable],
 ) -> Result<(), DbError> {
-    conn.execute(
-        "UPDATE groups SET data=?1 WHERE id=?2",
-        params![data_json(variables)?, id],
-    )?;
-    Ok(())
+    let mut data = read_data(conn, id)?;
+    data.variables = variables.to_vec();
+    write_data(conn, id, &data)
+}
+
+pub(crate) fn set_auth(
+    conn: &Connection,
+    id: &str,
+    auth: Option<&CollectionAuth>,
+) -> Result<(), DbError> {
+    let mut data = read_data(conn, id)?;
+    data.auth = auth.cloned();
+    write_data(conn, id, &data)
 }
 
 pub(crate) fn rename(conn: &Connection, id: &str, name: &str) -> Result<(), DbError> {
