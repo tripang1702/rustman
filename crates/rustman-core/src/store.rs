@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::domain::collection::{Collection, SavedRequest};
-use crate::domain::environment::AppEnvironment;
+use crate::domain::environment::{AppEnvironment, EnvVariable};
 use crate::domain::group::Group;
 use crate::domain::history::HistoryEntry;
 
@@ -33,6 +33,11 @@ pub enum Change {
     /// Adds a collection, or renames the one with its id and sets its
     /// source.
     PutCollection(Collection),
+    /// Replaces a collection's variables.
+    SetCollectionVariables {
+        id: String,
+        variables: Vec<EnvVariable>,
+    },
     RenameCollection {
         id: String,
         name: String,
@@ -43,6 +48,11 @@ pub enum Change {
     },
     /// Adds a group; its id must be new.
     AddGroup(Group),
+    /// Replaces a folder's variables.
+    SetGroupVariables {
+        id: String,
+        variables: Vec<EnvVariable>,
+    },
     RenameGroup {
         id: String,
         name: String,

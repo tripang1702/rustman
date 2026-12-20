@@ -5,8 +5,7 @@ use std::time::Instant;
 use crate::domain::collection::SavedRequest;
 use crate::domain::environment::{AppEnvironment, EnvVariable};
 use crate::domain::group::ImportedCollection;
-use crate::domain::request::KeyValue;
-use crate::message::SidebarPanel;
+use crate::message::{SidebarPanel, VariablesTarget};
 use crate::ui::sidebar::collections::TreeCache;
 use crate::ui::sidebar::history::HistoryCache;
 
@@ -207,7 +206,9 @@ pub struct SidebarState {
     /// Last row pressed and when, for double-click-to-rename.
     pub last_press: Option<(String, Instant)>,
     pub env_editing: Option<String>,
-    pub env_edit_rows: Vec<KeyValue>,
+    pub env_edit_rows: Vec<EnvVariable>,
+    /// The open collection/folder/global variables dialog.
+    pub variables_dialog: Option<VariablesDialog>,
     pub collapsed: bool,
     /// Collection names for files a pending commit deletes, from the last commit.
     pub git_removed_names: HashMap<String, String>,
@@ -245,21 +246,50 @@ impl SidebarState {
             if key.is_empty() || !seen.insert(key.to_owned()) {
                 return true;
             }
-            env.get(key).map(|stored| row.value = stored.to_owned()).is_some()
+            match env.variables.iter().find(|v| v.key.trim() == key) {
+                Some(stored) => {
+                    row.value = stored.value.clone();
+                    true
+                }
+                None => false,
+            }
         });
-        let added = variable_rows(env.variables.iter().filter(|v| v.enabled && !seen.contains(v.key.trim())));
-        self.env_edit_rows.extend(added);
+        let mut present: HashSet<String> = self
+            .env_edit_rows
+            .iter()
+            .map(|r| r.key.trim().to_owned())
+            .filter(|k| !k.is_empty())
+            .collect();
+        for variable in &env.variables {
+            let key = variable.key.trim();
+            if key.is_empty() || !present.insert(key.to_owned()) {
+                continue;
+            }
+            let mut added = variable.clone();
+            if added.id.is_empty() {
+                added.id = uuid::Uuid::new_v4().to_string();
+            }
+            self.env_edit_rows.push(added);
+        }
     }
 }
 
+/// An open variables editor for a collection, folder or the workspace.
+#[derive(Debug, Clone)]
+pub struct VariablesDialog {
+    pub target: VariablesTarget,
+    pub rows: Vec<EnvVariable>,
+}
+
 /// Editor rows for `variables`, sorted by name.
-pub fn variable_rows<'a>(variables: impl Iterator<Item = &'a EnvVariable>) -> Vec<KeyValue> {
-    let mut rows: Vec<KeyValue> = variables
-        .map(|v| KeyValue {
-            id: if v.id.is_empty() { KeyValue::new_empty().id } else { v.id.clone() },
-            key: v.key.clone(),
-            value: v.value.clone(),
-            enabled: v.enabled,
+pub fn variable_rows<'a>(variables: impl Iterator<Item = &'a EnvVariable>) -> Vec<EnvVariable> {
+    let mut rows: Vec<EnvVariable> = variables
+        .map(|v| {
+            let mut row = v.clone();
+            if row.id.is_empty() {
+                row.id = uuid::Uuid::new_v4().to_string();
+            }
+            row
         })
         .collect();
     rows.sort_by(|a, b| a.key.cmp(&b.key));
@@ -267,7 +297,7 @@ pub fn variable_rows<'a>(variables: impl Iterator<Item = &'a EnvVariable>) -> Ve
 }
 
 /// Whether row `index` repeats the key of an earlier row, which wins.
-pub fn shadowed(rows: &[KeyValue], index: usize) -> bool {
+pub fn shadowed(rows: &[EnvVariable], index: usize) -> bool {
     let key = rows[index].key.trim();
     !key.is_empty() && rows[..index].iter().any(|r| r.key.trim() == key)
 }
@@ -283,6 +313,7 @@ impl Default for SidebarState {
             last_press: None,
             env_editing: None,
             env_edit_rows: Vec::new(),
+            variables_dialog: None,
             collapsed: false,
             git_removed_names: HashMap::new(),
             tree_cache: RefCell::default(),

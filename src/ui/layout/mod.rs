@@ -62,6 +62,8 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         dialogs::delete_confirm_dialog(state)
     } else if state.sidebar.folder_dialog.is_some() {
         dialogs::folder_dialog(state)
+    } else if state.sidebar.variables_dialog.is_some() {
+        dialogs::variables_dialog(state)
     } else if state.save_dialog.is_some() {
         dialogs::save_dialog(state)
     } else if state.curl_modal_open {
@@ -237,8 +239,7 @@ fn icon_btn(
 
 fn main_area<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
     let active_tab = state.tabs.active_tab();
-    let active_env = state.environments.iter().find(|e| e.is_active);
-    let url_bar = request::url_bar::view(active_tab, active_env, &state.environments, state.chrome.open_menu, t);
+    let url_bar = request::url_bar::view(active_tab, state, t);
 
     // Any *currently visible* code editor having focus means Cmd+Z/Cmd+Shift+Z
     // should stay scoped to that editor's own undo/redo, not the app-level
@@ -295,6 +296,9 @@ static UNTRACKED_INPUTS: [iced::widget::Id; 3] = [
 fn app_shortcuts(key: &iced::keyboard::Key, modifiers: iced::keyboard::Modifiers) -> Option<Message> {
     use iced::keyboard::{Key, key::Named};
     use crate::message::{AppMsg, PaletteMsg};
+    if modifiers.alt() && !modifiers.command() && matches!(key.as_ref(), Key::Named(Named::Space)) {
+        return Some(Message::Request(RequestMsg::CompletionRequested));
+    }
     if !modifiers.command() || modifiers.alt() {
         return None;
     }
@@ -373,6 +377,7 @@ fn request_pane<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> 
         RequestTab::Headers => request::headers::view(tab, state.chrome.open_menu, t),
         RequestTab::Body => request::body::view(tab),
         RequestTab::Auth => request::auth::view(tab),
+        RequestTab::Vars => request::vars::view(tab, &state.chrome.revealed_variables, t),
         RequestTab::Scripts => request::scripts::view(tab),
         RequestTab::WebSocket => request::websocket::view(tab),
     };
@@ -380,10 +385,13 @@ fn request_pane<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> 
     if state.git.changed_upstream.contains(&tab.id) {
         pane = pane.push(request::upstream::view(&tab.id, t));
     }
-    pane.push(request::tabs::view(tab, t, state.chrome.open_menu))
-        .push(content)
-        .height(Length::Fill)
-        .into()
+    pane = pane.push(request::tabs::view(tab, t, state.chrome.open_menu));
+    if tab.completion.is_some() {
+        let scope = state.scope_for_tab(tab, state.environments.iter().find(|e| e.is_active));
+        let entries = request::completion::matching(tab, &scope);
+        pane = pane.push(request::completion::view(entries, t));
+    }
+    pane.push(content).height(Length::Fill).into()
 }
 
 /// While a request runs, a bare Escape cancels it.

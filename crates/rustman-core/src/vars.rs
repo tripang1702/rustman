@@ -149,6 +149,141 @@ impl VariableScope {
     pub fn shadowed(&self, name: &str) -> bool {
         self.layers.iter().filter(|l| l.get(name).is_some()).count() > 1
     }
+
+    /// Every named variable the scope knows, the highest-precedence layer
+    /// winning, sorted by name: what the UI lists for autocomplete. Process
+    /// environment entries are skipped because they are open-ended and read
+    /// on demand.
+    pub fn entries(&self) -> Vec<VariableEntry> {
+        let mut found = std::collections::HashMap::new();
+        for layer in self.layers.iter().rev() {
+            layer.collect_entries(&mut found);
+        }
+        let mut out: Vec<VariableEntry> = found.into_values().collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+}
+
+/// Which precedence layer a variable came from, for the UI's scope label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VariableScopeKind {
+    Runtime,
+    Request,
+    Folder,
+    Environment,
+    Collection,
+    Global,
+}
+
+impl VariableScopeKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Runtime => "Runtime",
+            Self::Request => "Request",
+            Self::Folder => "Folder",
+            Self::Environment => "Environment",
+            Self::Collection => "Collection",
+            Self::Global => "Global",
+        }
+    }
+}
+
+/// One variable a scope defines, for autocomplete and reference lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VariableEntry {
+    pub name: String,
+    pub value: String,
+    pub scope: VariableScopeKind,
+    pub secret: bool,
+}
+
+impl VariableLayer {
+    fn collect_entries(&self, found: &mut std::collections::HashMap<String, VariableEntry>) {
+        let mut add = |name: &str, value: String, scope: VariableScopeKind, secret: bool| {
+            if name.is_empty() || found.contains_key(name) {
+                return;
+            }
+            found.insert(
+                name.to_owned(),
+                VariableEntry {
+                    name: name.to_owned(),
+                    value,
+                    scope,
+                    secret,
+                },
+            );
+        };
+        match self {
+            VariableLayer::Runtime(map) => {
+                for (name, value) in map {
+                    add(name, value.clone(), VariableScopeKind::Runtime, false);
+                }
+            }
+            VariableLayer::Global(map) => {
+                for (name, value) in map {
+                    add(name, value.clone(), VariableScopeKind::Global, false);
+                }
+            }
+            VariableLayer::Request(rows) => {
+                let mut local = std::collections::HashSet::new();
+                for row in rows.iter().filter(|v| v.enabled) {
+                    let name = row.key.trim();
+                    if local.insert(name.to_owned()) {
+                        add(
+                            name,
+                            row.value.clone(),
+                            VariableScopeKind::Request,
+                            row.secret,
+                        );
+                    }
+                }
+            }
+            VariableLayer::Folder(rows) => {
+                let mut local = std::collections::HashSet::new();
+                for row in rows.iter().filter(|v| v.enabled) {
+                    let name = row.key.trim();
+                    if local.insert(name.to_owned()) {
+                        add(
+                            name,
+                            row.value.clone(),
+                            VariableScopeKind::Folder,
+                            row.secret,
+                        );
+                    }
+                }
+            }
+            VariableLayer::Environment(rows) => {
+                let mut local = std::collections::HashSet::new();
+                for row in rows.iter().filter(|v| v.enabled) {
+                    let name = row.key.trim();
+                    if local.insert(name.to_owned()) {
+                        add(
+                            name,
+                            row.value.clone(),
+                            VariableScopeKind::Environment,
+                            row.secret,
+                        );
+                    }
+                }
+            }
+            VariableLayer::Collection(rows) => {
+                let mut local = std::collections::HashSet::new();
+                for row in rows.iter().filter(|v| v.enabled) {
+                    let name = row.key.trim();
+                    if local.insert(name.to_owned()) {
+                        add(
+                            name,
+                            row.value.clone(),
+                            VariableScopeKind::Collection,
+                            row.secret,
+                        );
+                    }
+                }
+            }
+            VariableLayer::ProcessEnv => {}
+        }
+    }
 }
 
 fn find_group<'a>(

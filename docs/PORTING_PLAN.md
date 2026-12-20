@@ -241,15 +241,15 @@ store columns for collection-level or new tables need migrations.
 
 ## 4. Milestone 1 — Variable scopes, dynamic values, autocomplete
 
-> **Status (Dec 2026, part 1 — core resolver + storage, done):**
+> **Status (Dec 2026, parts 1 + 2 — core resolver, storage and UI, done):**
 > `AppEnvironment.variables` is now `Vec<EnvVariable>` (key/value/enabled/
 > secret/kind/description, plus `color`/`parent_id` on the environment),
 > with `decode_variables` reading the old `{key: value}` JSON. The resolver
 > lives in `rustman_core::vars` (`VariableScope`, `VariableLayer`,
-> `substitute_in`, `unresolved_names`, `reaches_self`) and is recursive with
-> a depth cap (`MAX_DEPTH = 10`) and cycle detection; `template::substitute`
-> and `resolve_url` are wrappers over it. Dynamic values are in
-> `rustman_core::dynamic::generate`. `Request::resolve_in`/
+> `substitute_in`, `unresolved_names`, `reaches_self`, `entries`) and is
+> recursive with a depth cap (`MAX_DEPTH = 10`) and cycle detection;
+> `template::substitute` and `resolve_url` are wrappers over it. Dynamic values
+> are in `rustman_core::dynamic::generate`. `Request::resolve_in`/
 > `SavedRequest::resolve_in` and `Runner::run_in`/`script::prepare_in`/
 > `run_tests_in` take a scope; the app (`AppState::scope_for`) and CLI
 > (`VariableScope::for_request`) build every layer (runtime > request >
@@ -257,10 +257,16 @@ store columns for collection-level or new tables need migrations.
 > dynamic). Storage: migrations `environments_meta`, `collections_data`,
 > `groups_data`, `global_variables`; `Workspace.global_variables` and
 > `Change::SetGlobalVariables`; `Collection.variables`, `Group.variables`,
-> `SavedRequest.request_vars`. **Part 2 (UI): variables table with
-> type/secret/description, Vars tabs, autocomplete popup and undefined
-> tooltip still to do.** Typed JSON substitution stays deferred (string
-> interpolation only).
+> `SavedRequest.request_vars`. UI (part 2): a shared variables table
+> (`ui/components/vars_table.rs`) with key/value/type/secret/description,
+> secret reveal, duplicate highlighting and per-row enable; Environments
+> sidebar colour/parent controls; live-saving Collection/Folder/Global
+> variables dialogs; a Request Vars tab; variable completion on `{{` and
+> Alt+Space in the URL bar and key-value cells with name, masked value and
+> scope; and URL preview expanded through the full resolver with undefined
+> variable chips offering "Create in Request/Collection/Environment/Global".
+> Global variables still store only key/value (no per-variable metadata).
+> Typed JSON substitution stays deferred (string interpolation only).
 
 **Bruno reference:** `variables/overview.md`, `variables/interpolation.md`,
 `testing/script/dynamic-variables.md`.

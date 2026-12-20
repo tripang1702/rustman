@@ -15,11 +15,12 @@ use crate::ui::components::{icon_button, tooltip};
 use crate::ui::icons;
 use crate::ui::theme::{SPACE_XS, TEXT_SM, Tokens};
 
-const TABS: [(RequestTab, &str); 6] = [
+const TABS: [(RequestTab, &str); 7] = [
     (RequestTab::Params, "Params"),
     (RequestTab::Headers, "Headers"),
     (RequestTab::Body, "Body"),
     (RequestTab::Auth, "Auth"),
+    (RequestTab::Vars, "Vars"),
     (RequestTab::Scripts, "Scripts"),
     (RequestTab::Settings, "Settings"),
 ];
@@ -58,6 +59,7 @@ fn count(tab: &RequestTabState, kind: &RequestTab) -> usize {
     match kind {
         RequestTab::Params => tab.params.iter().filter(|p| p.enabled && !p.is_blank()).count(),
         RequestTab::Headers => tab.headers.iter().filter(|h| h.enabled && !h.key.is_empty()).count(),
+        RequestTab::Vars => tab.request_vars.iter().filter(|v| v.enabled && !v.key.trim().is_empty()).count(),
         _ => 0,
     }
 }

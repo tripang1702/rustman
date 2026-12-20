@@ -121,6 +121,26 @@ pub struct TestResult {
     pub passed: bool,
 }
 
+/// The field an open variable-completion popup inserts into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompletionField {
+    Url,
+    HeaderKey(String),
+    HeaderValue(String),
+    ParamKey(String),
+    ParamValue(String),
+    RequestVarKey(String),
+    RequestVarValue(String),
+}
+
+/// The open variable-completion popup: which field it belongs to and what
+/// has been typed after the opening `{{`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Completion {
+    pub field: CompletionField,
+    pub query: String,
+}
+
 pub struct RequestTabState {
     pub id: String,
     pub title: String,
@@ -239,6 +259,10 @@ pub struct RequestTabState {
     pub request_vars: Vec<rustman_core::domain::environment::EnvVariable>,
     /// The folder the saved request sits in, for folder-scope variables.
     pub saved_group_id: Option<String>,
+    /// Variable autocomplete popup, transient (not persisted).
+    pub completion: Option<Completion>,
+    /// The field last edited, so Alt+Space can reopen completion there.
+    pub last_edit_field: Option<CompletionField>,
 }
 
 /// Identifies the field an edit targets, so a run of keystrokes in one field
@@ -268,6 +292,10 @@ pub enum EditKind {
     Body,
     Timeout,
     MaxRedirects,
+    /// A request-scoped variable row's field, by the row's id.
+    VarKey(String),
+    VarValue(String),
+    VarDescription(String),
 }
 
 /// What a checkpoint keeps besides the request line, params, headers, auth
@@ -311,6 +339,7 @@ pub struct EditSnapshot {
     max_redirects: Option<usize>,
     max_redirects_text: String,
     encode_url: Option<bool>,
+    request_vars: Vec<rustman_core::domain::environment::EnvVariable>,
 }
 
 impl EditSnapshot {
@@ -348,7 +377,12 @@ impl EditSnapshot {
                 .sum()
         });
         let body = self.body.as_ref().map_or(0, |b| b.text.len() + b.graphql_variables.len());
-        fields.iter().map(|f| f.len()).sum::<usize>() + rows(&self.params) + rows(&self.headers) + form + body
+        let vars = self
+            .request_vars
+            .iter()
+            .map(|v| v.key.len() + v.value.len() + v.description.len())
+            .sum::<usize>();
+        fields.iter().map(|f| f.len()).sum::<usize>() + rows(&self.params) + rows(&self.headers) + form + body + vars
     }
 }
 
@@ -434,7 +468,12 @@ impl RequestTabState {
             follow_redirects: self.follow_redirects,
             max_redirects: self.max_redirects,
             encode_url: self.encode_url,
-            request_vars: self.request_vars.clone(),
+            request_vars: self
+                .request_vars
+                .iter()
+                .filter(|v| !v.key.trim().is_empty())
+                .cloned()
+                .collect(),
         }
     }
 
@@ -557,6 +596,8 @@ impl RequestTabState {
             encode_url: None,
             request_vars: Vec::new(),
             saved_group_id: None,
+            completion: None,
+            last_edit_field: None,
         }
     }
 
@@ -602,6 +643,7 @@ impl RequestTabState {
             max_redirects: self.max_redirects,
             max_redirects_text: self.max_redirects_text.clone(),
             encode_url: self.encode_url,
+            request_vars: self.request_vars.clone(),
         }
     }
 
@@ -644,6 +686,7 @@ impl RequestTabState {
             max_redirects: replace(&mut self.max_redirects, s.max_redirects),
             max_redirects_text: replace(&mut self.max_redirects_text, s.max_redirects_text),
             encode_url: replace(&mut self.encode_url, s.encode_url),
+            request_vars: replace(&mut self.request_vars, s.request_vars),
         };
         self.url_editor = text_editor::Content::with_text(&self.url);
         replaced

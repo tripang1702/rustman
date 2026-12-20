@@ -38,6 +38,24 @@ pub enum VariableKind {
     Object,
 }
 
+impl VariableKind {
+    /// The name shown in the variables editor.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::String => "String",
+            Self::Number => "Number",
+            Self::Boolean => "Boolean",
+            Self::Object => "Object",
+        }
+    }
+}
+
+impl std::fmt::Display for VariableKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
 impl EnvVariable {
     /// A new enabled string variable with a fresh id.
     pub fn new(key: String, value: String) -> Self {
@@ -197,7 +215,14 @@ pub fn decode_variables(json: &str) -> Result<Vec<EnvVariable>, serde_json::Erro
         Map(HashMap<String, String>),
     }
     Ok(match serde_json::from_str::<Shape>(json)? {
-        Shape::Rows(rows) => rows,
+        Shape::Rows(mut rows) => {
+            for row in &mut rows {
+                if row.id.is_empty() {
+                    row.id = uuid::Uuid::new_v4().to_string();
+                }
+            }
+            rows
+        }
         Shape::Map(map) => {
             let mut pairs: Vec<(String, String)> = map.into_iter().collect();
             pairs.sort_by(|a, b| a.0.cmp(&b.0));

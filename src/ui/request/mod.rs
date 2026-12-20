@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod body;
 pub mod cell;
+pub mod completion;
 pub mod headers;
 pub mod params;
 pub mod scripts;
@@ -8,4 +9,5 @@ pub mod settings;
 pub mod tabs;
 pub mod upstream;
 pub mod url_bar;
+pub mod vars;
 pub mod websocket;

@@ -36,6 +36,10 @@ pub struct Chrome {
     pub strip: StripScroll,
     /// Copy as cURL keeps `{{variables}}` instead of filling them in.
     pub curl_keep_variables: bool,
+    /// The unresolved variable whose "create in…" menu is open.
+    pub variable_menu_name: Option<String>,
+    /// Secret variable rows whose value the user chose to reveal.
+    pub revealed_variables: std::collections::HashSet<String>,
     /// Why the last update check failed, for a quiet note in Settings.
     #[cfg(feature = "self-update")]
     pub update_check_error: Option<String>,
@@ -224,6 +228,7 @@ impl AppState {
             || self.export_dialog_collection.is_some()
             || self.save_dialog.is_some()
             || self.sidebar.folder_dialog.is_some()
+            || self.sidebar.variables_dialog.is_some()
             || self.sidebar.confirm_delete.is_some()
             || self.sidebar.import_clash.is_some()
             || self.refresh.is_some()
@@ -258,6 +263,31 @@ impl AppState {
         request: &rustman_core::domain::model::Request,
         env: Option<&AppEnvironment>,
     ) -> rustman_core::vars::VariableScope {
+        self.scope_for_parts(
+            request.collection_id.as_str(),
+            request.group_id.as_ref().map(|g| g.as_str()),
+            &request.request_vars,
+            env,
+        )
+    }
+
+    /// The scope for the request in `tab`, without cloning its body text.
+    pub(crate) fn scope_for_tab(
+        &self,
+        tab: &crate::state::tabs::RequestTabState,
+        env: Option<&AppEnvironment>,
+    ) -> rustman_core::vars::VariableScope {
+        let collection_id = tab.saved_as.as_ref().map_or("", |(c, _)| c.as_str());
+        self.scope_for_parts(collection_id, tab.saved_group_id.as_deref(), &tab.request_vars, env)
+    }
+
+    fn scope_for_parts(
+        &self,
+        collection_id: &str,
+        group_id: Option<&str>,
+        request_vars: &[crate::domain::environment::EnvVariable],
+        env: Option<&AppEnvironment>,
+    ) -> rustman_core::vars::VariableScope {
         use rustman_core::vars::{VariableLayer, VariableScope};
         let mut scope = VariableScope::empty();
         scope.push(VariableLayer::ProcessEnv);
@@ -267,7 +297,7 @@ impl AppState {
         if let Some(collection) = self
             .collections
             .iter()
-            .find(|c| c.id == request.collection_id.as_str())
+            .find(|c| c.id == collection_id)
             && !collection.variables.is_empty()
         {
             scope.push(VariableLayer::Collection(collection.variables.clone()));
@@ -280,7 +310,7 @@ impl AppState {
         }
         // Folders from outermost to innermost, each its own layer so the
         // nearest one wins.
-        if let Some(group_id) = request.group_id.as_ref().map(|g| g.as_str()) {
+        if let Some(group_id) = group_id {
             let mut chain: Vec<&crate::domain::group::Group> = Vec::new();
             let mut current = Some(group_id.to_owned());
             let mut seen = std::collections::HashSet::new();
@@ -300,8 +330,8 @@ impl AppState {
                 }
             }
         }
-        if !request.request_vars.is_empty() {
-            scope.push(VariableLayer::Request(request.request_vars.clone()));
+        if !request_vars.is_empty() {
+            scope.push(VariableLayer::Request(request_vars.to_vec()));
         }
         scope
     }

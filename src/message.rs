@@ -111,8 +111,42 @@ pub enum SidebarMsg {
     /// Environment id, row id, then the new text.
     EnvironmentVarKeyChanged(String, String, String),
     EnvironmentVarValueChanged(String, String, String),
+    EnvironmentVarToggled(String, String),
+    EnvironmentVarKindChanged(String, String, crate::domain::environment::VariableKind),
+    EnvironmentVarSecretToggled(String, String),
+    /// Environment id, row id, then the new description.
+    EnvironmentVarDescriptionChanged(String, String, String),
     EnvironmentVarRemoved(String, String),
+    /// Environment id and the new colour (`None` clears it).
+    EnvironmentColorChanged(String, Option<String>),
+    /// Environment id and its new parent (`None` clears it).
+    EnvironmentParentChanged(String, Option<String>),
+    /// Open the variables editor for a collection or folder.
+    VariablesOpened(VariablesTarget),
+    VariablesDialog(VariablesDialogMsg),
     ToggleCollapsed,
+}
+
+/// Which collection, folder or workspace scope a variables dialog edits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VariablesTarget {
+    Collection(String),
+    Folder(String),
+    Global,
+}
+
+/// Messages from the collection/folder variables dialog.
+#[derive(Debug, Clone)]
+pub enum VariablesDialogMsg {
+    Added,
+    Removed(String),
+    Toggled(String),
+    KeyChanged(String, String),
+    ValueChanged(String, String),
+    KindChanged(String, crate::domain::environment::VariableKind),
+    SecretToggled(String),
+    DescriptionChanged(String, String),
+    Closed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,6 +267,29 @@ pub enum RequestMsg {
     // Scripts
     PreRequestScriptEdited(iced_code_editor::Message),
     TestScriptEdited(iced_code_editor::Message),
+    // Request-scope variables
+    VarAdded,
+    VarRemoved(String),
+    VarToggled(String),
+    VarKeyChanged(String, String),
+    VarValueChanged(String, String),
+    VarKindChanged(String, crate::domain::environment::VariableKind),
+    VarSecretToggled(String),
+    /// Row id, then the new description.
+    VarDescriptionChanged(String, String),
+    // Variable completion popup
+    /// Alt+Space: open the completion popup for the field last typed in.
+    CompletionRequested,
+    /// Insert `{{name}}` at the open placeholder (or at the end).
+    CompletionAccepted(String),
+    /// Open the "create variable" menu for this unresolved `{{name}}`.
+    VariableMenuOpened(String),
+    // Undefined-variable chip
+    /// Create the variable in one of the scopes from the undefined-chip menu.
+    VariableCreated {
+        name: String,
+        scope: VariableScopeChoice,
+    },
     // Settings (per-request)
     TimeoutChanged(String),
     FollowRedirectsToggled,
@@ -313,9 +370,19 @@ pub enum RequestTab {
     Headers,
     Body,
     Auth,
+    Vars,
     Scripts,
     Settings,
     WebSocket,
+}
+
+/// Where an undefined variable can be created from the URL bar's chip menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VariableScopeChoice {
+    Request,
+    Collection,
+    Environment,
+    Global,
 }
 
 // ── Response ──────────────────────────────────────────────────────────────────
@@ -377,6 +444,8 @@ pub enum MenuId {
     HeaderSuggestions(usize),
     /// Settings → Appearance → Interface zoom.
     SettingsZoom,
+    /// The creation menu of an undefined variable.
+    UndefinedVariable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
@@ -713,6 +782,8 @@ pub enum AppMsg {
     StoreFailed(String),
     /// Saving tab `tab_id` as a request failed once it reached the database.
     RequestSaveFailed { tab_id: String, error: String },
+    /// Reveal (or mask again) the secret variable with this id.
+    VariableRevealToggled(String),
     Noop,
 }
 

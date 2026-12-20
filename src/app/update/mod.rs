@@ -78,6 +78,7 @@ pub(crate) fn marks_session_dirty(message: &Message) -> bool {
                 | crate::message::AppMsg::SpinnerTick
                 | crate::message::AppMsg::MenuToggled(_)
                 | crate::message::AppMsg::MenuDismissed
+                | crate::message::AppMsg::VariableRevealToggled(_)
                 | crate::message::AppMsg::TabStripScrolled { .. }
         )
         | Message::Window(
@@ -104,6 +105,8 @@ pub(crate) fn marks_session_dirty(message: &Message) -> bool {
                 | crate::message::SidebarMsg::ItemDragStray { pressed: true }
                 | crate::message::SidebarMsg::ContextMenuOpened(_)
                 | crate::message::SidebarMsg::ContextMenuClosed
+                | crate::message::SidebarMsg::VariablesOpened(_)
+                | crate::message::SidebarMsg::VariablesDialog(_)
                 | crate::message::SidebarMsg::TreeScrolled(_)
         )
         // Expanded editors are transient UI: paging or expanding never
@@ -111,7 +114,9 @@ pub(crate) fn marks_session_dirty(message: &Message) -> bool {
         // nothing either — the old URL is kept. The import dialog chrome is
         // likewise UI-only until a parse lands.
         | Message::Request(
-            crate::message::RequestMsg::FormValueExpandToggled(_)
+            crate::message::RequestMsg::CompletionRequested
+                | crate::message::RequestMsg::VariableMenuOpened(_)
+                | crate::message::RequestMsg::FormValueExpandToggled(_)
                 | crate::message::RequestMsg::FormValuePagePrev(_)
                 | crate::message::RequestMsg::FormValuePageNext(_)
                 | crate::message::RequestMsg::OversizedUrlRejected(_)

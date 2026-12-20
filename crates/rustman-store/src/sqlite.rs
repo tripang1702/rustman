@@ -72,9 +72,13 @@ impl WorkspaceStore for SqliteStore {
 fn apply(conn: &Connection, change: &Change) -> Result<(), DbError> {
     match change {
         Change::PutCollection(collection) => collections::upsert(conn, collection),
+        Change::SetCollectionVariables { id, variables } => {
+            collections::set_variables(conn, id, variables)
+        }
         Change::RenameCollection { id, name } => collections::rename(conn, id, name),
         Change::DeleteCollection { id } => collections::delete(conn, id),
         Change::AddGroup(group) => groups::insert(conn, group),
+        Change::SetGroupVariables { id, variables } => groups::set_variables(conn, id, variables),
         Change::RenameGroup { id, name } => groups::rename(conn, id, name),
         Change::PlaceGroup {
             id,

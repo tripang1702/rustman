@@ -62,7 +62,7 @@ Background jobs are superseded, not raced. `JobManager::start` cancels the slot'
 `request_ops::send_request` does what `Runner::run` does, split where the app has to touch its state:
 
 1. `tab.to_request()` builds a `Request`, and `prepare` runs the global and then the request's pre-request script on it. Environment changes are saved at once. A failed script stops here and shows its error as the response.
-2. `model.resolve(env)` expands `{{variables}}` after the scripts, so a value `set_env` wrote is the one sent, and `Runner::execute` sends it as a task.
+2. `model.resolve_in(&scope)` expands `{{variables}}` after the scripts through every scope layer (`AppState::scope_for`: runtime > request > folder > environment chain > collection > global > process env > dynamic), so a value `set_env` wrote is the one sent, and `Runner::execute` sends it as a task.
 3. When `AppMsg::HttpResponse` arrives with a current generation, `run_tests` runs the test scripts against the request as sent, and the request goes into history as sent, under a new id.
 
 `rustman-cli` calls `Runner::run`, which does all three in one call.
@@ -160,7 +160,7 @@ reqwest's top-level error message echoes the request URL, which can carry a secr
 
 ### Env var expansion preview
 
-The URL bar shows the expanded URL under the field, so you see what `{{variable}}` resolves to before you send. The preview and the wire both go through `rustman_core::template::resolve_url`, so they can't disagree.
+The URL bar shows the expanded URL under the field, so you see what `{{variable}}` resolves to before you send. The preview and the wire both resolve through the same layered `VariableScope` (`AppState::scope_for` / `scope_for_tab`, `rustman_core::template::resolve_url_in`), so they can't disagree. Names no scope defines are listed as chips under the preview; clicking one offers "Create in Request/Collection/Environment/Global" and writes the placeholder to that scope.
 
 ### Scheme defaulting happens after substitution
 
@@ -180,7 +180,8 @@ The order is load bearing. A template like `{{API_BACKEND}}/graphql` has no lite
 | Feature | Status | Notes |
 |---|---|---|
 | HTTP methods | works | Full reqwest send path through `ReqwestTransport`. |
-| Environment variables (`{{var}}`) | works, single scope | Single-pass, non-recursive replace over the active environment only. Applied to the URL, params, headers, auth fields, form fields, the JSON, Text or GraphQL body (query and variables), and WebSocket URLs. Whitespace inside the braces is ignored; an unknown name stays as written. A variable may hold a bare host or a full URL (see "Scheme defaulting happens after substitution"). |
+| Environment variables (`{{var}}`) | works | Layered resolver in `rustman_core::vars`: runtime > request > folder > environment (parent chain) > collection > global > `process.env` > dynamic values, recursive with a depth cap and cycle detection. Applied to the URL, params, headers, auth fields, form fields, the JSON, Text or GraphQL body (query and variables), scripts and WebSocket URLs. Whitespace inside the braces is ignored; an unknown name stays as written. A variable may hold a bare host or a full URL (see "Scheme defaulting happens after substitution"). |
+| Variables editor and autocomplete | works | Shared table with key/value/type/secret/description, secret reveal, duplicate flags and per-row enable. Environment editor has colour swatches and a parent picker; collections, folders and the workspace open variables dialogs; requests have a Vars tab. Completion (`{{` or Alt+Space) lists variables from every scope with masked secrets and scope icons. The URL preview expands through the full resolver and offers to create undefined variables in a chosen scope. Global variables store key/value only. |
 | Bodies | works | JSON and GraphQL imply `application/json`, Text implies `text/plain`, unless a header row or script sets `Content-Type`. A form goes out URL-encoded, or multipart once a field holds a file. |
 | File upload (multipart) | works | The file is read (devices, FIFOs and oversized files refused), stored base64 on the field, and sent as a part with a Content-Type guessed from its extension. Fully in memory, no streaming. |
 | Auth (Bearer, Basic, API key, Cookie, JWT HS256) | works | Values go through `substitute()`. The Auth tab's header replaces a header row with the same name. |
@@ -227,7 +228,7 @@ Map OpenAPI security schemes to auth. Then HAR import, and HAR or OpenAPI export
 
 ### 4. Variable scopes
 
-`AppEnvironment` is the only scope. Add collection and global stores merged with the active environment, dynamic values like `{{$guid}}` and `{{$timestamp}}`, and recursive, deterministic resolution. Flagging unresolved `{{tokens}}` before a send would help.
+Layered scopes, dynamic values, recursive resolution and the variables UI landed with M1. Typed JSON substitution and global-variable metadata stay as follow-ups.
 
 ### 5. Per-request timeout
 

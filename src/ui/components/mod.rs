@@ -14,6 +14,7 @@ pub mod scroll;
 pub mod status_dot;
 pub mod tab_bar;
 pub mod tooltip;
+pub mod vars_table;
 
 pub use icon_button::icon_button;
 pub use tooltip::tooltip;

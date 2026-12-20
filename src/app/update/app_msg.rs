@@ -282,8 +282,19 @@ pub(super) fn handle(state: &mut AppState, msg: AppMsg) -> Task<Message> {
         }
         AppMsg::MenuToggled(menu) => {
             state.chrome.open_menu = (state.chrome.open_menu != Some(menu)).then_some(menu);
+            if state.chrome.open_menu != Some(crate::message::MenuId::UndefinedVariable) {
+                state.chrome.variable_menu_name = None;
+            }
         }
-        AppMsg::MenuDismissed => state.chrome.open_menu = None,
+        AppMsg::MenuDismissed => {
+            state.chrome.open_menu = None;
+            state.chrome.variable_menu_name = None;
+        }
+        AppMsg::VariableRevealToggled(id) => {
+            if !state.chrome.revealed_variables.remove(&id) {
+                state.chrome.revealed_variables.insert(id);
+            }
+        }
         AppMsg::TabStripScrolled { offset, viewport, content } => {
             state.chrome.strip = crate::app::StripScroll { offset, viewport, content };
         }

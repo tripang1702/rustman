@@ -35,6 +35,16 @@ pub fn row_menu(t: &'static Tokens, row: &Row) -> Element<'static, Message> {
                 RenameTarget::Group { id: id.clone() }
             };
             entries.push(rename(target));
+            let variables_target = if parent_is_collection {
+                crate::message::VariablesTarget::Collection(id.clone())
+            } else {
+                crate::message::VariablesTarget::Folder(id.clone())
+            };
+            entries.push(
+                Item::new("Variables…", side(SidebarMsg::VariablesOpened(variables_target)))
+                    .icon(icons::braces())
+                    .into(),
+            );
             if let RowKind::Collection { refreshable: true, .. } = row.kind {
                 entries.push(refresh(id.clone()));
             }

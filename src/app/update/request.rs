@@ -11,8 +11,12 @@ use crate::jobs::JobKind;
 use crate::message::{AppMsg, FormatTarget, Message, PickedFile, RequestMsg};
 use crate::services::curl;
 use crate::services::import::{PastedCommand, classify_pasted_command, httpie};
-use crate::state::tabs::{EditKind, Keeps, RequestTabState, body_syntax, editor_message_edits_content};
+use crate::state::tabs::{
+    Completion, CompletionField, EditKind, Keeps, RequestTabState, body_syntax,
+    editor_message_edits_content,
+};
 use rustman_core::text::human_size;
+use rustman_core::store::Change;
 
 /// Pasted commands above this size parse on the blocking pool, so a huge
 /// paste never adds parsing time to iced's own input shaping.
@@ -28,8 +32,14 @@ fn parse_ms(text: &str) -> Option<u64> {
 /// active environment, so the command runs as copied, unless the user
 /// asked to keep them.
 fn export_curl(state: &AppState) -> Result<String, String> {
-    let env = if state.chrome.curl_keep_variables { None } else { state.active_env() };
-    curl::export(&state.tabs.active_tab().to_request().resolve(env))
+    use rustman_core::vars::VariableScope;
+    let tab = state.tabs.active_tab();
+    let scope = if state.chrome.curl_keep_variables {
+        VariableScope::empty()
+    } else {
+        state.scope_for_tab(tab, state.active_env())
+    };
+    curl::export(&tab.to_request().resolve_in(&scope))
 }
 
 /// Sends the active tab unless its URL is empty, and records what went out
@@ -104,8 +114,9 @@ fn send(state: &mut AppState) -> Task<Message> {
         .timeout_ms
         .unwrap_or(state.default_timeout_ms);
     let env = state.environments.iter().find(|e| e.is_active);
+    let scope = state.scope_for_tab(state.tabs.active_tab(), env);
     let tab = state.tabs.active_tab_mut();
-    let url = rustman_core::template::resolve_url(&tab.url, env);
+    let url = rustman_core::template::resolve_url_in(&tab.url, &scope);
     tab.sent = Some(crate::state::response_view::Sent::new(&tab.method, &url, std::time::Instant::now()));
     if !tab.is_loading
         && let Some(resp) = tab.response.take()
@@ -126,7 +137,215 @@ fn for_tab(
     task.map(move |m| Message::Request(RequestMsg::ForTab(tab_id.clone(), Box::new(edited(m)))))
 }
 
+/// Creates `{{name}}` with an empty value in the scope chosen from the
+/// URL preview's undefined-variable menu.
+fn create_variable(state: &mut AppState, name: &str, scope: crate::message::VariableScopeChoice) -> Task<Message> {
+    use crate::domain::environment::{AppEnvironment, EnvVariable};
+    use crate::message::VariableScopeChoice;
+    let name = name.trim();
+    if name.is_empty() {
+        return Task::none();
+    }
+    state.chrome.open_menu = None;
+    state.chrome.variable_menu_name = None;
+    let scope_label = match scope {
+        VariableScopeChoice::Request => {
+            let tab = state.tabs.active_tab_mut();
+            if !tab.request_vars.iter().any(|v| v.key.trim() == name) {
+                tab.checkpoint(Keeps::Fields);
+                tab.request_vars.push(EnvVariable::new(name.to_owned(), String::new()));
+                tab.modified = true;
+            }
+            tab.active_request_tab = crate::message::RequestTab::Vars;
+            tab.completion = None;
+            "this request"
+        }
+        VariableScopeChoice::Collection => {
+            let Some((collection_id, _)) = state.tabs.active_tab().saved_as.clone() else {
+                state.status_message = Some(format!("Save the request in a collection before creating {{{{{name}}}}} there."));
+                return Task::none();
+            };
+            if let Some(collection) = state.collections.iter_mut().find(|c| c.id == collection_id) {
+                if !collection.variables.iter().any(|v| v.key.trim() == name) {
+                    collection.variables.push(EnvVariable::new(name.to_owned(), String::new()));
+                }
+                let variables = collection.variables.clone();
+                state.write(vec![Change::SetCollectionVariables {
+                    id: collection_id,
+                    variables,
+                }]);
+            }
+            "the collection"
+        }
+        VariableScopeChoice::Environment => {
+            if let Some(env) = state.environments.iter_mut().find(|e| e.is_active) {
+                if !env.variables.iter().any(|v| v.key.trim() == name) {
+                    env.variables.push(EnvVariable::new(name.to_owned(), String::new()));
+                }
+                let env = env.clone();
+                state.write(vec![Change::PutEnvironment(env)]);
+            } else {
+                let mut env = AppEnvironment {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    name: format!("Environment {}", state.environments.len() + 1),
+                    variables: vec![EnvVariable::new(name.to_owned(), String::new())],
+                    is_active: true,
+                    color: None,
+                    parent_id: None,
+                };
+                env.is_active = true;
+                state.write(vec![Change::PutEnvironment(env.clone())]);
+                state.environments.push(env);
+            }
+            "the environment"
+        }
+        VariableScopeChoice::Global => {
+            state.global_variables.entry(name.to_owned()).or_default();
+            state.write(vec![Change::SetGlobalVariables(state.global_variables.clone())]);
+            "global variables"
+        }
+    };
+    state.status_message = Some(format!("Created {{{{{name}}}}} in {scope_label}."));
+    Task::none()
+}
+
+/// The text after the last unclosed `{{`, with its byte offset, if any.
+fn open_placeholder(text: &str) -> Option<(usize, &str)> {
+    let start = text.rfind("{{")?;
+    let after = &text[start + 2..];
+    if after.contains("}}") || after.contains('{') || after.contains('}') {
+        return None;
+    }
+    Some((start, after))
+}
+
+/// Whether a field edit opens, updates or closes the variable-completion
+/// popup. Runs on every edit of URL and key-value text fields.
+fn track_completion(tab: &mut RequestTabState, field: CompletionField, text: &str) {
+    match open_placeholder(text) {
+        Some((_, query)) => {
+            tab.completion = Some(Completion {
+                field: field.clone(),
+                query: query.trim_start().to_owned(),
+            });
+        }
+        None => tab.completion = None,
+    }
+    tab.last_edit_field = Some(field);
+}
+
+/// Replaces an open `{{query` with `{{name}}`, or appends `{{name}}` when
+/// there is none.
+fn insert_completion(text: &str, name: &str) -> String {
+    let mut out = match open_placeholder(text) {
+        Some((start, _)) => text[..start].to_owned(),
+        None => text.to_owned(),
+    };
+    out.push_str("{{");
+    out.push_str(name);
+    out.push_str("}}");
+    out
+}
+
+fn completion_references(completion: &Option<Completion>, id: &str) -> bool {
+    completion.as_ref().is_some_and(|c| match &c.field {
+        CompletionField::HeaderKey(row)
+        | CompletionField::HeaderValue(row)
+        | CompletionField::ParamKey(row)
+        | CompletionField::ParamValue(row)
+        | CompletionField::RequestVarKey(row)
+        | CompletionField::RequestVarValue(row) => row == id,
+        CompletionField::Url => false,
+    })
+}
+
+/// The query after an open `{{` in `field`, or an empty query when Alt+Space
+/// opens completion on a field with no open placeholder.
+fn field_query(tab: &RequestTabState, field: &CompletionField) -> Option<String> {
+    let text = match field {
+        CompletionField::Url => Some(tab.url.as_str()),
+        CompletionField::HeaderKey(id) | CompletionField::HeaderValue(id) => tab
+            .headers
+            .iter()
+            .find(|h| &h.id == id)
+            .map(|h| match field {
+                CompletionField::HeaderKey(_) => h.key.as_str(),
+                _ => h.value.as_str(),
+            }),
+        CompletionField::ParamKey(id) | CompletionField::ParamValue(id) => tab
+            .params
+            .iter()
+            .find(|p| &p.id == id)
+            .map(|p| match field {
+                CompletionField::ParamKey(_) => p.key.as_str(),
+                _ => p.value.as_str(),
+            }),
+        CompletionField::RequestVarKey(id) | CompletionField::RequestVarValue(id) => tab
+            .request_vars
+            .iter()
+            .find(|v| &v.id == id)
+            .map(|v| match field {
+                CompletionField::RequestVarKey(_) => v.key.as_str(),
+                _ => v.value.as_str(),
+            }),
+    }?;
+    Some(open_placeholder(text).map_or(String::new(), |(_, q)| q.trim_start().to_owned()))
+}
+
+fn apply_completion(tab: &mut RequestTabState, field: &CompletionField, name: &str) {
+    match field {
+        CompletionField::Url => {
+            let new_url = insert_completion(&tab.url, name);
+            tab.set_url(new_url);
+            tab.params = sync_params_from_url(&tab.url, &tab.params);
+            tab.modified = true;
+            show_rows_in_bulk_editors(tab);
+        }
+        CompletionField::HeaderKey(id) | CompletionField::HeaderValue(id) => {
+            if let Some(header) = row_mut(&mut tab.headers, id) {
+                match field {
+                    CompletionField::HeaderKey(_) => header.key = insert_completion(&header.key, name),
+                    _ => header.value = insert_completion(&header.value, name),
+                }
+                tab.modified = true;
+            }
+        }
+        CompletionField::ParamKey(id) | CompletionField::ParamValue(id) => {
+            let mut changed = false;
+            if let Some(param) = row_mut(&mut tab.params, id) {
+                match field {
+                    CompletionField::ParamKey(_) => param.key = insert_completion(&param.key, name),
+                    _ => param.value = insert_completion(&param.value, name),
+                }
+                changed = true;
+            }
+            if changed {
+                sync_url_to_params(tab);
+            }
+        }
+        CompletionField::RequestVarKey(id) | CompletionField::RequestVarValue(id) => {
+            if let Some(variable) = var_mut(&mut tab.request_vars, id) {
+                match field {
+                    CompletionField::RequestVarKey(_) => variable.key = insert_completion(&variable.key, name),
+                    _ => variable.value = insert_completion(&variable.value, name),
+                }
+                tab.modified = true;
+            }
+        }
+    }
+}
+
+fn var_mut<'a>(
+    rows: &'a mut [crate::domain::environment::EnvVariable],
+    id: &str,
+) -> Option<&'a mut crate::domain::environment::EnvVariable> {
+    rows.iter_mut().find(|v| v.id == id)
+}
+
 pub(super) fn handle(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
+    if let RequestMsg::VariableCreated { name, scope } = msg {
+        return create_variable(state, &name, scope);
+    }
     let (tab, edit) = match &msg {
         RequestMsg::ForTab(tab_id, edit) => (state.tabs.get_mut(tab_id), &**edit),
         edit => (Some(state.tabs.active_tab_mut()), edit),
@@ -169,6 +388,7 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
         RequestMsg::UrlChanged(v) => {
             // The bar editor already holds this text; rebuilding it here
             // would reset the cursor on every keystroke.
+            track_completion(tab, CompletionField::Url, &v);
             tab.url = v;
             tab.params = sync_params_from_url(&tab.url, &tab.params);
             tab.modified = true;
@@ -227,7 +447,11 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
                 tab.modified = true;
             }
         }
-        RequestMsg::TabSelected(t) => tab.active_request_tab = t,
+        RequestMsg::TabSelected(t) => {
+            tab.active_request_tab = t;
+            tab.completion = None;
+            tab.last_edit_field = None;
+        }
         RequestMsg::BodyEdited(msg) => {
             let content_changed = editor_message_edits_content(&msg);
             if content_changed {
@@ -284,6 +508,79 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
             let task = tab.test_editor.update(&msg);
             return for_tab(&tab.id, task, RequestMsg::TestScriptEdited);
         }
+        RequestMsg::VarAdded => {
+            tab.request_vars
+                .push(crate::domain::environment::EnvVariable::new(String::new(), String::new()));
+            tab.modified = true;
+        }
+        RequestMsg::VarRemoved(id) => {
+            if let Some(i) = tab.request_vars.iter().position(|v| v.id == id) {
+                tab.request_vars.remove(i);
+                tab.modified = true;
+                if completion_references(&tab.completion, &id) {
+                    tab.completion = None;
+                }
+            }
+        }
+        RequestMsg::VarToggled(id) => {
+            if let Some(row) = var_mut(&mut tab.request_vars, &id) {
+                row.enabled = !row.enabled;
+                tab.modified = true;
+            }
+        }
+        RequestMsg::VarKeyChanged(id, v) => {
+            if let Some(row) = var_mut(&mut tab.request_vars, &id) {
+                row.key = v.clone();
+                tab.modified = true;
+            }
+            track_completion(tab, CompletionField::RequestVarKey(id), &v);
+        }
+        RequestMsg::VarValueChanged(id, v) => {
+            if let Some(row) = var_mut(&mut tab.request_vars, &id) {
+                row.value = v.clone();
+                tab.modified = true;
+            }
+            track_completion(tab, CompletionField::RequestVarValue(id), &v);
+        }
+        RequestMsg::VarKindChanged(id, kind) => {
+            if let Some(row) = var_mut(&mut tab.request_vars, &id) {
+                row.kind = kind;
+                tab.modified = true;
+            }
+        }
+        RequestMsg::VarSecretToggled(id) => {
+            if let Some(row) = var_mut(&mut tab.request_vars, &id) {
+                row.secret = !row.secret;
+                tab.modified = true;
+            }
+        }
+        RequestMsg::VarDescriptionChanged(id, v) => {
+            if let Some(row) = var_mut(&mut tab.request_vars, &id) {
+                row.description = v;
+                tab.modified = true;
+            }
+        }
+        RequestMsg::CompletionRequested => {
+            let field = tab.last_edit_field.clone().unwrap_or(CompletionField::Url);
+            let query = field_query(tab, &field).unwrap_or_default();
+            tab.completion = Some(Completion { field, query });
+        }
+        RequestMsg::CompletionAccepted(name) => {
+            let field = tab
+                .completion
+                .as_ref()
+                .map(|c| c.field.clone())
+                .or_else(|| tab.last_edit_field.clone())
+                .unwrap_or(CompletionField::Url);
+            tab.completion = None;
+            tab.last_edit_field = Some(field.clone());
+            apply_completion(tab, &field, &name);
+        }
+        RequestMsg::VariableMenuOpened(name) => {
+            state.chrome.open_menu = Some(crate::message::MenuId::UndefinedVariable);
+            state.chrome.variable_menu_name = Some(name);
+        }
+        RequestMsg::VariableCreated { .. } => {}
         RequestMsg::TimeoutChanged(v) => {
             tab.timeout_text = v;
             // A blank field means "use the global timeout".
@@ -359,15 +656,17 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
         }
         RequestMsg::HeaderKeyChanged(id, v) => {
             if let Some(header) = row_mut(&mut tab.headers, &id) {
-                header.key = v;
+                header.key = v.clone();
                 tab.modified = true;
             }
+            track_completion(tab, CompletionField::HeaderKey(id), &v);
         }
         RequestMsg::HeaderValueChanged(id, v) => {
             if let Some(header) = row_mut(&mut tab.headers, &id) {
-                header.value = v;
+                header.value = v.clone();
                 tab.modified = true;
             }
+            track_completion(tab, CompletionField::HeaderValue(id), &v);
         }
         RequestMsg::ParamAppended(field, text) => {
             let _ = handle(state, RequestMsg::ParamAdded);
@@ -408,15 +707,17 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
         }
         RequestMsg::ParamKeyChanged(id, v) => {
             if let Some(param) = row_mut(&mut tab.params, &id) {
-                param.key = v;
+                param.key = v.clone();
                 sync_url_to_params(tab);
             }
+            track_completion(tab, CompletionField::ParamKey(id), &v);
         }
         RequestMsg::ParamValueChanged(id, v) => {
             if let Some(param) = row_mut(&mut tab.params, &id) {
-                param.value = v;
+                param.value = v.clone();
                 sync_url_to_params(tab);
             }
+            track_completion(tab, CompletionField::ParamValue(id), &v);
         }
         RequestMsg::HeadersBulkToggle => {
             toggle_bulk_editor(&mut tab.headers_bulk, &tab.headers, false);
@@ -531,8 +832,9 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
         RequestMsg::WsMessageChanged(v) => tab.ws.draft = v,
         RequestMsg::WsConnect => {
             let env = state.environments.iter().find(|e| e.is_active);
+            let scope = state.scope_for_tab(state.tabs.active_tab(), env);
             let tab = state.tabs.active_tab_mut();
-            tab.ws.url = rustman_core::template::resolve_url(&tab.url, env);
+            tab.ws.url = rustman_core::template::resolve_url_in(&tab.url, &scope);
             tab.ws.connecting = true;
             tab.ws.connected = false;
             tab.ws.messages.clear();
@@ -896,6 +1198,7 @@ fn edit_class(tab: &RequestTabState, msg: &RequestMsg) -> EditClass {
         _ => Skip,
     };
     let form = |id: &str| tab.form_fields.iter().find(|f| f.id == id);
+    let var = |id: &str| tab.request_vars.iter().find(|v| v.id == id);
     match msg {
         M::UrlChanged(v) => field(&tab.url, v, K::Url),
         // The edit lands through `UrlChanged`; an imported command
@@ -961,6 +1264,15 @@ fn edit_class(tab: &RequestTabState, msg: &RequestMsg) -> EditClass {
             }
         }
         M::FollowRedirectsToggled | M::EncodeUrlToggled => Discrete(Keeps::Fields),
+        M::VarAdded => Discrete(Keeps::Fields),
+        M::VarRemoved(id) => picked(tab.request_vars.iter().any(|v| &v.id == id), Keeps::Fields),
+        M::VarToggled(id) | M::VarSecretToggled(id) | M::VarKindChanged(id, _) => {
+            picked(tab.request_vars.iter().any(|v| &v.id == id), Keeps::Fields)
+        }
+        M::VarKeyChanged(id, v) => var(id).map_or(Skip, |r| field(&r.key, v, K::VarKey(id.clone()))),
+        M::VarValueChanged(id, v) => var(id).map_or(Skip, |r| field(&r.value, v, K::VarValue(id.clone()))),
+        M::VarDescriptionChanged(id, v) => var(id).map_or(Skip, |r| field(&r.description, v, K::VarDescription(id.clone()))),
+        M::CompletionAccepted(_) => Discrete(Keeps::Fields),
         // Imports and picked files checkpoint the tab they land in
         // (`import_into`, `attach_upload`): it may not be the active one.
         _ => Skip,
@@ -2277,6 +2589,8 @@ fn apply_parsed_command(
         tab.form_viewers.clear();
         tab.auth_type = AuthType::None;
         tab.cookie_string.clear();
+        tab.request_vars.clear();
+        tab.completion = None;
     }
     if let Some(method) = method {
         match method.parse() {
@@ -2736,6 +3050,203 @@ mod append_tests {
         assert_eq!(tab.headers.len(), 1);
         assert_eq!(tab.headers[0].value, "xyz");
         assert!(tab.url.ends_with("?abc"), "the URL follows: {}", tab.url);
+    }
+}
+
+#[cfg(test)]
+mod variable_tests {
+    use super::*;
+    use crate::domain::environment::{AppEnvironment, EnvVariable, VariableKind};
+    use crate::domain::collection::{Collection, SavedRequest};
+    use crate::message::{AppMsg, Message, RequestTab, VariableScopeChoice};
+    use crate::test_support::TempDir;
+
+    fn app() -> (TempDir, AppState) {
+        let dir = TempDir::new("request-vars");
+        let state = crate::app::boot::load(dir.path().to_path_buf());
+        (dir, state)
+    }
+
+    fn send(state: &mut AppState, msg: RequestMsg) {
+        let _ = handle(state, msg);
+    }
+
+    #[test]
+    fn request_variables_keep_their_metadata_and_undo() {
+        let (_dir, mut state) = app();
+        send(&mut state, RequestMsg::VarAdded);
+        let id = state.tabs.active_tab().request_vars[0].id.clone();
+        send(&mut state, RequestMsg::VarKeyChanged(id.clone(), "token".into()));
+        send(&mut state, RequestMsg::VarValueChanged(id.clone(), "s3cret".into()));
+        send(&mut state, RequestMsg::VarKindChanged(id.clone(), VariableKind::Boolean));
+        send(&mut state, RequestMsg::VarSecretToggled(id.clone()));
+        send(&mut state, RequestMsg::VarDescriptionChanged(id.clone(), "api token".into()));
+        send(&mut state, RequestMsg::VarToggled(id.clone()));
+        let row = state.tabs.active_tab().request_vars[0].clone();
+        assert_eq!(row.key, "token");
+        assert_eq!(row.value, "s3cret");
+        assert_eq!(row.kind, VariableKind::Boolean);
+        assert!(row.secret && !row.enabled);
+        assert_eq!(row.description, "api token");
+        assert!(state.tabs.active_tab().modified);
+        assert_eq!(state.tabs.active_tab().to_request().request_vars.len(), 1);
+
+        // A blank row isn't written out with the request.
+        send(&mut state, RequestMsg::VarAdded);
+        assert_eq!(state.tabs.active_tab().request_vars.len(), 2);
+        assert_eq!(state.tabs.active_tab().to_request().request_vars.len(), 1);
+
+        send(&mut state, RequestMsg::Undo);
+        assert_eq!(state.tabs.active_tab().request_vars.len(), 1, "undo removes the blank row");
+        send(&mut state, RequestMsg::Undo);
+        assert!(state.tabs.active_tab().request_vars[0].enabled, "undo restores the toggle");
+        send(&mut state, RequestMsg::Redo);
+        assert!(!state.tabs.active_tab().request_vars[0].enabled);
+    }
+
+    #[test]
+    fn request_variables_enter_the_resolver_scope() {
+        let (_dir, mut state) = app();
+        let mut environment = AppEnvironment {
+            id: "e".into(),
+            name: "Local".into(),
+            variables: vec![EnvVariable::new("host".into(), "env.test".into())],
+            is_active: true,
+            color: None,
+            parent_id: None,
+        };
+        environment.variables[0].secret = true;
+        state.environments.push(environment);
+        let mut collection = Collection::new("API".into());
+        collection.id = "c".into();
+        collection.variables = vec![EnvVariable::new("host".into(), "collection.test".into())];
+        state.collections.push(collection);
+        {
+            let tab = state.tabs.active_tab_mut();
+            tab.saved_as = Some(("c".into(), "r".into()));
+            tab.request_vars = vec![EnvVariable::new("host".into(), "request.test".into())];
+        }
+        let tab = state.tabs.active_tab();
+        let scope = state.scope_for_tab(tab, state.active_env());
+        assert_eq!(scope.get("host").as_deref(), Some("request.test"));
+        let entries = scope.entries();
+        let host = entries.iter().find(|e| e.name == "host").unwrap();
+        assert_eq!(host.scope.label(), "Request");
+        assert!(!host.secret, "a request variable overrides the environment's secret flag");
+    }
+
+    #[test]
+    fn completion_opens_on_placeholder_input_and_inserts_the_pick() {
+        let (_dir, mut state) = app();
+        send(&mut state, RequestMsg::UrlChanged("https://api.test/users?token={{to".into()));
+        let completion = state.tabs.active_tab().completion.as_ref().expect("completion");
+        assert_eq!(completion.field, CompletionField::Url);
+        assert_eq!(completion.query, "to");
+        send(&mut state, RequestMsg::CompletionAccepted("token".into()));
+        assert_eq!(state.tabs.active_tab().url, "https://api.test/users?token={{token}}");
+        assert!(state.tabs.active_tab().completion.is_none());
+
+        send(&mut state, RequestMsg::UrlChanged("https://api.test/".into()));
+        assert!(state.tabs.active_tab().completion.is_none());
+        send(&mut state, RequestMsg::CompletionRequested);
+        let completion = state.tabs.active_tab().completion.as_ref().expect("Alt+Space opens");
+        assert_eq!(completion.query, "");
+        send(&mut state, RequestMsg::CompletionAccepted("host".into()));
+        assert_eq!(state.tabs.active_tab().url, "https://api.test/{{host}}");
+
+        send(&mut state, RequestMsg::HeaderAdded);
+        let header_id = state.tabs.active_tab().headers[0].id.clone();
+        send(&mut state, RequestMsg::HeaderValueChanged(header_id.clone(), "Bearer {{tok".into()));
+        let completion = state.tabs.active_tab().completion.as_ref().expect("completion");
+        assert_eq!(completion.field, CompletionField::HeaderValue(header_id));
+        assert_eq!(completion.query, "tok");
+        send(&mut state, RequestMsg::CompletionAccepted("token".into()));
+        assert_eq!(state.tabs.active_tab().headers[0].value, "Bearer {{token}}");
+    }
+
+    #[test]
+    fn creating_an_undefined_variable_in_request_and_global_scope_writes_there() {
+        let (_dir, mut state) = app();
+        send(&mut state, RequestMsg::VariableCreated {
+            name: "host".into(),
+            scope: VariableScopeChoice::Request,
+        });
+        let tab = state.tabs.active_tab();
+        assert!(tab.request_vars.iter().any(|v| v.key == "host"));
+        assert_eq!(tab.active_request_tab, RequestTab::Vars);
+        assert!(tab.modified);
+        assert_eq!(state.chrome.open_menu, None);
+        assert!(state.chrome.variable_menu_name.is_none());
+        send(&mut state, RequestMsg::Undo);
+        assert!(state.tabs.active_tab().request_vars.is_empty());
+
+        state.global_variables.insert("other".into(), "kept".into());
+        send(&mut state, RequestMsg::VariableCreated {
+            name: "host".into(),
+            scope: VariableScopeChoice::Global,
+        });
+        assert_eq!(state.global_variables.get("host").map(String::as_str), Some(""));
+        assert_eq!(state.global_variables.get("other").map(String::as_str), Some("kept"));
+        send(&mut state, RequestMsg::VariableCreated {
+            name: "other".into(),
+            scope: VariableScopeChoice::Global,
+        });
+        assert_eq!(state.global_variables.get("other").map(String::as_str), Some("kept"), "existing value survives");
+    }
+
+    #[test]
+    fn creating_an_undefined_variable_in_the_environment_persists() {
+        let dir = TempDir::new("create-var-env");
+        let mut state = crate::app::boot::load(dir.path().to_path_buf());
+        send(&mut state, RequestMsg::VariableCreated {
+            name: "host".into(),
+            scope: VariableScopeChoice::Environment,
+        });
+        assert_eq!(state.environments.len(), 1);
+        assert!(state.environments[0].is_active);
+        assert_eq!(state.environments[0].get("host"), Some(""));
+        drop(state);
+        let reloaded = crate::app::boot::load(dir.path().to_path_buf());
+        assert_eq!(reloaded.environments[0].get("host"), Some(""));
+    }
+
+    #[test]
+    fn creating_an_undefined_variable_in_the_collection_needs_a_saved_request() {
+        let dir = TempDir::new("create-var-collection");
+        let mut state = crate::app::boot::load(dir.path().to_path_buf());
+        send(&mut state, RequestMsg::VariableCreated {
+            name: "host".into(),
+            scope: VariableScopeChoice::Collection,
+        });
+        assert!(state.collections.is_empty());
+        assert!(state.status_message.as_deref().is_some_and(|m| m.contains("Save the request")));
+
+        let collection = Collection::new("API".into());
+        let collection_id = collection.id.clone();
+        state.write(vec![Change::PutCollection(collection.clone())]);
+        state.collections.push(collection);
+        let saved = SavedRequest::new_in(collection_id.clone(), "r".into());
+        state.requests.entry(collection_id.clone()).or_default().push(saved.clone());
+        state.tabs.open_request(&saved);
+        send(&mut state, RequestMsg::VariableCreated {
+            name: "host".into(),
+            scope: VariableScopeChoice::Collection,
+        });
+        assert!(state.collections[0].variables.iter().any(|v| v.key == "host"));
+        drop(state);
+        let reloaded = crate::app::boot::load(dir.path().to_path_buf());
+        assert!(reloaded.collections[0].variables.iter().any(|v| v.key == "host"));
+    }
+
+    #[test]
+    fn revealing_a_secret_is_ui_state_only() {
+        let (_dir, mut state) = app();
+        let msg = || Message::App(AppMsg::VariableRevealToggled("row".into()));
+        let _ = crate::app::update::update(&mut state, msg());
+        assert!(state.chrome.revealed_variables.contains("row"));
+        assert!(!state.session_dirty);
+        let _ = crate::app::update::update(&mut state, msg());
+        assert!(!state.chrome.revealed_variables.contains("row"));
     }
 }
 

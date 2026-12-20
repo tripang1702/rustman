@@ -5,9 +5,10 @@
 use iced::widget::{Space, column, container, row, text, text_editor};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
+use crate::app::AppState;
 use crate::domain::environment::AppEnvironment;
 use crate::domain::request::HttpMethod;
-use crate::message::{AppMsg, MenuId, Message, RequestMsg, SidebarMsg, SidebarPanel};
+use crate::message::{AppMsg, MenuId, Message, RequestMsg, SidebarMsg, SidebarPanel, VariableScopeChoice};
 use crate::state::tabs::RequestTabState;
 use crate::ui::components::button::{Size, Variant, button};
 use crate::ui::components::icon_button::{IconSize, icon_button_toggled};
@@ -31,13 +32,10 @@ const MENU_WIDTH: f32 = 280.0;
 /// Expanded URLs longer than this are cut for the preview line.
 const PREVIEW_MAX_BYTES: usize = 256;
 
-pub fn view<'a>(
-    tab: &'a RequestTabState,
-    env: Option<&'a AppEnvironment>,
-    environments: &'a [AppEnvironment],
-    open_menu: Option<MenuId>,
-    t: &'a Tokens,
-) -> Element<'a, Message> {
+pub fn view<'a>(tab: &'a RequestTabState, state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
+    let env = state.environments.iter().find(|e| e.is_active);
+    let environments = &state.environments;
+    let open_menu = state.chrome.open_menu;
     let ws = tab.is_websocket();
     let lead: Element<'a, Message> = if ws {
         ws_badge(t)
@@ -58,7 +56,7 @@ pub fn view<'a>(
             .padding(Padding { left: SPACE_MD, ..Padding::ZERO }),
     );
     let mut outer = column![bar];
-    if let Some(preview) = expanded_url(tab, env, ws, t) {
+    if let Some(preview) = expanded_url(tab, state, ws, t) {
         outer = outer.push(preview);
     }
     outer.into()
@@ -297,23 +295,65 @@ fn env_entries<'a>(active: Option<&AppEnvironment>, environments: &'a [AppEnviro
     entries
 }
 
-/// The URL with `{{variables}}` expanded, under the field, when the active
-/// environment changes what is sent.
-fn expanded_url<'a>(
-    tab: &RequestTabState,
-    env: Option<&AppEnvironment>,
-    ws: bool,
-    t: &'a Tokens,
-) -> Option<Element<'a, Message>> {
-    if ws || env.is_none() || !tab.url.contains("{{") {
+/// The URL with `{{variables}}` expanded through every scope, under the
+/// field, plus a chip for each name no scope defines. Clicking a chip opens
+/// the "create in…" menu.
+/// The expanded URL and the names no scope defines, or `None` when the
+/// URL has no placeholders (or is a WebSocket URL).
+fn preview(tab: &RequestTabState, state: &AppState, ws: bool) -> Option<(String, Vec<String>)> {
+    if ws || !tab.url.contains("{{") {
         return None;
     }
-    let mut url = rustman_core::template::resolve_url(&tab.url, env);
+    let scope = state.scope_for_tab(tab, state.environments.iter().find(|e| e.is_active));
+    let unresolved = rustman_core::vars::unresolved_names(&tab.url, &scope);
+    let mut url = rustman_core::template::resolve_url_in(&tab.url, &scope);
     if url.len() > PREVIEW_MAX_BYTES {
         url = format!("{}…", rustman_core::text::head_capped(&url, PREVIEW_MAX_BYTES));
     }
+    Some((url, unresolved))
+}
+
+fn expanded_url<'a>(tab: &RequestTabState, state: &'a AppState, ws: bool, t: &'a Tokens) -> Option<Element<'a, Message>> {
+    let (url, unresolved) = preview(tab, state, ws)?;
+    let mut line = row![text(url).size(TEXT_CAPTION).font(MONO).color(t.text_muted)]
+        .spacing(SPACE_MD)
+        .align_y(Alignment::Center);
+    for name in unresolved {
+        let menu_open = state.chrome.open_menu == Some(MenuId::UndefinedVariable)
+            && state.chrome.variable_menu_name.as_deref() == Some(name.as_str());
+        let chip_name = name.clone();
+        let chip = iced::widget::button(
+            text(format!("{{{{{name}}}}}"))
+                .size(TEXT_CAPTION)
+                .font(MONO)
+                .color(t.status.error),
+        )
+        .on_press(Message::Request(RequestMsg::VariableMenuOpened(name.clone())))
+        .padding([1.0, SPACE_XS])
+        .style(move |_, status| {
+            use iced::widget::button::Status;
+            let lit = matches!(status, Status::Hovered | Status::Pressed);
+            iced::widget::button::Style {
+                background: lit.then_some(Background::Color(t.hover)),
+                text_color: t.status.error,
+                border: Border {
+                    color: t.status.error,
+                    width: 1.0,
+                    radius: RADIUS_SM.into(),
+                },
+                ..Default::default()
+            }
+        });
+        let chip = tooltip::tooltip(t, chip, "Undefined variable — click to create it", None);
+        let panel = if menu_open {
+            Some(menu::panel(t, undefined_menu_entries(chip_name), 220.0))
+        } else {
+            None
+        };
+        line = line.push(menu::popover(chip, panel, Align::Start, Message::App(AppMsg::MenuDismissed)));
+    }
     Some(
-        container(text(url).size(TEXT_CAPTION).font(MONO).color(t.text_muted))
+        container(line)
             .padding(Padding {
                 left: SPACE_LG + METHOD_WIDTH + SPACE_LG,
                 bottom: SPACE_XS,
@@ -321,6 +361,25 @@ fn expanded_url<'a>(
             })
             .into(),
     )
+}
+
+fn undefined_menu_entries<'a>(name: String) -> Vec<Entry<'a, Message>> {
+    let make = |label: &str, scope| {
+        Item::new(
+            label,
+            Message::Request(RequestMsg::VariableCreated {
+                name: name.clone(),
+                scope,
+            }),
+        )
+        .into()
+    };
+    vec![
+        make("Create in Request", VariableScopeChoice::Request),
+        make("Create in Collection", VariableScopeChoice::Collection),
+        make("Create in Environment", VariableScopeChoice::Environment),
+        make("Create in Global", VariableScopeChoice::Global),
+    ]
 }
 
 #[cfg(test)]
@@ -342,5 +401,30 @@ mod tests {
     fn the_environment_menu_lists_each_environment_then_none_and_manage() {
         let envs = [env("a", "Local"), env("b", "Staging")];
         assert_eq!(env_entries(Some(&envs[0]), &envs).len(), 5);
+    }
+
+    #[test]
+    fn the_preview_resolves_every_scope_and_lists_undefined_names() {
+        use crate::domain::environment::EnvVariable;
+        let dir = crate::test_support::TempDir::new("url-preview");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let mut environment = env("e", "Local");
+        environment.is_active = true;
+        environment.variables = vec![EnvVariable::new("host".into(), "https://env.test".into())];
+        state.environments.push(environment);
+        let mut tab = RequestTabState::new();
+        tab.saved_as = Some(("c".into(), "r".into()));
+        tab.request_vars = vec![EnvVariable::new("version".into(), "v2".into())];
+        state.collections.push({
+            let mut collection = crate::domain::collection::Collection::new("API".into());
+            collection.id = "c".into();
+            collection.variables = vec![EnvVariable::new("prefix".into(), "api".into())];
+            collection
+        });
+        tab.url = "{{host}}/{{prefix}}/{{version}}/{{missing}}".into();
+        let (url, unresolved) = preview(&tab, &state, false).expect("preview");
+        assert_eq!(url, "https://env.test/api/v2/{{missing}}");
+        assert_eq!(unresolved, ["missing"]);
+        assert!(preview(&tab, &state, true).is_none(), "websockets have no preview");
     }
 }

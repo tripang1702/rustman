@@ -1,22 +1,26 @@
 //! Environments: one row each, the active one marked like a selection, and
-//! the open one's variables as a two-column table.
+//! the open one's variables, colour and parent environment.
 
-use iced::widget::{Space, column, container, hover, row, stack, text, text_input};
-use iced::{Alignment, Background, Element, Length, Padding};
+use iced::widget::{Space, button as iced_button, column, container, hover, pick_list, row, stack, text, text_input};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::app::AppState;
 use crate::domain::environment::AppEnvironment;
-use crate::domain::request::KeyValue;
-use crate::message::{Message, SidebarMsg};
-use crate::state::sidebar::{RenameTarget, rename_input_id, shadowed};
+use crate::message::{Message, SidebarMsg, VariablesTarget};
+use crate::state::sidebar::{RenameTarget, rename_input_id};
 use crate::ui::components::button::{self, Size, Variant, button_with_icon};
 use crate::ui::components::icon_button::{IconSize, icon_button, icon_button_toggled};
 use crate::ui::components::menu::{self, Align, Entry, Item};
+use crate::ui::components::vars_table::{VarActions, variables_table};
+#[cfg(test)]
+use crate::domain::environment::EnvVariable;
+#[cfg(test)]
+use std::collections::HashSet;
 use crate::ui::components::{field, hairline, scroll, tooltip};
 use crate::ui::icons;
 use crate::ui::theme::{
     LINE_MD, LINE_SM, line,
-    CONTROL_SM, HAIRLINE, ICON_LG, ICON_SM, MONO, ROW_HEIGHT, SPACE_LG, SPACE_MD, SPACE_XL,
+    CONTROL_SM, HAIRLINE, ICON_LG, ICON_SM, RADIUS_XS, ROW_HEIGHT, SPACE_LG, SPACE_MD, SPACE_XL,
     SPACE_XS, TAB_INDICATOR, TAB_STRIP_HEIGHT, TEXT_CAPTION, TEXT_LG, TEXT_MD, TEXT_SM, Tokens,
     UI_FONT, UI_FONT_MEDIUM,
 };
@@ -27,10 +31,19 @@ const DISCLOSURE: f32 = ICON_LG;
 const INSET: f32 = SPACE_MD + DISCLOSURE + SPACE_XS;
 /// Room kept free at the right for the row's "…" or remove button.
 const ACTIONS: f32 = CONTROL_SM + SPACE_MD;
-/// Share of a variable row given to the key.
-const KEY_PORTION: u16 = 2;
-const VALUE_PORTION: u16 = 3;
 const MENU_WIDTH: f32 = 200.0;
+
+/// Preset environment accent colours, as stored in `AppEnvironment.color`.
+const COLORS: [(&str, &str); 8] = [
+    ("#ef4444", "Red"),
+    ("#f97316", "Orange"),
+    ("#eab308", "Yellow"),
+    ("#22c55e", "Green"),
+    ("#14b8a6", "Teal"),
+    ("#3b82f6", "Blue"),
+    ("#8b5cf6", "Purple"),
+    ("#ec4899", "Pink"),
+];
 
 pub fn view(state: &AppState) -> Element<'_, Message> {
     let t = state.tokens();
@@ -41,7 +54,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         for env in &state.environments {
             list = list.push(environment_row(state, t, env));
             if state.sidebar.env_editing.as_deref() == Some(env.id.as_str()) {
-                list = list.push(variables(t, &env.id, &state.sidebar.env_edit_rows));
+                list = list.push(environment_editor(state, t, env));
             }
         }
         scroll::vertical(t, list).height(Length::Fill).into()
@@ -50,14 +63,19 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 }
 
 fn header<'a>(t: &'static Tokens) -> Element<'a, Message> {
+    let globals = icon_button(t, icons::braces(), IconSize::Small)
+        .on_press(Message::Sidebar(SidebarMsg::VariablesOpened(VariablesTarget::Global)));
+    let globals = tooltip::tooltip(t, globals, "Global variables", None);
     let new = button_with_icon(t, icons::plus(), "New", Variant::Secondary, Size::Regular)
         .on_press(Message::Sidebar(SidebarMsg::EnvironmentCreated));
     container(
         row![
             text("Environments").size(TEXT_LG).font(UI_FONT_MEDIUM).color(t.text),
             Space::new().width(Length::Fill),
+            globals,
             new,
         ]
+        .spacing(SPACE_XS)
         .align_y(Alignment::Center),
     )
     .height(TAB_STRIP_HEIGHT - HAIRLINE)
@@ -79,14 +97,30 @@ fn environment_row<'a>(state: &'a AppState, t: &'static Tokens, env: &'a AppEnvi
     let mut content = row![
         container(chevron.size(ICON_SM).color(t.text_muted)).center_x(DISCLOSURE).center_y(DISCLOSURE),
         Space::new().width(SPACE_XS),
+    ]
+    .align_y(Alignment::Center);
+    if let Some(color) = env.color.as_deref().and_then(parse_color) {
+        content = content.push(
+            container(Space::new().width(8.0).height(8.0))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(color)),
+                    border: Border {
+                        radius: RADIUS_XS.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+        )
+        .push(Space::new().width(SPACE_XS));
+    }
+    content = content.push(
         text(env.name.as_str())
             .size(TEXT_MD)
             .font(if env.is_active { UI_FONT_MEDIUM } else { UI_FONT })
             .color(t.text)
             .width(Length::Fill)
             .wrapping(iced_core::text::Wrapping::None),
-    ]
-    .align_y(Alignment::Center);
+    );
     if env.is_active {
         content = content.push(text("Active").size(TEXT_CAPTION).font(UI_FONT_MEDIUM).color(t.accent_text));
     }
@@ -103,7 +137,7 @@ fn environment_row<'a>(state: &'a AppState, t: &'static Tokens, env: &'a AppEnvi
     } else {
         padded.into()
     };
-    let base = iced::widget::button(inner)
+    let base = iced_button(inner)
         .on_press(Message::Sidebar(SidebarMsg::EnvironmentToggleEdit(env.id.clone())))
         .width(Length::Fill)
         .height(ROW_HEIGHT)
@@ -186,105 +220,181 @@ fn rename_row<'a>(t: &'static Tokens, name: &'a str) -> Element<'a, Message> {
         .into()
 }
 
-/// The open environment's variables: key and value cells that stay
-/// borderless until focused, a remove button on hover, and an add row.
-fn variables<'a>(t: &'static Tokens, env_id: &'a str, rows: &'a [KeyValue]) -> Element<'a, Message> {
-    let columns = row![
-        text("Variable").size(TEXT_CAPTION).font(UI_FONT_MEDIUM).color(t.text_muted).width(Length::FillPortion(KEY_PORTION)),
-        text("Value").size(TEXT_CAPTION).font(UI_FONT_MEDIUM).color(t.text_muted).width(Length::FillPortion(VALUE_PORTION)),
+/// The open environment's colour, parent picker and variable table.
+fn environment_editor<'a>(state: &'a AppState, t: &'static Tokens, env: &'a AppEnvironment) -> Element<'a, Message> {
+    let meta = column![
+        colour_picker(t, env),
+        parent_picker(t, env, &state.environments),
     ]
-    .spacing(SPACE_MD);
-    let mut table = column![container(columns).height(CONTROL_SM).align_y(Alignment::End).padding(Padding {
+    .spacing(SPACE_XS)
+    .padding(Padding {
         left: INSET,
-        right: ACTIONS,
+        right: SPACE_XS,
+        top: SPACE_XS,
         bottom: SPACE_XS,
         ..Padding::ZERO
-    })];
-    for (index, variable) in rows.iter().enumerate() {
-        table = table.push(variable_row(t, env_id, variable, shadowed(rows, index)));
-    }
-    let add = iced::widget::button(
-        row![icons::plus().size(ICON_SM), text("Add variable").size(TEXT_SM)]
-            .spacing(SPACE_XS + 2.0)
-            .align_y(Alignment::Center),
-    )
-    .on_press(Message::Sidebar(SidebarMsg::EnvironmentVarAdded(env_id.to_owned())))
-    .padding([0.0, SPACE_XS])
-    .height(CONTROL_SM)
-    .style(move |_, status| button::style(t, Variant::Ghost, status));
-    table
-        .push(
-            container(add)
-                .height(ROW_HEIGHT)
-                .align_y(Alignment::Center)
-                .padding(Padding {
-                    left: INSET - SPACE_XS,
-                    ..Padding::ZERO
-                }),
-        )
-        .push(Space::new().height(SPACE_XS))
-        .into()
-}
-
-/// One variable. A key repeating an earlier row's is shown in the error
-/// color, since only the first row's value is used.
-fn variable_row<'a>(
-    t: &'static Tokens,
-    env_id: &'a str,
-    variable: &'a KeyValue,
-    duplicate: bool,
-) -> Element<'a, Message> {
-    let id = variable.id.as_str();
-    let cell = |placeholder: &'static str, value: &'a str| {
-        text_input(placeholder, value)
-            .size(TEXT_SM)
-            .font(MONO)
-            .padding([SPACE_XS, SPACE_XS + 2.0])
-            .style(move |_, status| field::cell(t, status))
+    });
+    let env_id = env.id.clone();
+    let actions = VarActions {
+        add: Message::Sidebar(SidebarMsg::EnvironmentVarAdded(env_id.clone())),
+        remove: {
+            let env_id = env_id.clone();
+            std::rc::Rc::new(move |row| Message::Sidebar(SidebarMsg::EnvironmentVarRemoved(env_id.clone(), row)))
+        },
+        toggle: {
+            let env_id = env_id.clone();
+            std::rc::Rc::new(move |row| Message::Sidebar(SidebarMsg::EnvironmentVarToggled(env_id.clone(), row)))
+        },
+        key: {
+            let env_id = env_id.clone();
+            std::rc::Rc::new(move |row, key| Message::Sidebar(SidebarMsg::EnvironmentVarKeyChanged(env_id.clone(), row, key)))
+        },
+        value: {
+            let env_id = env_id.clone();
+            std::rc::Rc::new(move |row, value| Message::Sidebar(SidebarMsg::EnvironmentVarValueChanged(env_id.clone(), row, value)))
+        },
+        kind: {
+            let env_id = env_id.clone();
+            std::rc::Rc::new(move |row, kind| Message::Sidebar(SidebarMsg::EnvironmentVarKindChanged(env_id.clone(), row, kind)))
+        },
+        secret: {
+            let env_id = env_id.clone();
+            std::rc::Rc::new(move |row| Message::Sidebar(SidebarMsg::EnvironmentVarSecretToggled(env_id.clone(), row)))
+        },
+        description: {
+            let env_id = env_id.clone();
+            std::rc::Rc::new(move |row, description| {
+                Message::Sidebar(SidebarMsg::EnvironmentVarDescriptionChanged(env_id.clone(), row, description))
+            })
+        },
     };
-    let key_cell = cell("name", &variable.key)
-        .style(move |_, status| iced::widget::text_input::Style {
-            value: if duplicate { t.status.error } else { t.text },
-            ..field::cell(t, status)
-        })
-        .on_input(move |k| Message::Sidebar(SidebarMsg::EnvironmentVarKeyChanged(env_id.to_owned(), id.to_owned(), k)))
-        .width(Length::FillPortion(KEY_PORTION));
-    let value_cell = cell("value", &variable.value)
-        .on_input(move |v| Message::Sidebar(SidebarMsg::EnvironmentVarValueChanged(env_id.to_owned(), id.to_owned(), v)))
-        .width(Length::FillPortion(VALUE_PORTION));
-    let base = container(row![key_cell, value_cell].spacing(SPACE_MD).align_y(Alignment::Center))
-        .height(ROW_HEIGHT)
-        .align_y(Alignment::Center)
-        .padding(Padding {
-            left: INSET - SPACE_XS - 2.0,
-            right: ACTIONS,
-            ..Padding::ZERO
-        });
-    let remove = icon_button(t, icons::close(), IconSize::Small)
-        .on_press(Message::Sidebar(SidebarMsg::EnvironmentVarRemoved(env_id.to_owned(), id.to_owned())));
-    let actions = container(remove)
-        .width(Length::Fill)
-        .height(ROW_HEIGHT)
-        .align_x(Alignment::End)
-        .align_y(Alignment::Center)
-        .padding(Padding {
+    let table = variables_table(
+        t,
+        &state.sidebar.env_edit_rows,
+        &actions,
+        &state.chrome.revealed_variables,
+        true,
+        "Add variable",
+    );
+    column![
+        meta,
+        container(table).padding(Padding {
+            left: INSET,
             right: SPACE_XS,
             ..Padding::ZERO
+        }),
+        Space::new().height(SPACE_XS),
+    ]
+    .into()
+}
+
+fn colour_picker<'a>(t: &'static Tokens, env: &'a AppEnvironment) -> Element<'a, Message> {
+    let mut swatches = row![].spacing(SPACE_XS).align_y(Alignment::Center);
+    swatches = swatches.push(swatch(t, env, None, "No colour"));
+    for (hex, name) in COLORS {
+        swatches = swatches.push(swatch(t, env, Some(hex), name));
+    }
+    row![
+        text("Colour").size(TEXT_CAPTION).color(t.text_muted),
+        swatches,
+    ]
+    .spacing(SPACE_MD)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn swatch<'a>(t: &'static Tokens, env: &'a AppEnvironment, hex: Option<&'static str>, name: &'static str) -> Element<'a, Message> {
+    let selected = env.color.as_deref() == hex;
+    let color = hex.and_then(parse_color).unwrap_or(t.text_subtle);
+    let button = iced_button(Space::new().width(12.0).height(12.0))
+        .padding(2.0)
+        .on_press(Message::Sidebar(SidebarMsg::EnvironmentColorChanged(
+            env.id.clone(),
+            hex.map(str::to_owned),
+        )))
+        .style(move |_, status| {
+            use iced::widget::button::Status;
+            let hovered = matches!(status, Status::Hovered | Status::Pressed);
+            iced::widget::button::Style {
+                background: (hex.is_some() || hovered).then_some(Background::Color(color)),
+                border: Border {
+                    color: if selected { t.text } else { t.border_strong },
+                    width: if selected { 2.0 } else { HAIRLINE },
+                    radius: RADIUS_XS.into(),
+                },
+                ..Default::default()
+            }
         });
-    // The hint rides on the hover layer, which spans the row: wrapping the
-    // fields instead would rebuild them, and drop the focus of the one being
-    // typed in, as the name turns into a duplicate.
-    let actions: Element<'a, Message> = if duplicate {
-        tooltip::tooltip(t, actions, "Duplicate name: only the first row's value is used", None)
-    } else {
-        actions.into()
-    };
-    hover(base, actions)
+    tooltip::tooltip(t, button, name, None)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParentChoice {
+    id: Option<String>,
+    label: String,
+}
+
+impl std::fmt::Display for ParentChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+fn parent_picker<'a>(t: &'static Tokens, env: &'a AppEnvironment, environments: &'a [AppEnvironment]) -> Element<'a, Message> {
+    let choices: Vec<ParentChoice> = std::iter::once(ParentChoice {
+        id: None,
+        label: "No parent".to_owned(),
+    })
+    .chain(
+        environments
+            .iter()
+            .filter(|e| e.id != env.id)
+            .map(|e| ParentChoice {
+                id: Some(e.id.clone()),
+                label: e.name.clone(),
+            }),
+    )
+    .collect();
+    let current = choices
+        .iter()
+        .find(|c| c.id == env.parent_id)
+        .cloned()
+        .unwrap_or_else(|| choices[0].clone());
+    let env_id = env.id.clone();
+    row![
+        text("Parent").size(TEXT_CAPTION).color(t.text_muted),
+        pick_list(choices, Some(current), move |choice: ParentChoice| {
+            Message::Sidebar(SidebarMsg::EnvironmentParentChanged(env_id.clone(), choice.id))
+        })
+        .text_size(TEXT_CAPTION)
+        .padding([2.0, SPACE_XS])
+        .style(crate::ui::styles::pick_list)
+        .width(Length::Fixed(140.0)),
+    ]
+    .spacing(SPACE_MD)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn parse_color(hex: &str) -> Option<Color> {
+    let hex = hex.strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    let channel = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok().map(|v| f32::from(v) / 255.0);
+    Some(Color {
+        r: channel(0)?,
+        g: channel(2)?,
+        b: channel(4)?,
+        a: 1.0,
+    })
 }
 
 fn empty_state<'a>(t: &'static Tokens) -> Element<'a, Message> {
     let create = button_with_icon(t, icons::plus(), "Create an environment", Variant::Secondary, Size::Regular)
         .on_press(Message::Sidebar(SidebarMsg::EnvironmentCreated));
+    let globals = button::button(t, "Global variables", Variant::Ghost, Size::Compact)
+        .on_press(Message::Sidebar(SidebarMsg::VariablesOpened(VariablesTarget::Global)));
     container(
         column![
             text("No environments yet").size(TEXT_MD).line_height(line(LINE_MD)).font(UI_FONT_MEDIUM).color(t.text),
@@ -294,6 +404,7 @@ fn empty_state<'a>(t: &'static Tokens) -> Element<'a, Message> {
                 .color(t.text_muted),
             Space::new().height(SPACE_XS),
             create,
+            globals,
         ]
         .spacing(SPACE_XS),
     )
@@ -323,12 +434,46 @@ mod tests {
     #[test]
     fn the_name_field_keeps_focus_when_it_becomes_a_duplicate() {
         let t = crate::ui::theme::Tokens::for_theme(0);
-        let typed = |key: &str| KeyValue { key: key.to_owned(), value: "x".to_owned(), ..KeyValue::new_empty() };
+        let typed = |key: &str| EnvVariable::new(key.to_owned(), "x".to_owned());
         let (before, after) = (typed("bas"), typed("base"));
-        let mut tree = Tree::new(variable_row(t, "env", &before, false));
+        let rows_before = [before.clone(), before];
+        let rows_after = [after.clone(), after];
+        let actions = VarActions {
+            add: Message::Sidebar(SidebarMsg::EnvironmentVarAdded("env".into())),
+            remove: std::rc::Rc::new(|row| Message::Sidebar(SidebarMsg::EnvironmentVarRemoved("env".into(), row))),
+            toggle: std::rc::Rc::new(|row| Message::Sidebar(SidebarMsg::EnvironmentVarToggled("env".into(), row))),
+            key: std::rc::Rc::new(|row, key| Message::Sidebar(SidebarMsg::EnvironmentVarKeyChanged("env".into(), row, key))),
+            value: std::rc::Rc::new(|row, value| Message::Sidebar(SidebarMsg::EnvironmentVarValueChanged("env".into(), row, value))),
+            kind: std::rc::Rc::new(|row, kind| Message::Sidebar(SidebarMsg::EnvironmentVarKindChanged("env".into(), row, kind))),
+            secret: std::rc::Rc::new(|row| Message::Sidebar(SidebarMsg::EnvironmentVarSecretToggled("env".into(), row))),
+            description: std::rc::Rc::new(|row, description| {
+                Message::Sidebar(SidebarMsg::EnvironmentVarDescriptionChanged("env".into(), row, description))
+            }),
+        };
+        let revealed = HashSet::new();
+        let mut tree = Tree::new(variables_table(t, &rows_before, &actions, &revealed, true, "Add variable"));
         first_input(&mut tree).expect("the name field").focus();
 
-        tree.diff(variable_row(t, "env", &after, true));
+        tree.diff(variables_table(t, &rows_after, &actions, &revealed, true, "Add variable"));
         assert!(first_input(&mut tree).is_some_and(|input| input.is_focused()));
+    }
+
+    #[test]
+    fn the_environment_editor_renders_metadata_colour_and_parent() {
+        let dir = crate::test_support::TempDir::new("env-editor-view");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let mut parent = AppEnvironment::new("parent".into(), "Base".into());
+        parent.is_active = true;
+        let mut child = AppEnvironment::new("child".into(), "Staging".into());
+        child.color = Some("#3b82f6".into());
+        child.parent_id = Some("parent".into());
+        let mut secret = EnvVariable::new("token".into(), "s3cret".into());
+        secret.secret = true;
+        secret.description = "api token".into();
+        child.variables.push(secret);
+        state.environments = vec![parent, child];
+        state.sidebar.env_editing = Some("child".into());
+        state.sidebar.env_edit_rows = crate::state::sidebar::variable_rows(state.environments[1].variables.iter());
+        let _ = super::view(&state);
     }
 }
