@@ -75,6 +75,9 @@ fn apply(conn: &Connection, change: &Change) -> Result<(), DbError> {
         Change::SetCollectionVariables { id, variables } => {
             collections::set_variables(conn, id, variables)
         }
+        Change::SetCollectionSettings { id, settings } => {
+            collections::set_settings(conn, id, settings.as_deref())
+        }
         Change::RenameCollection { id, name } => collections::rename(conn, id, name),
         Change::DeleteCollection { id } => collections::delete(conn, id),
         Change::AddGroup(group) => groups::insert(conn, group),

@@ -1,0 +1,307 @@
+//! The collection Auth tab: one scheme applied to requests that choose
+//! "Inherit from Collection".
+
+use iced::widget::{Space, column, container, pick_list, row, text, text_input};
+use iced::{Alignment, Element, Length};
+
+use crate::state::collection_page::CollectionPageState;
+use crate::domain::request::AuthType;
+use crate::message::{CollectionMsg, Message};
+use crate::ui::components::{field, scroll};
+use crate::ui::icons;
+use crate::ui::styles;
+use crate::ui::theme::{
+    SPACE_LG, SPACE_MD, SPACE_XL, SPACE_XS, TEXT_CAPTION, TEXT_LG, TEXT_MD, TEXT_SM, Tokens,
+    UI_FONT_MEDIUM,
+};
+
+const LABEL_WIDTH: f32 = 96.0;
+const CONTENT_WIDTH: f32 = 720.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Choice {
+    id: &'static str,
+    label: &'static str,
+}
+
+impl std::fmt::Display for Choice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label)
+    }
+}
+
+const AUTH_TYPES: &[Choice] = &[
+    Choice {
+        id: "none",
+        label: "No Auth",
+    },
+    Choice {
+        id: "bearer",
+        label: "Bearer Token",
+    },
+    Choice {
+        id: "basic",
+        label: "Basic Auth",
+    },
+    Choice {
+        id: "apikey",
+        label: "API Key",
+    },
+    Choice {
+        id: "jwt-user",
+        label: "JWT (HS256)",
+    },
+    Choice {
+        id: "cookie",
+        label: "Cookie",
+    },
+];
+
+const KEY_LOCATIONS: &[Choice] = &[
+    Choice {
+        id: "header",
+        label: "Header",
+    },
+    Choice {
+        id: "query",
+        label: "Query Params",
+    },
+];
+
+fn choice(list: &'static [Choice], id: &str) -> Option<Choice> {
+    list.iter().copied().find(|c| c.id == id)
+}
+
+pub fn view<'a>(page: &'a CollectionPageState, t: &'a Tokens) -> Element<'a, Message> {
+    let auth = &page.draft.auth;
+    let picker = row![
+        field_label(t, "Mode"),
+        pick_list(
+            AUTH_TYPES,
+            choice(AUTH_TYPES, auth.auth_type.as_str()),
+            |c: Choice| Message::Collection(CollectionMsg::AuthTypeChanged(c.id.to_owned()))
+        )
+        .text_size(TEXT_SM)
+        .padding([5, 10])
+        .style(styles::pick_list)
+        .width(200),
+        if auth.is_configured() {
+            text("Active")
+                .size(TEXT_CAPTION)
+                .color(t.accent_text)
+        } else {
+            text("Off")
+                .size(TEXT_CAPTION)
+                .color(t.text_subtle)
+        },
+    ]
+    .spacing(SPACE_MD)
+    .align_y(Alignment::Center);
+
+    let fields: Element<Message> = match &auth.auth_type {
+        AuthType::Bearer => column![
+            labeled_input(
+                t,
+                "Token",
+                "Paste a token",
+                &auth.bearer_token,
+                false,
+                |s| Message::Collection(CollectionMsg::BearerTokenChanged(s)),
+            ),
+            hint(t, "Sent as  Authorization: Bearer <token>"),
+        ]
+        .spacing(6)
+        .into(),
+
+        AuthType::Basic => column![
+            labeled_input(
+                t,
+                "Username",
+                "Username",
+                &auth.basic_user,
+                false,
+                |s| Message::Collection(CollectionMsg::BasicUserChanged(s)),
+            ),
+            labeled_input(
+                t,
+                "Password",
+                "Password",
+                &auth.basic_pass,
+                true,
+                |s| Message::Collection(CollectionMsg::BasicPassChanged(s)),
+            ),
+            hint(t, "Sent as  Authorization: Basic base64(username:password)"),
+        ]
+        .spacing(6)
+        .into(),
+
+        AuthType::ApiKey => column![
+            labeled_input(
+                t,
+                "Key",
+                "e.g. X-API-Key",
+                &auth.api_key_name,
+                false,
+                |s| Message::Collection(CollectionMsg::ApiKeyNameChanged(s)),
+            ),
+            labeled_input(
+                t,
+                "Value",
+                "Paste the key",
+                &auth.api_key_value,
+                true,
+                |s| Message::Collection(CollectionMsg::ApiKeyValueChanged(s)),
+            ),
+            row![
+                field_label(t, "Add to"),
+                pick_list(
+                    KEY_LOCATIONS,
+                    choice(KEY_LOCATIONS, auth.api_key_location.as_str()),
+                    |c: Choice| Message::Collection(CollectionMsg::ApiKeyLocationChanged(
+                        c.id.to_owned()
+                    ))
+                )
+                .text_size(TEXT_SM)
+                .padding([5, 10])
+                .style(styles::pick_list)
+                .width(200),
+            ]
+            .spacing(SPACE_MD)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(6)
+        .into(),
+
+        AuthType::Cookie => column![
+            labeled_input(
+                t,
+                "Cookie",
+                "name=value; other=value",
+                &auth.cookie_string,
+                false,
+                |s| Message::Collection(CollectionMsg::CookieStringChanged(s)),
+            ),
+            hint(t, "Sent as the Cookie header on every request in this collection"),
+        ]
+        .spacing(6)
+        .into(),
+
+        AuthType::JwtUser => column![
+            labeled_input(
+                t,
+                "Subject",
+                "sub claim, e.g. user-42",
+                &auth.jwt_subject,
+                false,
+                |s| Message::Collection(CollectionMsg::JwtSubjectChanged(s)),
+            ),
+            labeled_input(
+                t,
+                "Secret",
+                "HMAC signing secret",
+                &auth.jwt_secret,
+                true,
+                |s| Message::Collection(CollectionMsg::JwtSecretChanged(s)),
+            ),
+            row![
+                field_label(t, "Algorithm"),
+                pick_list(&["HS256"][..], Some(auth.jwt_algo.as_str()), |_: &str| {
+                    Message::Collection(CollectionMsg::AuthTypeChanged("jwt-user".to_owned()))
+                })
+                .text_size(TEXT_SM)
+                .padding([5, 10])
+                .style(styles::pick_list)
+                .width(130),
+            ]
+            .spacing(SPACE_MD)
+            .align_y(Alignment::Center),
+            hint(t, "A fresh token is signed for every request (exp = now + 1h)"),
+        ]
+        .spacing(6)
+        .into(),
+
+        AuthType::Inherit | AuthType::None => no_auth(t),
+    };
+
+    let content = column![
+        text("Collection authentication")
+            .size(TEXT_LG)
+            .font(UI_FONT_MEDIUM)
+            .color(t.text),
+        text("Configures authentication for the whole collection. Requests whose Auth tab is set to Inherit from Collection use this scheme.")
+            .size(TEXT_SM)
+            .color(t.text_muted),
+        Space::new().height(SPACE_XS),
+        picker,
+        Space::new().height(SPACE_XS),
+        fields,
+    ]
+    .spacing(SPACE_MD)
+    .width(Length::Fill)
+    .max_width(CONTENT_WIDTH)
+    .padding(SPACE_XL);
+
+    scroll::vertical(t, content).height(Length::Fill).into()
+}
+
+fn no_auth<'a>(t: &'a Tokens) -> Element<'a, Message> {
+    container(
+        column![
+            icons::lock().size(20).color(t.text_subtle),
+            Space::new().height(SPACE_XS),
+            text("This collection does not add authorization")
+                .size(TEXT_MD)
+                .color(t.text_muted),
+            text("Pick a type above to set a bearer token, basic auth, an API key, a signed JWT or a cookie for inherited requests.")
+                .size(TEXT_CAPTION)
+                .color(t.text_subtle)
+                .align_x(Alignment::Center),
+        ]
+        .spacing(4)
+        .max_width(460)
+        .align_x(Alignment::Center),
+    )
+    .padding([SPACE_LG, 8.0])
+    .center_x(Length::Fill)
+    .into()
+}
+
+fn field_label<'a>(t: &'a Tokens, label: &'static str) -> Element<'a, Message> {
+    text(label)
+        .size(TEXT_SM)
+        .color(t.text_muted)
+        .width(LABEL_WIDTH)
+        .into()
+}
+
+fn hint<'a>(t: &'a Tokens, message: &'static str) -> Element<'a, Message> {
+    row![
+        Space::new().width(LABEL_WIDTH),
+        text(message).size(TEXT_CAPTION).color(t.text_subtle),
+    ]
+    .spacing(SPACE_MD)
+    .into()
+}
+
+fn labeled_input<'a>(
+    t: &'a Tokens,
+    label: &'static str,
+    placeholder: &'static str,
+    value: &'a str,
+    secure: bool,
+    on_input: impl Fn(String) -> Message + Copy + 'a,
+) -> Element<'a, Message> {
+    row![
+        field_label(t, label),
+        text_input(placeholder, value)
+            .on_input(on_input)
+            .secure(secure)
+            .size(TEXT_SM)
+            .padding([6, 10])
+            .width(Length::Fill)
+            .style(move |_, status| field::field(t, status)),
+    ]
+    .spacing(SPACE_MD)
+    .align_y(Alignment::Center)
+    .into()
+}

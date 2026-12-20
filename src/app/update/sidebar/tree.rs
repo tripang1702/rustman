@@ -126,6 +126,9 @@ fn click(state: &mut AppState, id: String) -> Task<Message> {
     let kind = workspace::node_kind(&state.collections, &state.groups, &state.requests, &id);
     match kind {
         Some(NodeKind::Collection | NodeKind::Group) => {
+            if kind == Some(NodeKind::Collection) {
+                crate::app::update::collection::open_collection(state, &id, None);
+            }
             toggle_expanded(state, &id);
             if double {
                 let target = if kind == Some(NodeKind::Collection) {
@@ -140,6 +143,7 @@ fn click(state: &mut AppState, id: String) -> Task<Message> {
             let Some(request) = find_request(&state.requests, &id) else {
                 return Task::none();
             };
+            state.collection_page = None;
             state.tabs.open_request(request);
             if double {
                 let collection_id = request.collection_id.clone();
@@ -167,6 +171,7 @@ fn open_request(state: &mut AppState, id: &str) {
     let Some(request) = find_request(&state.requests, id) else {
         return;
     };
+    state.collection_page = None;
     state.tabs.open_request(request);
     let (collection_id, group_id) = (request.collection_id.clone(), request.group_id.clone());
     expand_to_request(state, &collection_id, group_id.as_deref());
@@ -183,6 +188,7 @@ pub(in crate::app::update) fn new_collection(state: &mut AppState, name: &str) -
         created_at: chrono::Utc::now().timestamp_millis(),
         source: None,
         variables: Vec::new(),
+        settings: None,
     };
     state.write(vec![Change::PutCollection(collection.clone())]);
     let id = collection.id.clone();
@@ -205,6 +211,7 @@ fn new_request(state: &mut AppState, parent_id: &str, parent_is_collection: bool
     let request = SavedRequest::new_in_group(collection_id.clone(), group_id, "New Request".to_owned(), order);
     state.write(vec![Change::PutRequest(Box::new(request.clone()))]);
     expand_to_request(state, &request.collection_id, request.group_id.as_deref());
+    state.collection_page = None;
     state.tabs.open_request(&request);
     state.requests.entry(collection_id).or_default().push(request);
 }
@@ -229,6 +236,7 @@ fn clone_request(state: &mut AppState, id: &str, collection_id: &str) -> Task<Me
     let names: Vec<&str> = siblings.iter().map(|r| r.name.as_str()).collect();
     let copy = original.duplicate_in(collection_id.to_owned(), clone_name(&original.name, &names));
     state.write(vec![Change::PutRequest(Box::new(copy.clone()))]);
+    state.collection_page = None;
     state.tabs.open_request(&copy);
     expand_to_request(state, &copy.collection_id, copy.group_id.as_deref());
     let target = RenameTarget::Request {

@@ -6,7 +6,8 @@ use iced::{Element, Event, Length, Rectangle, Size, Vector, keyboard};
 use super::typing_scope::focused_in;
 
 /// Maps a key press to an app-level shortcut message, if it is one.
-pub type ShortcutMap<Message> = fn(&keyboard::Key, keyboard::Modifiers) -> Option<Message>;
+pub type ShortcutMap<'a, Message> =
+    Box<dyn Fn(&keyboard::Key, keyboard::Modifiers) -> Option<Message> + 'a>;
 
 pub struct KeyGuard<'a, Message, Theme, Renderer> {
     content: Element<'a, Message, Theme, Renderer>,
@@ -16,7 +17,7 @@ pub struct KeyGuard<'a, Message, Theme, Renderer> {
     on_idle_undo: Option<Message>,
     untracked: &'a [Id],
     on_send: Message,
-    shortcuts: Option<ShortcutMap<Message>>,
+    shortcuts: Option<ShortcutMap<'a, Message>>,
 }
 
 /// `on_undo` and `on_redo` are `None` while a focused code editor keeps
@@ -78,7 +79,7 @@ impl<'a, Message, Theme, Renderer> KeyGuard<'a, Message, Theme, Renderer> {
     /// Extra app shortcuts, checked before any child sees the key and
     /// captured when matched — so e.g. Ctrl+L never also lands in an editor.
     /// Pass `None` to disable them (while a modal owns the keyboard).
-    pub fn shortcuts(mut self, map: Option<ShortcutMap<Message>>) -> Self {
+    pub fn shortcuts(mut self, map: Option<ShortcutMap<'a, Message>>) -> Self {
         self.shortcuts = map;
         self
     }
@@ -148,7 +149,7 @@ where
                 shell.capture_event();
                 return;
             }
-            if let Some(map) = self.shortcuts
+            if let Some(map) = &self.shortcuts
                 && let Some(message) = map(key, *modifiers)
             {
                 shell.publish(message);

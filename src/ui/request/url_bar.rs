@@ -2,25 +2,29 @@
 //! Send (or Cancel), the "…" menu for import and cURL export, and the
 //! environment chip.
 
-use iced::widget::{Space, column, container, row, text, text_editor};
+use std::ops::Range;
+
+use iced::widget::{Space, column, container, mouse_area, row, text, text_editor};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::app::AppState;
 use crate::domain::environment::AppEnvironment;
 use crate::domain::request::HttpMethod;
 use crate::message::{AppMsg, MenuId, Message, RequestMsg, SidebarMsg, SidebarPanel, VariableScopeChoice};
-use crate::state::tabs::RequestTabState;
+use crate::state::tabs::{CompletionField, RequestTabState};
 use crate::ui::components::button::{Size, Variant, button};
 use crate::ui::components::icon_button::{IconSize, icon_button_toggled};
 use crate::ui::components::menu::{self, Align, Entry, Item};
 use crate::ui::components::tooltip::shortcut;
 use crate::ui::components::hover_box::hover_box;
 use crate::ui::components::{Surface, field, status_dot, tooltip};
+use crate::ui::request::completion;
 use crate::ui::icons;
 use crate::ui::theme::{
-    CONTROL_XL, MONO, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_XS, TEXT_CAPTION, TEXT_MD, TEXT_SM,
-    Tokens,
+    CONTROL_XL, HAIRLINE, MONO, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_XS, TEXT_CAPTION, TEXT_MD,
+    TEXT_SM, Tokens,
 };
+use rustman_core::vars::VariableScope;
 
 /// Widget id of the URL editor, for Ctrl+L focus.
 pub const URL_EDITOR_ID: &str = "url-bar";
@@ -31,18 +35,28 @@ const METHOD_WIDTH: f32 = 92.0;
 const MENU_WIDTH: f32 = 280.0;
 /// Expanded URLs longer than this are cut for the preview line.
 const PREVIEW_MAX_BYTES: usize = 256;
+/// Row height of the URL bar (the field plus its vertical padding).
+const URL_BAR_HEIGHT: f32 = CONTROL_XL + SPACE_MD * 2.0;
+/// JetBrains Mono's advance width is 0.6 em.
+const GLYPH_WIDTH: f32 = TEXT_MD * 0.6;
 
 pub fn view<'a>(tab: &'a RequestTabState, state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
     let env = state.environments.iter().find(|e| e.is_active);
     let environments = &state.environments;
     let open_menu = state.chrome.open_menu;
     let ws = tab.is_websocket();
+    let scope = if ws {
+        VariableScope::empty()
+    } else {
+        state.scope_for_tab(tab, env)
+    };
     let lead: Element<'a, Message> = if ws {
         ws_badge(t)
     } else {
         method_menu(tab, open_menu == Some(MenuId::Method), t)
     };
-    let mut bar = row![url_field(lead, tab, t)]
+    let completion = completion::panel_for(tab, &scope, &CompletionField::Url, t);
+    let mut bar = row![url_field(lead, tab, scope.clone(), completion, t)]
         .spacing(SPACE_MD)
         .align_y(Alignment::Center)
         .padding([SPACE_MD, SPACE_LG]);
@@ -56,14 +70,32 @@ pub fn view<'a>(tab: &'a RequestTabState, state: &'a AppState, t: &'a Tokens) ->
             .padding(Padding { left: SPACE_MD, ..Padding::ZERO }),
     );
     let mut outer = column![bar];
-    if let Some(preview) = expanded_url(tab, state, ws, t) {
+    if let Some(preview) = hover_preview(tab, state, &scope, ws, t) {
         outer = outer.push(preview);
     }
-    outer.into()
+    mouse_area(outer)
+        .on_move(move |p| {
+            Message::Request(RequestMsg::UrlHovered(
+                (p.y <= URL_BAR_HEIGHT).then_some(p.x),
+            ))
+        })
+        .on_exit(Message::Request(RequestMsg::UrlHoverExited))
+        .into()
 }
 
-fn url_field<'a>(lead: Element<'a, Message>, tab: &'a RequestTabState, t: &'a Tokens) -> Element<'a, Message> {
-    let editor = text_editor(&tab.url_editor)
+fn url_field<'a>(
+    lead: Element<'a, Message>,
+    tab: &'a RequestTabState,
+    scope: VariableScope,
+    completion: Option<Element<'a, Message>>,
+    t: &'a Tokens,
+) -> Element<'a, Message> {
+    let settings = UrlHighlightSettings {
+        scope,
+        resolved: t.status.success,
+        unresolved: t.status.error,
+    };
+    let editor: Element<'a, Message> = text_editor(&tab.url_editor)
         .id(URL_EDITOR_ID)
         .placeholder("Enter a URL, or paste a cURL command")
         .on_action(|action| Message::Request(RequestMsg::UrlEdited(action)))
@@ -72,7 +104,13 @@ fn url_field<'a>(lead: Element<'a, Message>, tab: &'a RequestTabState, t: &'a To
         .height(Length::Shrink)
         .padding([0.0, SPACE_LG])
         .wrapping(iced_core::text::Wrapping::None)
-        .style(move |_, _| editor_style(t));
+        .style(move |_, _| editor_style(t))
+        .highlight_with::<UrlHighlighter>(settings, |color, _| iced_core::text::highlighter::Format {
+            color: Some(*color),
+            font: None,
+        })
+        .into();
+    let editor = completion::anchored(editor, completion);
     let field = container(
         row![lead, container(editor).center_y(Length::Fill).width(Length::Fill)]
             .align_y(Alignment::Center)
@@ -295,33 +333,147 @@ fn env_entries<'a>(active: Option<&AppEnvironment>, environments: &'a [AppEnviro
     entries
 }
 
-/// The URL with `{{variables}}` expanded through every scope, under the
-/// field, plus a chip for each name no scope defines. Clicking a chip opens
-/// the "create in…" menu.
-/// The expanded URL and the names no scope defines, or `None` when the
-/// URL has no placeholders (or is a WebSocket URL).
-fn preview(tab: &RequestTabState, state: &AppState, ws: bool) -> Option<(String, Vec<String>)> {
-    if ws || !tab.url.contains("{{") {
-        return None;
+/// A `{{name}}` placeholder in `text`: its byte range (braces included)
+/// and trimmed name.
+fn variable_spans(text: &str) -> Vec<(Range<usize>, String)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(i) = text[from..].find("{{") {
+        let start = from + i;
+        let after = &text[start + 2..];
+        let name_len = after.find(['{', '}']).unwrap_or(after.len());
+        if after[name_len..].starts_with("}}") {
+            let end = start + name_len + 4;
+            out.push((start..end, after[..name_len].trim().to_owned()));
+            from = end;
+        } else {
+            from = start + 1;
+        }
     }
-    let scope = state.scope_for_tab(tab, state.environments.iter().find(|e| e.is_active));
-    let unresolved = rustman_core::vars::unresolved_names(&tab.url, &scope);
-    let mut url = rustman_core::template::resolve_url_in(&tab.url, &scope);
-    if url.len() > PREVIEW_MAX_BYTES {
-        url = format!("{}…", rustman_core::text::head_capped(&url, PREVIEW_MAX_BYTES));
-    }
-    Some((url, unresolved))
+    out
 }
 
-fn expanded_url<'a>(tab: &RequestTabState, state: &'a AppState, ws: bool, t: &'a Tokens) -> Option<Element<'a, Message>> {
-    let (url, unresolved) = preview(tab, state, ws)?;
-    let mut line = row![text(url).size(TEXT_CAPTION).font(MONO).color(t.text_muted)]
-        .spacing(SPACE_MD)
-        .align_y(Alignment::Center);
-    for name in unresolved {
+/// The placeholder under pointer x, measured from the URL bar's left edge.
+fn hovered_placeholder(url: &str, x: f32) -> Option<String> {
+    let text_left = SPACE_LG + METHOD_WIDTH + HAIRLINE + SPACE_LG;
+    for (span, name) in variable_spans(url) {
+        let start_chars = url[..span.start].chars().count() as f32;
+        let end_chars = url[..span.end].chars().count() as f32;
+        let left = text_left + start_chars * GLYPH_WIDTH;
+        let right = text_left + end_chars * GLYPH_WIDTH;
+        if x >= left && x <= right {
+            return Some(name);
+        }
+    }
+    None
+}
+
+#[derive(Clone, PartialEq)]
+pub struct UrlHighlightSettings {
+    scope: VariableScope,
+    resolved: Color,
+    unresolved: Color,
+}
+
+/// Colors `{{variable}}` spans in the URL: teal/green when a scope defines
+/// the name, red when nothing does.
+pub struct UrlHighlighter {
+    settings: UrlHighlightSettings,
+    next_line: usize,
+}
+
+impl UrlHighlighter {
+    fn spans(&self, line: &str) -> Vec<(Range<usize>, Color)> {
+        variable_spans(line)
+            .into_iter()
+            .filter(|(_, name)| !name.is_empty())
+            .map(|(range, name)| {
+                let color = if self.settings.scope.defines(&name) {
+                    self.settings.resolved
+                } else {
+                    self.settings.unresolved
+                };
+                (range, color)
+            })
+            .collect()
+    }
+}
+
+impl iced_core::text::Highlighter for UrlHighlighter {
+    type Settings = UrlHighlightSettings;
+    type Highlight = Color;
+    type Iterator<'a>
+        = std::vec::IntoIter<(Range<usize>, Color)>
+    where
+        Self: 'a;
+
+    fn new(settings: &Self::Settings) -> Self {
+        UrlHighlighter {
+            settings: settings.clone(),
+            next_line: 0,
+        }
+    }
+
+    fn update(&mut self, new_settings: &Self::Settings) {
+        self.settings = new_settings.clone();
+        self.next_line = 0;
+    }
+
+    fn change_line(&mut self, line: usize) {
+        self.next_line = self.next_line.min(line);
+    }
+
+    fn highlight_line(&mut self, line: &str) -> Self::Iterator<'_> {
+        let spans = self.spans(line);
+        self.next_line += 1;
+        spans.into_iter()
+    }
+
+    fn current_line(&self) -> usize {
+        self.next_line
+    }
+}
+
+/// The hovered variable's preview: its value and scope when resolved, or a
+/// chip opening the "create in…" menu when nothing defines it.
+fn hover_preview<'a>(
+    tab: &RequestTabState,
+    state: &'a AppState,
+    scope: &VariableScope,
+    ws: bool,
+    t: &'a Tokens,
+) -> Option<Element<'a, Message>> {
+    if ws {
+        return None;
+    }
+    let x = state.chrome.url_hover_x?;
+    let name = hovered_placeholder(&tab.url, x)?;
+    let entry = scope.entries().into_iter().find(|e| e.name == name);
+    let mut line = row![].spacing(SPACE_MD).align_y(Alignment::Center);
+    if let Some(entry) = entry {
+        let value = if entry.secret {
+            "••••••".to_owned()
+        } else {
+            let resolved = rustman_core::vars::substitute_in(&entry.value, scope);
+            if resolved.len() > PREVIEW_MAX_BYTES {
+                format!("{}…", rustman_core::text::head_capped(&resolved, PREVIEW_MAX_BYTES))
+            } else {
+                resolved
+            }
+        };
+        line = line
+            .push(
+                text(format!("{{{{{}}}}}", entry.name))
+                    .size(TEXT_CAPTION)
+                    .font(MONO)
+                    .color(t.status.success),
+            )
+            .push(text("=").size(TEXT_CAPTION).color(t.text_subtle))
+            .push(text(value).size(TEXT_CAPTION).font(MONO).color(t.text_muted))
+            .push(text(entry.scope.label()).size(TEXT_CAPTION).color(t.text_subtle));
+    } else {
         let menu_open = state.chrome.open_menu == Some(MenuId::UndefinedVariable)
             && state.chrome.variable_menu_name.as_deref() == Some(name.as_str());
-        let chip_name = name.clone();
         let chip = iced::widget::button(
             text(format!("{{{{{name}}}}}"))
                 .size(TEXT_CAPTION)
@@ -346,16 +498,22 @@ fn expanded_url<'a>(tab: &RequestTabState, state: &'a AppState, ws: bool, t: &'a
         });
         let chip = tooltip::tooltip(t, chip, "Undefined variable — click to create it", None);
         let panel = if menu_open {
-            Some(menu::panel(t, undefined_menu_entries(chip_name), 220.0))
+            Some(menu::panel(t, undefined_menu_entries(name), 220.0))
         } else {
             None
         };
-        line = line.push(menu::popover(chip, panel, Align::Start, Message::App(AppMsg::MenuDismissed)));
+        line = line
+            .push(menu::popover(chip, panel, Align::Start, Message::App(AppMsg::MenuDismissed)))
+            .push(
+                text("Undefined variable")
+                    .size(TEXT_CAPTION)
+                    .color(t.text_subtle),
+            );
     }
     Some(
         container(line)
             .padding(Padding {
-                left: SPACE_LG + METHOD_WIDTH + SPACE_LG,
+                left: SPACE_LG + METHOD_WIDTH + HAIRLINE + SPACE_LG,
                 bottom: SPACE_XS,
                 ..Padding::ZERO
             })
@@ -404,27 +562,36 @@ mod tests {
     }
 
     #[test]
-    fn the_preview_resolves_every_scope_and_lists_undefined_names() {
+    fn hover_maps_x_to_the_placeholder_under_it() {
+        let text_left = SPACE_LG + METHOD_WIDTH + HAIRLINE + SPACE_LG;
+        let url = "{{host}}/api";
+        let x = text_left + 2.0 * GLYPH_WIDTH;
+        assert_eq!(hovered_placeholder(url, x).as_deref(), Some("host"));
+        assert_eq!(hovered_placeholder(url, text_left + 20.0 * GLYPH_WIDTH), None);
+    }
+
+    #[test]
+    fn the_highlighter_colors_resolved_and_undefined_placeholders() {
         use crate::domain::environment::EnvVariable;
-        let dir = crate::test_support::TempDir::new("url-preview");
+        use iced_core::text::Highlighter;
+        let dir = crate::test_support::TempDir::new("url-highlight");
         let mut state = crate::app::scratch_state(dir.path().to_path_buf());
         let mut environment = env("e", "Local");
         environment.is_active = true;
         environment.variables = vec![EnvVariable::new("host".into(), "https://env.test".into())];
         state.environments.push(environment);
-        let mut tab = RequestTabState::new();
-        tab.saved_as = Some(("c".into(), "r".into()));
-        tab.request_vars = vec![EnvVariable::new("version".into(), "v2".into())];
-        state.collections.push({
-            let mut collection = crate::domain::collection::Collection::new("API".into());
-            collection.id = "c".into();
-            collection.variables = vec![EnvVariable::new("prefix".into(), "api".into())];
-            collection
+        let tab = RequestTabState::new();
+        let scope = state.scope_for_tab(&tab, state.active_env());
+        let t = state.tokens();
+        let highlighter = UrlHighlighter::new(&UrlHighlightSettings {
+            scope,
+            resolved: t.status.success,
+            unresolved: t.status.error,
         });
-        tab.url = "{{host}}/{{prefix}}/{{version}}/{{missing}}".into();
-        let (url, unresolved) = preview(&tab, &state, false).expect("preview");
-        assert_eq!(url, "https://env.test/api/v2/{{missing}}");
-        assert_eq!(unresolved, ["missing"]);
-        assert!(preview(&tab, &state, true).is_none(), "websockets have no preview");
+        let spans = highlighter.spans("{{host}}/{{missing}}");
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].1, t.status.success);
+        assert_eq!(spans[1].1, t.status.error);
+        assert_eq!(&"{{host}}/{{missing}}"[spans[1].0.clone()], "{{missing}}");
     }
 }

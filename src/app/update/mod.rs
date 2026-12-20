@@ -5,6 +5,7 @@ use crate::message::{LayoutMsg, Message};
 use super::AppState;
 
 mod app_msg;
+mod collection;
 mod git;
 mod import;
 mod palette;
@@ -153,6 +154,7 @@ pub(crate) fn marks_session_dirty(message: &Message) -> bool {
         )
         // Sockets and their feeds are not part of the session. The palette
         // only changes something once a pick is confirmed.
+        | Message::Collection(_)
         | Message::WebSocket(_)
         | Message::Palette(
             crate::message::PaletteMsg::Open
@@ -194,6 +196,7 @@ fn dispatch(state: &mut AppState, message: Message) -> Task<Message> {
         Message::Git(msg) => git::handle(state, msg),
         Message::Import(msg) => import::handle(state, msg),
         Message::App(msg) => app_msg::handle(state, msg),
+        Message::Collection(msg) => collection::handle(state, msg),
         Message::Settings(msg) => settings::handle(state, msg),
         Message::Layout(msg) => handle_layout(state, msg),
         Message::Window(msg) => window::handle(state, msg),
@@ -216,7 +219,7 @@ fn dispatch(state: &mut AppState, message: Message) -> Task<Message> {
 /// The code editors (request body, response viewer) handle Shift+click
 /// themselves in the iced-code-editor fork.
 fn shift_click_extends_selection(modifiers: iced::keyboard::Modifiers, message: Message) -> Message {
-    use crate::message::{RequestMsg, ResponseMsg, SettingsMsg};
+    use crate::message::{CollectionMsg, RequestMsg, ResponseMsg, SettingsMsg};
     use iced::widget::text_editor::Action;
 
     if !modifiers.shift() {
@@ -244,6 +247,18 @@ fn shift_click_extends_selection(modifiers: iced::keyboard::Modifiers, message: 
         }
         Message::Settings(SettingsMsg::GlobalTestScriptEdited(a)) => {
             Message::Settings(SettingsMsg::GlobalTestScriptEdited(extend(a)))
+        }
+        Message::Collection(CollectionMsg::PreRequestEdited(a)) => {
+            Message::Collection(CollectionMsg::PreRequestEdited(extend(a)))
+        }
+        Message::Collection(CollectionMsg::PostResponseEdited(a)) => {
+            Message::Collection(CollectionMsg::PostResponseEdited(extend(a)))
+        }
+        Message::Collection(CollectionMsg::TestsEdited(a)) => {
+            Message::Collection(CollectionMsg::TestsEdited(extend(a)))
+        }
+        Message::Collection(CollectionMsg::HeadersBulkEdited(a)) => {
+            Message::Collection(CollectionMsg::HeadersBulkEdited(extend(a)))
         }
         other => other,
     }

@@ -1,5 +1,5 @@
 use iced::Task;
-use rustman_core::script::run_tests_in;
+use rustman_core::script::{CollectionResponseScripts, run_tests_with_collection_in};
 use rustman_core::store::HistoryStore;
 
 use crate::app::AppState;
@@ -88,12 +88,32 @@ pub(super) fn handle(state: &mut AppState, msg: AppMsg) -> Task<Message> {
             tab.set_response(response, timeout_ms);
 
             let global_test_script = state.global_test_editor.text();
+            let (collection_post_response, collection_tests) = state
+                .collections
+                .iter()
+                .find(|c| c.id == request.collection_id.as_str())
+                .map(|c| {
+                    let settings = c.settings_or_default();
+                    (settings.scripts.post_response, settings.tests)
+                })
+                .unwrap_or_default();
             let scope = state.scope_for(&request, state.environments.iter().find(|e| Some(&e.id) == env_id.as_ref()));
             let env = state.environments.iter_mut().find(|e| Some(&e.id) == env_id.as_ref());
             let Some(response) = state.tabs.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.response.as_ref()) else {
                 return Task::none();
             };
-            let scripts = run_tests_in(&Engine, &global_test_script, &request, response, &scope, env);
+            let scripts = run_tests_with_collection_in(
+                &Engine,
+                &global_test_script,
+                CollectionResponseScripts {
+                    post_response: &collection_post_response,
+                    tests: &collection_tests,
+                },
+                &request,
+                response,
+                &scope,
+                env,
+            );
             save_env_changes(state, env_id.as_deref(), &scripts);
 
             // What was sent, under an id of its own: the tab's id would make
@@ -289,6 +309,7 @@ pub(super) fn handle(state: &mut AppState, msg: AppMsg) -> Task<Message> {
         AppMsg::MenuDismissed => {
             state.chrome.open_menu = None;
             state.chrome.variable_menu_name = None;
+            state.chrome.url_hover_x = None;
         }
         AppMsg::VariableRevealToggled(id) => {
             if !state.chrome.revealed_variables.remove(&id) {
@@ -372,6 +393,7 @@ mod format_tests {
 #[cfg(test)]
 mod response_tests {
     use super::*;
+    use rustman_core::script::run_tests_in;
     use crate::domain::environment::AppEnvironment;
     use crate::state::tabs::make_code_editor;
     use crate::test_support::TempDir;

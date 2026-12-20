@@ -239,6 +239,7 @@ fn icon_btn(
 
 fn main_area<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
     let active_tab = state.tabs.active_tab();
+    let collection_open = state.collection_page.is_some();
     let url_bar = request::url_bar::view(active_tab, state, t);
 
     // Any *currently visible* code editor having focus means Cmd+Z/Cmd+Shift+Z
@@ -248,38 +249,83 @@ fn main_area<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
     // regardless of which tab is showing — a hidden editor's focus flag goes
     // stale and never clears once you've typed in it.
     let history = |redo: bool, message: RequestMsg| {
-        (!state.code_editor_keeps_history_key(redo)).then_some(Message::Request(message))
+        (!collection_open && !state.code_editor_keeps_history_key(redo))
+            .then_some(Message::Request(message))
     };
-    let undo_delete = (state.sidebar.undo.is_some() && !state.any_visible_code_editor_focused())
-        .then_some(Message::Sidebar(SidebarMsg::UndoDelete));
+    let undo_delete = (!collection_open
+        && state.sidebar.undo.is_some()
+        && !state.any_visible_code_editor_focused())
+    .then_some(Message::Sidebar(SidebarMsg::UndoDelete));
 
     // App shortcuts belong to the main window, not to whatever modal is on
     // top of it: Ctrl+Tab must not switch tabs behind an open dialog.
     let modal_open = state.modal_open();
+    let completion_open = active_tab.completion.is_some();
+    let loading = active_tab.is_loading;
+    let shortcuts: Option<crate::ui::widgets::key_guard::ShortcutMap<'_, Message>> =
+        (!modal_open && !collection_open).then(|| {
+            Box::new(move |key: &iced::keyboard::Key, modifiers| {
+                if completion_open
+                    && let Some(message) = completion_shortcuts(key, modifiers)
+                {
+                    return Some(message);
+                }
+                if loading {
+                    loading_shortcuts(key, modifiers)
+                } else {
+                    app_shortcuts(key, modifiers)
+                }
+            }) as crate::ui::widgets::key_guard::ShortcutMap<'_, Message>
+        });
+
+    let content: Element<'_, Message> = if collection_open {
+        crate::ui::collection::view(state, t)
+    } else if state.tabs.shows_start() {
+        column![tab_bar::multi_tab_bar(state, !custom_frame(state), t), crate::ui::start::view(t)]
+            .spacing(0)
+            .height(Length::Fill)
+            .into()
+    } else {
+        column![tab_bar::multi_tab_bar(state, !custom_frame(state), t), url_bar, panes(state, t)]
+            .spacing(0)
+            .height(Length::Fill)
+            .into()
+    };
 
     container(crate::ui::widgets::key_guard::key_guard(
-        if state.tabs.shows_start() {
-            column![tab_bar::multi_tab_bar(state, !custom_frame(state), t), crate::ui::start::view(t)]
-        } else {
-            column![tab_bar::multi_tab_bar(state, !custom_frame(state), t), url_bar, panes(state, t)]
-        }
-        .spacing(0)
-        .height(Length::Fill),
+        content,
         history(false, RequestMsg::Undo),
         history(true, RequestMsg::Redo),
         Message::Request(RequestMsg::Send),
     )
     .on_idle_undo(undo_delete)
     .untracked(&UNTRACKED_INPUTS)
-    .enabled(!modal_open)
-    .shortcuts((!modal_open).then_some(if active_tab.is_loading {
-        loading_shortcuts as _
-    } else {
-        app_shortcuts as _
-    })))
+    .enabled(!modal_open && !collection_open)
+    .shortcuts(shortcuts))
     .width(Length::Fill)
     .height(Length::Fill)
     .into()
+}
+
+/// While the variable-completion popup is open, Tab / Enter insert the
+/// highlighted entry, arrows move it and Escape dismisses it.
+fn completion_shortcuts(
+    key: &iced::keyboard::Key,
+    modifiers: iced::keyboard::Modifiers,
+) -> Option<Message> {
+    use iced::keyboard::{Key, key::Named};
+    if modifiers.command() || modifiers.alt() {
+        return None;
+    }
+    match key.as_ref() {
+        Key::Named(Named::Tab) | Key::Named(Named::Enter) => {
+            Some(Message::Request(RequestMsg::CompletionAcceptedSelected))
+        }
+        Key::Named(Named::ArrowDown) => Some(Message::Request(RequestMsg::CompletionMoved(1))),
+        Key::Named(Named::ArrowUp) => Some(Message::Request(RequestMsg::CompletionMoved(-1))),
+        Key::Named(Named::Escape) => Some(Message::Request(RequestMsg::CompletionDismissed)),
+        _ => None,
+    }
 }
 
 /// Main-area inputs no undo step records: the find bar, the socket draft and
@@ -372,12 +418,12 @@ fn panes<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
 fn request_pane<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
     let tab = state.tabs.active_tab();
     let content: Element<Message> = match tab.active_request_tab {
-        RequestTab::Params => request::params::view(tab, t),
+        RequestTab::Params => request::params::view(tab, state, t),
         RequestTab::Settings => request::settings::view(tab, t),
-        RequestTab::Headers => request::headers::view(tab, state.chrome.open_menu, t),
+        RequestTab::Headers => request::headers::view(tab, state, t),
         RequestTab::Body => request::body::view(tab),
         RequestTab::Auth => request::auth::view(tab),
-        RequestTab::Vars => request::vars::view(tab, &state.chrome.revealed_variables, t),
+        RequestTab::Vars => request::vars::view(tab, state, t),
         RequestTab::Scripts => request::scripts::view(tab),
         RequestTab::WebSocket => request::websocket::view(tab),
     };
@@ -386,11 +432,6 @@ fn request_pane<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> 
         pane = pane.push(request::upstream::view(&tab.id, t));
     }
     pane = pane.push(request::tabs::view(tab, t, state.chrome.open_menu));
-    if tab.completion.is_some() {
-        let scope = state.scope_for_tab(tab, state.environments.iter().find(|e| e.is_active));
-        let entries = request::completion::matching(tab, &scope);
-        pane = pane.push(request::completion::view(entries, t));
-    }
     pane.push(content).height(Length::Fill).into()
 }
 

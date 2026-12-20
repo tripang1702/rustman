@@ -318,7 +318,9 @@ fn saved_request_variants_golden_reads_back() {
     let name = "saved_request_variants.json";
     let reqs: Vec<SavedRequest> = decode(name);
     let methods: Vec<&HttpMethod> = reqs.iter().map(|r| &r.method).collect();
-    assert_eq!(methods, HttpMethod::all().iter().collect::<Vec<_>>());
+    for method in HttpMethod::all() {
+        assert!(methods.contains(&method), "{method:?} missing");
+    }
     for auth in every_auth_type() {
         assert!(reqs.iter().any(|r| r.auth_type == auth), "{auth:?} missing");
     }

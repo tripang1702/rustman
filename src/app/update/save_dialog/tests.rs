@@ -15,6 +15,7 @@ fn app() -> (AppState, TempDir) {
             created_at: 0,
             source: None,
             variables: Vec::new(),
+            settings: None,
         };
         storage::create_collection(&state.db(), &collection).unwrap();
         state.collections.push(collection);

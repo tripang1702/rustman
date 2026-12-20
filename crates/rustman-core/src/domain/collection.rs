@@ -23,6 +23,315 @@ pub struct Collection {
     /// Variables that apply to every request in the collection.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<EnvVariable>,
+    /// Collection-page settings (headers, auth, scripts, presets, proxy, …).
+    /// `None` means defaults; kept additive so existing files don't change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<Box<CollectionSettings>>,
+}
+
+/// Everything configured on a collection's settings page.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CollectionSettings {
+    /// Headers sent with every request in the collection.
+    pub headers: Vec<KeyValue>,
+    /// Post-response variables (expr evaluated after a response in Bruno).
+    pub response_vars: Vec<EnvVariable>,
+    pub auth: CollectionAuth,
+    pub scripts: CollectionScripts,
+    /// Collection-level tests, run after each response.
+    pub tests: String,
+    pub protobuf: ProtobufSettings,
+    pub presets: CollectionPresets,
+    pub proxy: CollectionProxy,
+    pub client_certificates: Vec<ClientCertificate>,
+    pub request_settings: CollectionRequestSettings,
+}
+
+impl CollectionSettings {
+    /// Whether nothing has been configured, so the field can be omitted.
+    pub fn is_empty(&self) -> bool {
+        self.headers
+            .iter()
+            .all(|h| h.key.is_empty() && h.value.is_empty())
+            && self.response_vars.is_empty()
+            && self.auth == CollectionAuth::default()
+            && self.scripts == CollectionScripts::default()
+            && self.tests.trim().is_empty()
+            && self.protobuf == ProtobufSettings::default()
+            && self.presets == CollectionPresets::default()
+            && self.proxy == CollectionProxy::default()
+            && self.client_certificates.is_empty()
+            && self.request_settings == CollectionRequestSettings::default()
+    }
+}
+
+/// Auth applied to requests that choose "Inherit from collection".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CollectionAuth {
+    pub auth_type: AuthType,
+    pub bearer_token: String,
+    pub basic_user: String,
+    pub basic_pass: String,
+    pub api_key_name: String,
+    pub api_key_value: String,
+    pub api_key_location: ApiKeyLocation,
+    pub cookie_string: String,
+    pub jwt_secret: String,
+    pub jwt_subject: String,
+    pub jwt_algo: String,
+}
+
+impl Default for CollectionAuth {
+    fn default() -> Self {
+        Self {
+            auth_type: AuthType::None,
+            bearer_token: String::new(),
+            basic_user: String::new(),
+            basic_pass: String::new(),
+            api_key_name: String::new(),
+            api_key_value: String::new(),
+            api_key_location: ApiKeyLocation::Header,
+            cookie_string: String::new(),
+            jwt_secret: String::new(),
+            jwt_subject: String::new(),
+            jwt_algo: default_jwt_algo(),
+        }
+    }
+}
+
+impl CollectionAuth {
+    /// Whether a scheme other than No Auth is selected.
+    pub fn is_configured(&self) -> bool {
+        self.auth_type != AuthType::None
+    }
+}
+
+/// Collection-level scripts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CollectionScripts {
+    /// Pre Request script.
+    pub pre_request: String,
+    /// Post Response script.
+    pub post_response: String,
+}
+
+/// Proto files and import paths for gRPC.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProtobufSettings {
+    pub proto_files: Vec<String>,
+    pub import_paths: Vec<ProtobufImportPath>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProtobufImportPath {
+    pub path: String,
+    pub enabled: bool,
+}
+
+/// Defaults for new requests in the collection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CollectionPresets {
+    pub request_type: PresetRequestType,
+    pub request_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_environment: Option<String>,
+}
+
+impl Default for CollectionPresets {
+    fn default() -> Self {
+        Self {
+            request_type: PresetRequestType::Http,
+            request_url: String::new(),
+            default_environment: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PresetRequestType {
+    #[default]
+    Http,
+    Graphql,
+    Grpc,
+    Websocket,
+}
+
+impl std::fmt::Display for PresetRequestType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+impl PresetRequestType {
+    pub const ALL: [Self; 4] = [Self::Http, Self::Graphql, Self::Grpc, Self::Websocket];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Http => "HTTP",
+            Self::Graphql => "GraphQL",
+            Self::Grpc => "gRPC",
+            Self::Websocket => "WebSocket",
+        }
+    }
+}
+
+/// Per-collection proxy override.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CollectionProxy {
+    pub mode: ProxyMode,
+    pub protocol: String,
+    pub hostname: String,
+    pub port: String,
+    pub username: String,
+    pub password: String,
+    pub auth_enabled: bool,
+    pub bypass_proxy: String,
+}
+
+impl Default for CollectionProxy {
+    fn default() -> Self {
+        Self {
+            mode: ProxyMode::Inherit,
+            protocol: "http".to_owned(),
+            hostname: String::new(),
+            port: String::new(),
+            username: String::new(),
+            password: String::new(),
+            auth_enabled: false,
+            bypass_proxy: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxyMode {
+    #[default]
+    Inherit,
+    Custom,
+    Off,
+}
+
+impl std::fmt::Display for ProxyMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+impl ProxyMode {
+    pub const ALL: [Self; 3] = [Self::Inherit, Self::Custom, Self::Off];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Inherit => "Inherit",
+            Self::Custom => "Custom",
+            Self::Off => "Off",
+        }
+    }
+}
+
+/// One client certificate entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClientCertificate {
+    pub domain: String,
+    pub cert_type: ClientCertificateType,
+    pub cert_file_path: String,
+    pub key_file_path: String,
+    pub pfx_file_path: String,
+    pub passphrase: String,
+    pub disabled: bool,
+}
+
+impl Default for ClientCertificate {
+    fn default() -> Self {
+        Self {
+            domain: String::new(),
+            cert_type: ClientCertificateType::Cert,
+            cert_file_path: String::new(),
+            key_file_path: String::new(),
+            pfx_file_path: String::new(),
+            passphrase: String::new(),
+            disabled: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClientCertificateType {
+    #[default]
+    Cert,
+    Pfx,
+}
+
+impl std::fmt::Display for ClientCertificateType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+impl ClientCertificateType {
+    pub const ALL: [Self; 2] = [Self::Cert, Self::Pfx];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cert => "Cert & Key",
+            Self::Pfx => "PFX",
+        }
+    }
+}
+
+/// HTTP/GraphQL protocol version overrides.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CollectionRequestSettings {
+    pub http_version: HttpVersionMode,
+    pub graphql_version: HttpVersionMode,
+}
+
+impl CollectionRequestSettings {
+    pub fn is_configured(&self) -> bool {
+        self.http_version != HttpVersionMode::Inherit
+            || self.graphql_version != HttpVersionMode::Inherit
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HttpVersionMode {
+    #[default]
+    Inherit,
+    Auto,
+    Http1,
+    Http2,
+}
+
+impl std::fmt::Display for HttpVersionMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+impl HttpVersionMode {
+    pub const ALL: [Self; 4] = [Self::Inherit, Self::Auto, Self::Http1, Self::Http2];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Inherit => "Inherit",
+            Self::Auto => "Auto",
+            Self::Http1 => "HTTP/1.1",
+            Self::Http2 => "HTTP/2",
+        }
+    }
 }
 
 /// The document a collection was imported from, and what the last fetch of
@@ -79,7 +388,13 @@ impl Collection {
             created_at: crate::time::now_millis(),
             source: None,
             variables: Vec::new(),
+            settings: None,
         }
+    }
+
+    /// The collection's settings, or defaults when it has none yet.
+    pub fn settings_or_default(&self) -> CollectionSettings {
+        self.settings.as_deref().cloned().unwrap_or_default()
     }
 }
 

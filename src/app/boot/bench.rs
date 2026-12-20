@@ -262,6 +262,7 @@ fn make_synthetic(dir: &Path) -> String {
         created_at: 1,
         source: None,
         variables: Vec::new(),
+        settings: None,
     };
     conn.execute_batch("BEGIN").unwrap();
     storage::create_collection(&conn, &col).unwrap();

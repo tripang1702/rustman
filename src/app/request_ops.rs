@@ -1,8 +1,10 @@
 use std::time::Duration;
 
 use iced::Task;
+use rustman_core::domain::collection::CollectionSettings;
+use rustman_core::domain::model::{AuthKind, Request};
 use rustman_core::run::{Runner, SendOptions, request_options};
-use rustman_core::script::prepare_in;
+use rustman_core::script::prepare_with_collection_in;
 use rustman_core::store::{Change, WorkspaceStore};
 
 use crate::{
@@ -59,16 +61,55 @@ fn fail_before_sending(state: &mut AppState, error: String) {
 /// Sends the active tab the way [`Runner::run`] does, split where the app
 /// has to touch its state: the pre-request scripts run here, the send runs
 /// as a task, and the test scripts run when its result arrives.
+/// Applies the collection's headers and inherited auth to `request`.
+/// Enabled request headers win case-insensitively over collection headers.
+pub(crate) fn apply_collection_request(request: &mut Request, settings: &CollectionSettings) {
+    for header in &settings.headers {
+        let key = header.key.trim();
+        let already_sent = request
+            .headers
+            .iter()
+            .any(|h| h.enabled && h.key.eq_ignore_ascii_case(key));
+        if !header.enabled || key.is_empty() || already_sent {
+            continue;
+        }
+        request.headers.push(rustman_core::domain::request::KeyValue {
+            id: uuid::Uuid::new_v4().to_string(),
+            key: header.key.trim().to_owned(),
+            value: header.value.clone(),
+            enabled: true,
+        });
+    }
+    if request.auth.active == AuthKind::Inherit {
+        request.auth = settings.auth.to_auth_settings();
+        if request.auth.active == AuthKind::Inherit {
+            request.auth.active = AuthKind::None;
+        }
+    }
+}
+
 pub(crate) fn send_request(state: &mut AppState) -> Task<Message> {
     let global_script = state.global_pre_request_editor.text();
     let mut model = state.tabs.active_tab().to_request();
+    let collection = state
+        .collections
+        .iter()
+        .find(|c| c.id == model.collection_id.as_str())
+        .map(|c| c.settings_or_default());
+    if let Some(settings) = &collection {
+        apply_collection_request(&mut model, settings);
+    }
     // The other scopes are read from the workspace before the scripts run;
     // the environment is the one the scripts may change, so it is layered
-    // separately through `prepare_in`.
+    // separately through `prepare_with_collection_in`.
     let scope = state.scope_for(&model, None);
     let env = state.environments.iter_mut().find(|e| e.is_active);
     let env_id = env.as_ref().map(|e| e.id.clone());
-    let scripts = prepare_in(&Engine, &global_script, &mut model, &scope, env);
+    let collection_pre = collection
+        .as_ref()
+        .map(|s| s.scripts.pre_request.as_str())
+        .unwrap_or("");
+    let scripts = prepare_with_collection_in(&Engine, &global_script, collection_pre, &mut model, &scope, env);
     scripting::save_env_changes(state, env_id.as_deref(), &scripts);
     let tab = state.tabs.active_tab_mut();
     tab.set_script_logs(scripts.logs);
@@ -323,6 +364,7 @@ mod tests {
             name: "Col".into(),
             created_at: 0,
             source: None,
+            settings: None,
             variables: vec![
                 EnvVariable::new("area".into(), "collection".into()),
                 EnvVariable::new("level".into(), "collection".into()),
@@ -451,4 +493,133 @@ mod tests {
 
         assert!(state.sidebar.expanded.contains("a") && state.sidebar.expanded.contains("b"));
     }
+    #[test]
+    fn inherited_auth_only_applies_when_the_request_inherits() {
+        use crate::domain::collection::{CollectionAuth, CollectionSettings, SavedRequest};
+        use rustman_core::domain::request::AuthType;
+        use rustman_core::vars::VariableScope;
+
+        let mut settings = CollectionSettings::default();
+        settings.auth = CollectionAuth {
+            auth_type: AuthType::Bearer,
+            bearer_token: "collection-token".into(),
+            ..CollectionAuth::default()
+        };
+
+        let mut inherited: Request = SavedRequest::new_in("col".into(), "r".into()).into();
+        inherited.auth.active = AuthKind::Inherit;
+        apply_collection_request(&mut inherited, &settings);
+        let resolved = inherited.resolve_in(&VariableScope::empty());
+        assert_eq!(
+            resolved.auth.header(),
+            Some(("Authorization", "Bearer collection-token".into()))
+        );
+
+        let mut explicit: Request = SavedRequest::new_in("col".into(), "r".into()).into();
+        explicit.auth.active = AuthKind::Bearer;
+        explicit.auth.bearer.token = "request-token".into();
+        apply_collection_request(&mut explicit, &settings);
+        let resolved = explicit.resolve_in(&VariableScope::empty());
+        assert_eq!(
+            resolved.auth.header(),
+            Some(("Authorization", "Bearer request-token".into()))
+        );
+    }
+
+    #[test]
+    fn collection_headers_auth_scripts_and_tests_apply_to_a_sent_request() {
+        use crate::domain::collection::{
+            Collection, CollectionAuth, CollectionScripts, CollectionSettings,
+        };
+        use crate::domain::request::AuthType;
+        let dir = TempDir::new("send-with-collection-settings");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let (url, server) = serve_once(
+            &b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"[..],
+        );
+        let mut settings = CollectionSettings::default();
+        settings.headers = vec![
+            KeyValue {
+                id: "ch1".into(),
+                key: "X-Request".into(),
+                value: "from-collection".into(),
+                enabled: true,
+            },
+            KeyValue {
+                id: "ch2".into(),
+                key: "X-Collection".into(),
+                value: "one".into(),
+                enabled: true,
+            },
+            KeyValue {
+                id: "ch3".into(),
+                key: "X-Off".into(),
+                value: "two".into(),
+                enabled: false,
+            },
+        ];
+        settings.auth = CollectionAuth {
+            auth_type: AuthType::Bearer,
+            bearer_token: "collection-token".into(),
+            ..CollectionAuth::default()
+        };
+        settings.scripts = CollectionScripts {
+            pre_request: "print(\"collection pre\")\nset_body(\"from collection\")".into(),
+            post_response: "test(\"post\", true)".into(),
+        };
+        settings.tests = "test(\"collection\", true)".into();
+        state.collections = vec![Collection {
+            id: "col".into(),
+            name: "Col".into(),
+            created_at: 0,
+            source: None,
+            variables: Vec::new(),
+            settings: Some(Box::new(settings)),
+        }];
+        let tab = state.tabs.active_tab_mut();
+        tab.url = url;
+        tab.method = HttpMethod::Post;
+        tab.body_type = BodyType::Text;
+        tab.reset_body_editor("typed");
+        tab.saved_as = Some(("col".into(), "req".into()));
+        tab.auth_type = AuthType::Inherit;
+        tab.headers = vec![KeyValue {
+            id: "h".into(),
+            key: "X-REQUEST".into(),
+            value: "from-request".into(),
+            enabled: true,
+        }];
+        tab.test_editor = make_code_editor("test(\"request\", true)", "txt");
+
+        let task = send_request(&mut state);
+        crate::app::settle(&mut state, task);
+
+        let tab = state.tabs.active_tab();
+        assert_eq!(tab.response.as_ref().and_then(|r| r.error.clone()), None);
+        let wire = server.join().unwrap();
+        let lower = wire.to_ascii_lowercase();
+        assert!(lower.contains("x-request: from-request\r\n"), "{wire}");
+        assert!(!lower.contains("x-request: from-collection"), "{wire}");
+        assert!(lower.contains("x-collection: one\r\n"), "{wire}");
+        assert!(!lower.contains("x-off:"), "{wire}");
+        assert!(lower.contains("authorization: bearer collection-token\r\n"), "{wire}");
+        assert!(wire.ends_with("\r\n\r\nfrom collection"), "{wire}");
+        assert_eq!(
+            tab.script_logs,
+            [rustman_core::script::ScriptLog {
+                source: rustman_core::script::ScriptSource::CollectionPreRequest,
+                text: "collection pre".into()
+            }]
+        );
+        let results: Vec<_> = tab
+            .test_results
+            .iter()
+            .map(|t| (t.name.as_str(), t.passed))
+            .collect();
+        assert_eq!(
+            results,
+            [("post", true), ("collection", true), ("request", true)]
+        );
+    }
+
 }

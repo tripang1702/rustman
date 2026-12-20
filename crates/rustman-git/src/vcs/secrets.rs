@@ -4,10 +4,10 @@
 
 use std::collections::HashMap;
 
-use rustman_core::domain::collection::SavedRequest;
+use rustman_core::domain::collection::{Collection, SavedRequest};
 use rustman_core::domain::group::{ImportedCollection, ImportedGroup};
 use rustman_core::domain::request::KeyValue;
-use rustman_core::secrets::{is_secret_value, strip_secrets};
+use rustman_core::secrets::{is_secret_value, strip_collection_settings_secrets, strip_secrets};
 
 /// Fills the secrets an incoming (pulled, checked out or restored)
 /// collection lacks from `local`, the same collection's requests as stored
@@ -26,6 +26,41 @@ pub fn keep_local_secrets(incoming: &mut ImportedCollection, local: &[SavedReque
             merge(theirs, mine);
         }
     });
+}
+
+/// The collection-settings counterpart of [`keep_local_secrets`]: local
+/// auth, proxy and certificate secrets stay here while every other settings
+/// change follows the incoming collection.
+pub fn keep_local_collection_secrets(incoming: &mut ImportedCollection, local: &Collection) {
+    let (Some(theirs), Some(mine)) = (
+        incoming.collection.settings.as_deref_mut(),
+        local.settings.as_deref(),
+    ) else {
+        return;
+    };
+    let mut stripped = mine.clone();
+    strip_collection_settings_secrets(&mut stripped);
+    keep(&mut theirs.auth.bearer_token, &mine.auth.bearer_token);
+    keep(&mut theirs.auth.basic_pass, &mine.auth.basic_pass);
+    keep(&mut theirs.auth.api_key_value, &mine.auth.api_key_value);
+    keep(&mut theirs.auth.jwt_secret, &mine.auth.jwt_secret);
+    keep(&mut theirs.auth.cookie_string, &mine.auth.cookie_string);
+    keep(&mut theirs.proxy.password, &mine.proxy.password);
+    keep_rows(&mut theirs.headers, &mine.headers, &stripped.headers);
+    for (index, cert) in theirs.client_certificates.iter_mut().enumerate() {
+        let local_cert = mine
+            .client_certificates
+            .iter()
+            .find(|c| c.domain == cert.domain && c.cert_type == cert.cert_type)
+            .or_else(|| {
+                mine.client_certificates
+                    .get(index)
+                    .filter(|c| c.cert_type == cert.cert_type)
+            });
+        if let Some(local_cert) = local_cert {
+            keep(&mut cert.passphrase, &local_cert.passphrase);
+        }
+    }
 }
 
 fn merge(theirs: &mut SavedRequest, mine: &SavedRequest) {

@@ -62,6 +62,9 @@ fn delete_collection(state: &mut AppState, id: &str) {
     detach_tabs(state, &request_ids);
     state.groups.retain(|g| !group_ids.contains(&g.id));
     state.collections.retain(|c| c.id != id);
+    if state.collection_page.as_ref().is_some_and(|p| p.collection_id == id) {
+        state.collection_page = None;
+    }
     state.requests.remove(id);
     crate::app::update::git::forget_collection(state, id);
     close_menu_if(state, |menu| menu == id || group_ids.iter().any(|g| g == menu));

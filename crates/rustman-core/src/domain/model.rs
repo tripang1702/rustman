@@ -115,6 +115,8 @@ fn select_body<'a>(
 pub enum AuthKind {
     #[default]
     None,
+    /// Use the collection's auth; resolved before the request is sent.
+    Inherit,
     Basic,
     Bearer,
     ApiKey,
@@ -288,7 +290,7 @@ struct AuthFields<'a> {
 
 fn select_auth(kind: AuthKind, f: AuthFields<'_>) -> Auth<&str> {
     match kind {
-        AuthKind::None => Auth::None,
+        AuthKind::None | AuthKind::Inherit => Auth::None,
         AuthKind::Basic => Auth::Basic {
             user: f.user,
             pass: f.pass,
@@ -354,6 +356,34 @@ impl Default for AuthSettings {
     }
 }
 
+impl super::collection::CollectionAuth {
+    /// This collection auth as the request model's settings.
+    pub fn to_auth_settings(&self) -> AuthSettings {
+        AuthSettings {
+            active: self.auth_type.clone().into(),
+            basic: BasicAuth {
+                user: self.basic_user.clone(),
+                pass: self.basic_pass.clone(),
+            },
+            bearer: BearerAuth {
+                token: self.bearer_token.clone(),
+            },
+            api_key: ApiKeyAuth {
+                name: self.api_key_name.clone(),
+                value: self.api_key_value.clone(),
+                location: self.api_key_location,
+            },
+            cookie: CookieAuth {
+                cookies: self.cookie_string.clone(),
+            },
+            jwt: JwtAuth {
+                secret: self.jwt_secret.clone(),
+                subject: self.jwt_subject.clone(),
+            },
+        }
+    }
+}
+
 impl From<BodyType> for BodyKind {
     fn from(kind: BodyType) -> Self {
         match kind {
@@ -382,6 +412,7 @@ impl From<AuthType> for AuthKind {
     fn from(kind: AuthType) -> Self {
         match kind {
             AuthType::None => Self::None,
+            AuthType::Inherit => Self::Inherit,
             AuthType::Basic => Self::Basic,
             AuthType::Bearer => Self::Bearer,
             AuthType::ApiKey => Self::ApiKey,
@@ -395,6 +426,7 @@ impl From<AuthKind> for AuthType {
     fn from(kind: AuthKind) -> Self {
         match kind {
             AuthKind::None => Self::None,
+            AuthKind::Inherit => Self::Inherit,
             AuthKind::Basic => Self::Basic,
             AuthKind::Bearer => Self::Bearer,
             AuthKind::ApiKey => Self::ApiKey,

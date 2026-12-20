@@ -963,6 +963,7 @@ fn random_collection(rng: &mut Rng) -> ImportedCollection {
         created_at: 1,
         source: None,
         variables: Vec::new(),
+        settings: None,
     };
     let requests = (0..rng.below(4)).map(|i| random_request(rng, i)).collect();
     let groups = (0..rng.below(3))

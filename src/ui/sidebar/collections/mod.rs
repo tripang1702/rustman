@@ -95,6 +95,10 @@ fn blocks<'a>(state: &'a AppState, t: &'static Tokens, viewport: f32) -> Element
     let cx = Context {
         t,
         selected: selected_request(state),
+        selected_collection: state
+            .collection_page
+            .as_ref()
+            .map(|page| page.collection_id.as_str()),
         renaming: state.sidebar.renaming.as_ref(),
         menu: state.sidebar.context_menu.as_deref(),
         drag: state.sidebar.drag.as_ref().and_then(|d| Drag::find(d, lines)),
@@ -227,7 +231,7 @@ mod tests {
 
     fn big_tree(dir: &TempDir) -> AppState {
         let mut state = crate::app::scratch_state(dir.path().to_path_buf());
-        state.collections = vec![Collection { id: "c".into(), name: "C".into(), created_at: 0, source: None, variables: Vec::new() }];
+        state.collections = vec![Collection { id: "c".into(), name: "C".into(), created_at: 0, source: None, variables: Vec::new(), settings: None }];
         let requests = (0..REQUESTS).map(|i| SavedRequest::new_in_group("c".into(), None, format!("Request {i}"), i as i64));
         state.requests.insert("c".into(), requests.collect());
         state.sidebar.expanded.insert("c".into());

@@ -5,7 +5,8 @@
       "name": "Storefront API",
       "created_at": 1785000000000,
       "source": null,
-      "variables": null
+      "variables": null,
+      "settings": null
     }
   ],
   "groups": [

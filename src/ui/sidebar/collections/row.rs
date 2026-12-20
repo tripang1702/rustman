@@ -44,6 +44,7 @@ pub static METHOD_COLUMN: LazyLock<f32> = LazyLock::new(|| {
 pub struct Context<'a> {
     pub t: &'static Tokens,
     pub selected: Option<&'a str>,
+    pub selected_collection: Option<&'a str>,
     pub renaming: Option<&'a Rename>,
     pub menu: Option<&'a str>,
     pub drag: Option<Drag<'a>>,
@@ -88,7 +89,11 @@ pub fn view(cx: &Context<'_>, index: usize, line: &Line) -> Element<'static, Mes
     }
     let menu_open = cx.menu == Some(row.id.as_str());
     let panel = menu_open.then(|| row_menu(cx.t, row));
-    let selected = cx.selected == Some(row.id.as_str()) && matches!(row.kind, RowKind::Request { .. });
+    let selected = match row.kind {
+        RowKind::Request { .. } => cx.selected == Some(row.id.as_str()),
+        RowKind::Collection { .. } => cx.selected_collection == Some(row.id.as_str()),
+        RowKind::Folder { .. } | RowKind::Empty { .. } => false,
+    };
     let base = draggable(cx, index, line, selected);
     let actions = actions_button(cx.t, row, menu_open);
     if cx.drag.is_some() {

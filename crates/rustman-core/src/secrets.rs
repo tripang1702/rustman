@@ -1,6 +1,6 @@
 //! Which saved values are credentials, so a shared file can leave them out.
 
-use crate::domain::collection::{CollectionSource, SavedRequest};
+use crate::domain::collection::{CollectionSettings, CollectionSource, SavedRequest};
 use crate::domain::group::{ImportedCollection, ImportedGroup};
 use crate::template::{has_placeholder, is_only_placeholders};
 use crate::url::{decode_query_component, split_fragment, userinfo_password};
@@ -130,11 +130,48 @@ pub fn strip_source_secrets(source: &mut CollectionSource) {
     }
 }
 
+/// Blanks the credentials a collection's settings hold: every auth scheme's
+/// token, password, API key, JWT secret and cookie string; the proxy
+/// password; client-certificate passphrases; and credential-named header
+/// rows. Names and `{{variable}}` references stay.
+pub fn strip_collection_settings_secrets(settings: &mut CollectionSettings) {
+    let auth = [
+        &mut settings.auth.bearer_token,
+        &mut settings.auth.basic_pass,
+        &mut settings.auth.api_key_value,
+        &mut settings.auth.jwt_secret,
+        &mut settings.auth.cookie_string,
+    ];
+    let headers = settings
+        .headers
+        .iter_mut()
+        .filter(|row| is_credential_name(&row.key))
+        .map(|row| &mut row.value);
+    let passphrases = settings
+        .client_certificates
+        .iter_mut()
+        .map(|cert| &mut cert.passphrase);
+    for value in auth
+        .into_iter()
+        .chain(headers)
+        .chain([&mut settings.proxy.password])
+        .chain(passphrases)
+    {
+        if is_secret_value(value) {
+            value.clear();
+        }
+    }
+}
+
 /// [`strip_secrets`] for every request in `collection`, folders included,
-/// and [`strip_source_secrets`] for its source.
+/// [`strip_collection_settings_secrets`] for its settings, and
+/// [`strip_source_secrets`] for its source.
 pub fn strip_collection_secrets(collection: &mut ImportedCollection) {
     if let Some(source) = &mut collection.collection.source {
         strip_source_secrets(source);
+    }
+    if let Some(settings) = &mut collection.collection.settings {
+        strip_collection_settings_secrets(settings);
     }
     collection.requests.iter_mut().for_each(strip_secrets);
     collection.groups.iter_mut().for_each(strip_group_secrets);
@@ -202,6 +239,75 @@ mod tests {
             ),
             ("admin", "X-Key", "user-1")
         );
+    }
+
+    #[test]
+    fn collection_settings_credentials_are_blanked_and_references_kept() {
+        use crate::domain::collection::{
+            ClientCertificate, Collection, CollectionAuth, CollectionProxy,
+        };
+        let settings = CollectionSettings {
+            auth: CollectionAuth {
+                auth_type: crate::domain::request::AuthType::Bearer,
+                bearer_token: "t0k".into(),
+                basic_pass: "{{password}}".into(),
+                api_key_value: "k3y".into(),
+                cookie_string: "sid=abc".into(),
+                jwt_secret: "signing".into(),
+                jwt_subject: "user-1".into(),
+                ..CollectionAuth::default()
+            },
+            headers: vec![
+                row("Authorization", "Bearer t0k", true),
+                row("X-Tag", "keep-me", true),
+                row("X-Api-Key", "{{key}}", true),
+            ],
+            proxy: CollectionProxy {
+                password: "proxy-secret".into(),
+                username: "proxy-user".into(),
+                ..CollectionProxy::default()
+            },
+            client_certificates: vec![ClientCertificate {
+                domain: "api.example.com".into(),
+                passphrase: "cert-pass".into(),
+                ..ClientCertificate::default()
+            }],
+            ..Default::default()
+        };
+        let mut collection = ImportedCollection {
+            collection: Collection {
+                settings: Some(Box::new(settings)),
+                ..Collection::new("c".into())
+            },
+            requests: Vec::new(),
+            groups: Vec::new(),
+        };
+
+        strip_collection_secrets(&mut collection);
+
+        let settings = collection.collection.settings.unwrap();
+        assert_eq!(
+            (
+                settings.auth.bearer_token.as_str(),
+                settings.auth.basic_pass.as_str(),
+                settings.auth.api_key_value.as_str(),
+                settings.auth.cookie_string.as_str(),
+                settings.auth.jwt_secret.as_str(),
+                settings.auth.jwt_subject.as_str(),
+            ),
+            ("", "{{password}}", "", "", "", "user-1")
+        );
+        assert_eq!(
+            rows(&settings.headers),
+            [
+                ("Authorization", "", true),
+                ("X-Tag", "keep-me", true),
+                ("X-Api-Key", "{{key}}", true),
+            ]
+        );
+        assert_eq!(settings.proxy.password, "");
+        assert_eq!(settings.proxy.username, "proxy-user");
+        assert_eq!(settings.client_certificates[0].passphrase, "");
     }
 
     #[test]

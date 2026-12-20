@@ -1,3 +1,4 @@
+pub mod collection_page;
 pub mod console;
 pub mod git;
 pub mod response_view;

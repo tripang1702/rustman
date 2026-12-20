@@ -19,6 +19,7 @@ fn app() -> (AppState, TempDir) {
             created_at: 0,
             source: None,
             variables: Vec::new(),
+            settings: None,
         };
         storage::create_collection(&state.db(), &collection).unwrap();
         state.collections.push(collection);
@@ -83,6 +84,21 @@ fn a_click_opens_the_request_and_leaves_no_drag_behind() {
         }),
     );
     assert_eq!(order(&state, "a"), vec!["r1", "r2"]);
+}
+
+
+#[test]
+fn clicking_a_collection_opens_its_page_and_a_request_returns_to_the_tab() {
+    let (mut state, _dir) = app();
+    send(&mut state, side(SidebarMsg::ItemPressed("a".into())));
+    send(&mut state, side(SidebarMsg::ItemDragEnd));
+    let page = state.collection_page.as_ref().expect("collection page opens");
+    assert_eq!(page.collection_id, "a");
+
+    send(&mut state, side(SidebarMsg::ItemPressed("r2".into())));
+    send(&mut state, side(SidebarMsg::ItemDragEnd));
+    assert!(state.collection_page.is_none(), "a request tab takes the main area back");
+    assert_eq!(active_request(&state), Some("r2"));
 }
 
 #[test]
@@ -369,6 +385,7 @@ fn bench_tree_view() {
             created_at: 0,
             source: None,
             variables: Vec::new(),
+            settings: None,
         });
         state.sidebar.expanded.insert(cid.clone());
         for g in 0..5 {

@@ -221,6 +221,7 @@ mod tests {
             created_at: 0,
             source: None,
             variables: Vec::new(),
+            settings: None,
         };
         let tree = ImportedCollection::from_parts(collection, &groups, &requests);
 

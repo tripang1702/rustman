@@ -12,6 +12,7 @@ pub enum Message {
     Git(GitMsg),
     Import(ImportMsg),
     App(AppMsg),
+    Collection(CollectionMsg),
     Settings(SettingsMsg),
     Layout(LayoutMsg),
     Window(WindowMsg),
@@ -157,6 +158,88 @@ pub enum SidebarPanel {
     Git,
 }
 
+// ── Collection page ───────────────────────────────────────────────────────────
+
+/// Messages from the dedicated (non-modal) collection settings page.
+#[derive(Debug, Clone)]
+pub enum CollectionMsg {
+    TabSelected(crate::state::collection_page::CollectionTab),
+    SettingsTabSelected(crate::state::collection_page::CollectionSettingsTab),
+    Saved,
+    Closed,
+    // Headers
+    HeaderToggled(String),
+    HeaderKeyChanged(String, String),
+    HeaderValueChanged(String, String),
+    HeaderRemoved(String),
+    /// Typing into the headers table's placeholder row adds a row.
+    HeaderAppended(KvField, String),
+    HeadersBulkToggle,
+    HeadersBulkEdited(iced::widget::text_editor::Action),
+    // Vars (pre-request collection variables and post-response variables)
+    VarAdded(crate::state::collection_page::CollectionVarsPart),
+    VarRemoved(crate::state::collection_page::CollectionVarsPart, String),
+    VarToggled(crate::state::collection_page::CollectionVarsPart, String),
+    VarKeyChanged(crate::state::collection_page::CollectionVarsPart, String, String),
+    VarValueChanged(crate::state::collection_page::CollectionVarsPart, String, String),
+    VarKindChanged(
+        crate::state::collection_page::CollectionVarsPart,
+        String,
+        crate::domain::environment::VariableKind,
+    ),
+    VarSecretToggled(crate::state::collection_page::CollectionVarsPart, String),
+    VarDescriptionChanged(crate::state::collection_page::CollectionVarsPart, String, String),
+    // Auth
+    AuthTypeChanged(String),
+    BearerTokenChanged(String),
+    BasicUserChanged(String),
+    BasicPassChanged(String),
+    ApiKeyNameChanged(String),
+    ApiKeyValueChanged(String),
+    ApiKeyLocationChanged(String),
+    CookieStringChanged(String),
+    JwtSecretChanged(String),
+    JwtSubjectChanged(String),
+    // Script and Tests editors
+    PreRequestEdited(iced::widget::text_editor::Action),
+    PostResponseEdited(iced::widget::text_editor::Action),
+    TestsEdited(iced::widget::text_editor::Action),
+    // Protobuf
+    ProtoFileAdded,
+    ProtoFileChanged(usize, String),
+    ProtoFileRemoved(usize),
+    ImportPathAdded,
+    ImportPathChanged(usize, String),
+    ImportPathToggled(usize),
+    ImportPathRemoved(usize),
+    // Settings → Presets
+    PresetRequestTypeChanged(crate::domain::collection::PresetRequestType),
+    PresetRequestUrlChanged(String),
+    PresetEnvironmentChanged(Option<String>),
+    // Settings → Proxy
+    ProxyModeChanged(crate::domain::collection::ProxyMode),
+    ProxyProtocolChanged(String),
+    ProxyHostnameChanged(String),
+    ProxyPortChanged(String),
+    ProxyAuthToggled,
+    ProxyUsernameChanged(String),
+    ProxyPasswordChanged(String),
+    ProxyBypassChanged(String),
+    // Settings → Client certificates
+    CertAdded,
+    CertRemoved(usize),
+    CertDomainChanged(usize, String),
+    CertTypeChanged(usize, crate::domain::collection::ClientCertificateType),
+    CertFilePathChanged(usize, String),
+    CertKeyFilePathChanged(usize, String),
+    CertPfxFilePathChanged(usize, String),
+    CertPassphraseChanged(usize, String),
+    CertDisabledToggled(usize),
+    // Settings → Protocols
+    HttpVersionChanged(crate::domain::collection::HttpVersionMode),
+    GraphqlVersionChanged(crate::domain::collection::HttpVersionMode),
+}
+
 // ── Request ───────────────────────────────────────────────────────────────────
 
 /// A file read for a form upload.
@@ -280,8 +363,20 @@ pub enum RequestMsg {
     // Variable completion popup
     /// Alt+Space: open the completion popup for the field last typed in.
     CompletionRequested,
+    /// Move the highlighted completion entry by this many rows.
+    CompletionMoved(i32),
+    /// Insert the highlighted completion entry.
+    CompletionAcceptedSelected,
+    /// Dismiss the completion popup without inserting anything.
+    CompletionDismissed,
     /// Insert `{{name}}` at the open placeholder (or at the end).
     CompletionAccepted(String),
+    /// Pointer moved over the URL bar, at this x offset inside the bar.
+    /// `None` means the pointer is below the bar (over the preview row):
+    /// keep the hovered variable so its control stays reachable.
+    UrlHovered(Option<f32>),
+    /// Pointer left the URL bar and its hover preview.
+    UrlHoverExited,
     /// Open the "create variable" menu for this unresolved `{{name}}`.
     VariableMenuOpened(String),
     // Undefined-variable chip

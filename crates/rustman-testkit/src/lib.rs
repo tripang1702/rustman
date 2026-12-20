@@ -159,6 +159,7 @@ fn is_whole_request(raw: &[u8]) -> bool {
 pub fn every_auth_type() -> Vec<AuthType> {
     let all = [
         AuthType::None,
+        AuthType::Inherit,
         AuthType::Basic,
         AuthType::Bearer,
         AuthType::ApiKey,
@@ -168,6 +169,7 @@ pub fn every_auth_type() -> Vec<AuthType> {
     for a in &all {
         match a {
             AuthType::None
+            | AuthType::Inherit
             | AuthType::Basic
             | AuthType::Bearer
             | AuthType::ApiKey
@@ -324,8 +326,8 @@ pub fn full_saved_request() -> SavedRequest {
     }
 }
 
-/// Seven requests: one per HTTP method, covering every auth type, every body
-/// type and both API-key locations, each with the fields its kind uses.
+/// Requests covering every HTTP method, auth type, body type and both
+/// API-key locations, each with the fields its kind uses.
 pub fn request_variants() -> Vec<SavedRequest> {
     let mut none = blank_request("req-get", "List products");
     none.url = "{{base_url}}/products?page=1".into();
@@ -369,6 +371,10 @@ pub fn request_variants() -> Vec<SavedRequest> {
     jwt.body = "mutation { deleteProduct(id: 1) }".into();
     jwt.graphql_variables = "{\"dryRun\": true}".into();
 
+    let mut inherit = blank_request("req-inherit", "List with collection auth");
+    inherit.url = "{{base_url}}/me".into();
+    inherit.auth_type = AuthType::Inherit;
+
     let mut cookie = blank_request("req-head", "Check session");
     cookie.method = HttpMethod::Head;
     cookie.url = "{{base_url}}/session".into();
@@ -394,6 +400,7 @@ pub fn request_variants() -> Vec<SavedRequest> {
         jwt,
         cookie,
         api_key_query,
+        inherit,
     ];
     for (i, r) in out.iter_mut().enumerate() {
         r.sort_order = i64::try_from(i).expect("a handful of variants");
@@ -435,6 +442,7 @@ pub fn sample_collection() -> ImportedCollection {
             created_at: 1_785_000_000_000,
             source: None,
             variables: Vec::new(),
+            settings: None,
         },
         requests: vec![root_first, root_second],
         groups: vec![
@@ -482,6 +490,7 @@ pub fn second_collection() -> ImportedCollection {
             created_at: 1_785_000_100_000,
             source: None,
             variables: Vec::new(),
+            settings: None,
         },
         requests: vec![req],
         groups: Vec::new(),

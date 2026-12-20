@@ -416,6 +416,59 @@ fn committed_files_hold_no_secrets() {
 }
 
 #[test]
+fn collection_settings_secrets_stay_out_of_git_and_keep_local_values() {
+    use rustman_core::domain::collection::{
+        ClientCertificate, CollectionAuth, CollectionProxy, CollectionSettings,
+    };
+    let settings = CollectionSettings {
+        auth: CollectionAuth {
+            auth_type: rustman_core::domain::request::AuthType::Bearer,
+            bearer_token: "git-tok".into(),
+            ..CollectionAuth::default()
+        },
+        headers: vec![
+            kv("h-auth", "Authorization", "Bearer hdr", true),
+            kv("h-tag", "X-Tag", "keep", true),
+        ],
+        proxy: CollectionProxy {
+            username: "proxy-user".into(),
+            password: "proxy-pw".into(),
+            ..CollectionProxy::default()
+        },
+        client_certificates: vec![ClientCertificate {
+            domain: "api.example.com".into(),
+            passphrase: "cert-pw".into(),
+            ..ClientCertificate::default()
+        }],
+        ..CollectionSettings::default()
+    };
+    let mut local = second_collection();
+    local.collection.settings = Some(Box::new(settings));
+
+    let mut pulled = without_secrets(&local);
+    let stripped = pulled.collection.settings.as_ref().unwrap();
+    assert_eq!(stripped.auth.bearer_token, "");
+    assert_eq!(stripped.headers[0].value, "");
+    assert_eq!(stripped.proxy.password, "");
+    assert_eq!(stripped.client_certificates[0].passphrase, "");
+
+    let changed = pulled.collection.settings.as_mut().unwrap();
+    changed.auth.basic_user = "teammate".into();
+    changed.headers[1].value = "teammate".into();
+    changed.proxy.username = "teammate".into();
+    keep_local_collection_secrets(&mut pulled, &local.collection);
+
+    let merged = pulled.collection.settings.unwrap();
+    assert_eq!(merged.auth.bearer_token, "git-tok");
+    assert_eq!(merged.auth.basic_user, "teammate");
+    assert_eq!(merged.headers[0].value, "Bearer hdr");
+    assert_eq!(merged.headers[1].value, "teammate");
+    assert_eq!(merged.proxy.password, "proxy-pw");
+    assert_eq!(merged.proxy.username, "teammate");
+    assert_eq!(merged.client_certificates[0].passphrase, "cert-pw");
+}
+
+#[test]
 fn blank_incoming_secrets_keep_the_local_ones() {
     let (dir, _) = committed_repo("Storefront API");
     let local = sample_collection();

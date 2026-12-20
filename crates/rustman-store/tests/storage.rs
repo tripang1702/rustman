@@ -68,6 +68,7 @@ fn collections_round_trip_in_creation_order() {
         created_at: 20,
         source: None,
         variables: Vec::new(),
+        settings: None,
     };
     let older = Collection {
         id: "a".into(),
@@ -75,6 +76,7 @@ fn collections_round_trip_in_creation_order() {
         created_at: 10,
         source: None,
         variables: Vec::new(),
+        settings: None,
     };
     create_collection(&conn, &newer).unwrap();
     create_collection(&conn, &older).unwrap();

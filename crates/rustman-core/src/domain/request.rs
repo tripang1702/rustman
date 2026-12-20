@@ -78,6 +78,7 @@ pub enum BodyType {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuthType {
     None,
+    Inherit,
     Basic,
     Bearer,
     ApiKey,
@@ -90,6 +91,7 @@ impl AuthType {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::None => "none",
+            Self::Inherit => "inherit",
             Self::Basic => "basic",
             Self::Bearer => "bearer",
             Self::ApiKey => "apikey",
@@ -105,6 +107,7 @@ impl FromStr for AuthType {
     /// Unknown ids parse as [`AuthType::None`].
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Ok(match s {
+            "inherit" => Self::Inherit,
             "basic" => Self::Basic,
             "bearer" => Self::Bearer,
             "apikey" => Self::ApiKey,

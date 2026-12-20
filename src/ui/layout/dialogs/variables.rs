@@ -60,6 +60,7 @@ pub(in crate::ui::layout) fn variables_dialog(state: &AppState) -> Element<'_, M
         &actions,
         &state.chrome.revealed_variables,
         false,
+        None,
         "Add variable",
     );
     let scrolled = scroll::vertical(

@@ -38,6 +38,10 @@ const AUTH_TYPES: &[Choice] = &[
         label: "No Auth",
     },
     Choice {
+        id: "inherit",
+        label: "Inherit from Collection",
+    },
+    Choice {
         id: "bearer",
         label: "Bearer Token",
     },
@@ -200,6 +204,11 @@ pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
         .spacing(6)
         .into(),
 
+        AuthType::Inherit => no_auth_with(
+            "This request inherits authorization from its collection",
+            "Set an auth type in the collection page, or pick a type above to override it.",
+        ),
+
         AuthType::None => no_auth(),
     };
 
@@ -210,14 +219,19 @@ pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
 
 /// The "No Auth" state: a short explanation instead of a blank panel.
 fn no_auth() -> Element<'static, Message> {
+    no_auth_with(
+        "This request does not use authorization",
+        "Pick a type above to add a bearer token, basic auth, an API key, a signed JWT or a cookie.",
+    )
+}
+
+fn no_auth_with(title: &'static str, detail: &'static str) -> Element<'static, Message> {
     container(
         column![
             icons::lock().size(20).color(Palette::text_subtle()),
             Space::new().height(crate::ui::theme::SPACE_XS),
-            text("This request does not use authorization")
-                .size(TEXT_MD)
-                .color(Palette::text_muted()),
-            text("Pick a type above to add a bearer token, basic auth, an API key, a signed JWT or a cookie.")
+            text(title).size(TEXT_MD).color(Palette::text_muted()),
+            text(detail)
                 .size(TEXT_CAPTION)
                 .color(Palette::text_subtle())
                 .align_x(Alignment::Center),

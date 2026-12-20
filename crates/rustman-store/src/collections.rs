@@ -1,5 +1,5 @@
 use rusqlite::{Connection, params};
-use rustman_core::domain::collection::{Collection, CollectionSource};
+use rustman_core::domain::collection::{Collection, CollectionSettings, CollectionSource};
 use rustman_core::domain::environment::EnvVariable;
 
 use crate::error::{DbError, atomically};
@@ -8,17 +8,21 @@ use crate::rows::decode;
 
 pub(crate) fn all(conn: &Connection) -> Result<Vec<Collection>, DbError> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, created_at, source, variables FROM collections ORDER BY created_at ASC",
+        "SELECT id, name, created_at, source, variables, settings FROM collections ORDER BY created_at ASC",
     )?;
     let rows = stmt.query_map([], |r| {
         let id: String = r.get(0)?;
         let source: Option<String> = r.get(3)?;
         let variables: Option<String> = r.get(4)?;
+        let settings: Option<String> = r.get(5)?;
         Ok(Collection {
             source: source.and_then(|json| decode(&json, "source of collection", &id)),
             variables: variables
                 .and_then(|json| decode::<Vec<EnvVariable>>(&json, "variables of collection", &id))
                 .unwrap_or_default(),
+            settings: settings
+                .and_then(|json| decode::<CollectionSettings>(&json, "settings of collection", &id))
+                .map(Box::new),
             id,
             name: r.get(1)?,
             created_at: r.get(2)?,
@@ -29,14 +33,15 @@ pub(crate) fn all(conn: &Connection) -> Result<Vec<Collection>, DbError> {
 
 pub(crate) fn insert(conn: &Connection, c: &Collection) -> Result<(), DbError> {
     conn.execute(
-        "INSERT INTO collections (id, name, created_at, source, variables) \
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO collections (id, name, created_at, source, variables, settings) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             c.id,
             c.name,
             c.created_at,
             source_json(c.source.as_ref())?,
-            variables_json(&c.variables)?
+            variables_json(&c.variables)?,
+            settings_json(c.settings.as_deref())?
         ],
     )?;
     Ok(())
@@ -46,16 +51,17 @@ pub(crate) fn insert(conn: &Connection, c: &Collection) -> Result<(), DbError> {
 /// and variables.
 pub(crate) fn upsert(conn: &Connection, c: &Collection) -> Result<(), DbError> {
     conn.execute(
-        "INSERT INTO collections (id, name, created_at, source, variables) \
-         VALUES (?1, ?2, ?3, ?4, ?5) \
+        "INSERT INTO collections (id, name, created_at, source, variables, settings) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
          ON CONFLICT(id) DO UPDATE SET name = excluded.name, source = excluded.source, \
-             variables = excluded.variables",
+             variables = excluded.variables, settings = excluded.settings",
         params![
             c.id,
             c.name,
             c.created_at,
             source_json(c.source.as_ref())?,
-            variables_json(&c.variables)?
+            variables_json(&c.variables)?,
+            settings_json(c.settings.as_deref())?
         ],
     )?;
     Ok(())
@@ -72,6 +78,13 @@ fn variables_json(variables: &[EnvVariable]) -> Result<Option<String>, DbError> 
     Ok(Some(serde_json::to_string(variables)?))
 }
 
+fn settings_json(settings: Option<&CollectionSettings>) -> Result<Option<String>, DbError> {
+    Ok(match settings {
+        Some(s) if !s.is_empty() => Some(serde_json::to_string(s)?),
+        _ => None,
+    })
+}
+
 pub(crate) fn set_variables(
     conn: &Connection,
     id: &str,
@@ -80,6 +93,18 @@ pub(crate) fn set_variables(
     conn.execute(
         "UPDATE collections SET variables=?1 WHERE id=?2",
         params![variables_json(variables)?, id],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn set_settings(
+    conn: &Connection,
+    id: &str,
+    settings: Option<&CollectionSettings>,
+) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE collections SET settings=?1 WHERE id=?2",
+        params![settings_json(settings)?, id],
     )?;
     Ok(())
 }

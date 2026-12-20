@@ -70,8 +70,11 @@ pub trait ScriptHost {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScriptSource {
     GlobalPreRequest,
+    CollectionPreRequest,
     PreRequest,
     GlobalTest,
+    CollectionPostResponse,
+    CollectionTest,
     Test,
 }
 
@@ -80,8 +83,11 @@ impl ScriptSource {
     pub fn label(self) -> &'static str {
         match self {
             Self::GlobalPreRequest => "Global pre-request script",
+            Self::CollectionPreRequest => "Collection pre-request script",
             Self::PreRequest => "Pre-request script",
             Self::GlobalTest => "Global test script",
+            Self::CollectionPostResponse => "Collection post-response script",
+            Self::CollectionTest => "Collection test script",
             Self::Test => "Test script",
         }
     }
@@ -255,24 +261,39 @@ pub fn prepare_in(
     scope: &VariableScope,
     env: Option<&mut AppEnvironment>,
 ) -> ScriptsOutcome {
-    let outcome = run_pre_request(host, global, request, scope, env);
+    prepare_with_collection_in(host, global, "", request, scope, env)
+}
+
+/// [`prepare_in`] with the collection's pre-request script, which runs after
+/// the global script and before the request's own.
+pub fn prepare_with_collection_in(
+    host: &impl ScriptHost,
+    global: &str,
+    collection_pre_request: &str,
+    request: &mut Request,
+    scope: &VariableScope,
+    env: Option<&mut AppEnvironment>,
+) -> ScriptsOutcome {
+    let outcome = run_pre_request(host, global, collection_pre_request, request, scope, env);
     if outcome.error.is_none() {
         outcome.apply_to(request);
     }
     outcome
 }
 
-/// The pre-request scripts in order; the second sees the headers and body
-/// the first set.
+/// The pre-request scripts in order; each sees the headers and body the
+/// ones before it set.
 fn run_pre_request(
     host: &impl ScriptHost,
     global: &str,
+    collection_pre_request: &str,
     request: &Request,
     scope: &VariableScope,
     env: Option<&mut AppEnvironment>,
 ) -> ScriptsOutcome {
     let scripts = [
         (ScriptSource::GlobalPreRequest, global),
+        (ScriptSource::CollectionPreRequest, collection_pre_request),
         (
             ScriptSource::PreRequest,
             request.scripts.pre_request.as_str(),
@@ -316,8 +337,43 @@ pub fn run_tests_in(
     scope: &VariableScope,
     env: Option<&mut AppEnvironment>,
 ) -> ScriptsOutcome {
+    run_tests_with_collection_in(
+        host,
+        global,
+        CollectionResponseScripts::default(),
+        request,
+        response,
+        scope,
+        env,
+    )
+}
+
+/// The collection scripts a response runs before the request's own test.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CollectionResponseScripts<'a> {
+    pub post_response: &'a str,
+    pub tests: &'a str,
+}
+
+/// [`run_tests_in`] with the collection's post-response script and tests:
+/// global tests, then the collection post-response script, its tests, and
+/// finally the request's own test script.
+pub fn run_tests_with_collection_in(
+    host: &impl ScriptHost,
+    global: &str,
+    collection: CollectionResponseScripts<'_>,
+    request: &Request,
+    response: &HttpResponse,
+    scope: &VariableScope,
+    env: Option<&mut AppEnvironment>,
+) -> ScriptsOutcome {
     let scripts = [
         (ScriptSource::GlobalTest, global),
+        (
+            ScriptSource::CollectionPostResponse,
+            collection.post_response,
+        ),
+        (ScriptSource::CollectionTest, collection.tests),
         (ScriptSource::Test, request.scripts.test.as_str()),
     ];
     // As sent, before a test script changes a variable it was sent with.
@@ -667,6 +723,7 @@ pub(crate) mod tests {
         let outcome = run_pre_request(
             &host,
             "global",
+            "",
             &request("own", ""),
             &VariableScope::empty(),
             Some(&mut env),
@@ -703,6 +760,7 @@ pub(crate) mod tests {
         let outcome = run_pre_request(
             &host,
             "global",
+            "",
             &request("fail", ""),
             &VariableScope::empty(),
             Some(&mut env),
@@ -766,6 +824,7 @@ pub(crate) mod tests {
         let outcome = run_pre_request(
             &host,
             "  \n",
+            "",
             &request("own", ""),
             &VariableScope::empty(),
             None,
@@ -847,6 +906,146 @@ pub(crate) mod tests {
         let mut failed = request("fail", "");
         assert!(prepare(&host, "global", &mut failed, None).error.is_some());
         assert!(failed.headers.is_empty());
+    }
+
+    #[test]
+    fn collection_pre_request_runs_between_global_and_request_scripts() {
+        let host = FakeHost {
+            effects: vec![
+                ("global", vec![set_header("X-Global", "1")]),
+                (
+                    "collection pre",
+                    vec![set_header("X-Collection", "1"), Effect::Log("c".into())],
+                ),
+                ("own pre", vec![set_header("X-Own", "1")]),
+            ],
+            ..FakeHost::default()
+        };
+        let mut sent = request("own pre", "");
+        let outcome = prepare_with_collection_in(
+            &host,
+            "global",
+            "collection pre",
+            &mut sent,
+            &VariableScope::empty(),
+            None,
+        );
+        let inputs = host.inputs.borrow();
+        let sources: Vec<&str> = inputs.iter().map(|(source, _)| source.as_str()).collect();
+        assert_eq!(sources, ["global", "collection pre", "own pre"]);
+        assert_eq!(inputs[1].1.headers, pairs(&[("X-Global", "1")]));
+        assert_eq!(
+            inputs[2].1.headers,
+            pairs(&[("X-Global", "1"), ("X-Collection", "1")])
+        );
+        assert_eq!(
+            outcome.logs,
+            [ScriptLog {
+                source: ScriptSource::CollectionPreRequest,
+                text: "c".into()
+            }]
+        );
+        assert_eq!(
+            rows(&sent.headers),
+            [
+                ("X-Global", "1", true),
+                ("X-Collection", "1", true),
+                ("X-Own", "1", true)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failing_collection_pre_request_stops_the_request_script() {
+        let host = FakeHost::default();
+        let mut sent = request("never", "");
+        let outcome =
+            prepare_with_collection_in(&host, "", "fail", &mut sent, &VariableScope::empty(), None);
+        assert_eq!(
+            outcome.error.as_deref(),
+            Some("Collection pre-request script error: line 1: boom")
+        );
+        assert_eq!(
+            host.inputs.borrow().len(),
+            1,
+            "the request script didn't run"
+        );
+    }
+
+    #[test]
+    fn collection_post_response_and_tests_run_before_the_request_test() {
+        let host = FakeHost {
+            effects: vec![
+                ("global tests", vec![Effect::Log("g".into())]),
+                (
+                    "collection post",
+                    vec![
+                        Effect::Test {
+                            name: "post".into(),
+                            passed: true,
+                        },
+                        Effect::Log("p".into()),
+                    ],
+                ),
+                (
+                    "collection tests",
+                    vec![Effect::Test {
+                        name: "collection".into(),
+                        passed: true,
+                    }],
+                ),
+                (
+                    "own test",
+                    vec![Effect::Test {
+                        name: "request".into(),
+                        passed: true,
+                    }],
+                ),
+            ],
+            ..FakeHost::default()
+        };
+        let outcome = run_tests_with_collection_in(
+            &host,
+            "global tests",
+            CollectionResponseScripts {
+                post_response: "collection post",
+                tests: "collection tests",
+            },
+            &request("", "own test"),
+            &HttpResponse::default(),
+            &VariableScope::empty(),
+            None,
+        );
+        let sources: Vec<String> = host
+            .inputs
+            .borrow()
+            .iter()
+            .map(|(source, _)| source.clone())
+            .collect();
+        assert_eq!(
+            sources,
+            [
+                "global tests",
+                "collection post",
+                "collection tests",
+                "own test"
+            ]
+        );
+        assert_eq!(
+            outcome.logs,
+            [
+                ScriptLog {
+                    source: ScriptSource::GlobalTest,
+                    text: "g".into()
+                },
+                ScriptLog {
+                    source: ScriptSource::CollectionPostResponse,
+                    text: "p".into()
+                }
+            ]
+        );
+        let names: Vec<&str> = outcome.tests.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["post", "collection", "request"]);
     }
 
     #[test]

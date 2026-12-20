@@ -1,20 +1,21 @@
 //! The request Vars tab: variables that apply to this request only and win
 //! over folder, environment, collection and global scopes.
 
-use std::collections::HashSet;
-
 use iced::widget::{column, text};
 use iced::{Element, Length};
 
+use crate::app::AppState;
 use crate::message::{Message, RequestMsg};
-use crate::state::tabs::RequestTabState;
+use crate::state::tabs::{CompletionField, RequestTabState};
 use crate::ui::components::scroll;
-use crate::ui::components::vars_table::{VarActions, variables_table};
+use crate::ui::components::vars_table::{VarActions, VarCompletion, variables_table};
+use crate::ui::request::completion;
 use crate::ui::theme::{SPACE_LG, SPACE_MD, TEXT_SM, Tokens};
 
 const HELP: &str = "Variables defined here apply only to this request. They override folder, environment, collection and global variables.";
 
-pub fn view<'a>(tab: &'a RequestTabState, revealed: &'a HashSet<String>, t: &'a Tokens) -> Element<'a, Message> {
+pub fn view<'a>(tab: &'a RequestTabState, state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
+    let revealed = &state.chrome.revealed_variables;
     let actions = VarActions {
         add: Message::Request(RequestMsg::VarAdded),
         remove: std::rc::Rc::new(|row| Message::Request(RequestMsg::VarRemoved(row))),
@@ -25,7 +26,26 @@ pub fn view<'a>(tab: &'a RequestTabState, revealed: &'a HashSet<String>, t: &'a 
         secret: std::rc::Rc::new(|row| Message::Request(RequestMsg::VarSecretToggled(row))),
         description: std::rc::Rc::new(|row, description| Message::Request(RequestMsg::VarDescriptionChanged(row, description))),
     };
-    let table = variables_table(t, &tab.request_vars, &actions, revealed, false, "Add variable");
+    let completion = tab.completion.as_ref().and_then(|active| {
+        let value = match &active.field {
+            CompletionField::RequestVarKey(_) => false,
+            CompletionField::RequestVarValue(_) => true,
+            _ => return None,
+        };
+        let row_id = match &active.field {
+            CompletionField::RequestVarKey(id) | CompletionField::RequestVarValue(id) => id.as_str(),
+            _ => return None,
+        };
+        let scope = state.scope_for_tab(tab, state.active_env());
+        let panel = completion::panel_for(tab, &scope, &active.field, t)?;
+        Some(VarCompletion {
+            row_id,
+            value,
+            panel,
+            dismiss: Message::Request(RequestMsg::CompletionDismissed),
+        })
+    });
+    let table = variables_table(t, &tab.request_vars, &actions, revealed, false, completion, "Add variable");
     let content = column![
         text(HELP).size(TEXT_SM).color(t.text_muted),
         table,
@@ -53,6 +73,7 @@ mod tests {
             tab.completion = Some(Completion {
                 field: CompletionField::Url,
                 query: String::new(),
+                selected: 0,
             });
         }
         let tab = state.tabs.active_tab();
@@ -60,7 +81,7 @@ mod tests {
         let entries = super::super::completion::matching(tab, &scope);
         assert_eq!(entries.len(), 1);
         let t = state.tokens();
-        let _ = super::view(tab, &state.chrome.revealed_variables, t);
-        let _ = super::super::completion::view(entries, t);
+        let _ = super::view(tab, &state, t);
+        let _ = super::super::completion::panel(entries, 0, t);
     }
 }

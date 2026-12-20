@@ -38,6 +38,8 @@ pub struct Chrome {
     pub curl_keep_variables: bool,
     /// The unresolved variable whose "create in…" menu is open.
     pub variable_menu_name: Option<String>,
+    /// Pointer x over the URL bar while hovering a `{{variable}}` there.
+    pub url_hover_x: Option<f32>,
     /// Secret variable rows whose value the user chose to reveal.
     pub revealed_variables: std::collections::HashSet<String>,
     /// Why the last update check failed, for a quiet note in Settings.
@@ -114,6 +116,8 @@ pub struct AppState {
     pub palette_results: crate::ui::command_palette::Results,
     /// The open Settings page; `None` when Settings is closed.
     pub settings_page: Option<crate::ui::settings::Page>,
+    /// The dedicated collection page shown in the main area, if any.
+    pub collection_page: Option<crate::state::collection_page::CollectionPageState>,
     /// Footer taps toward the creator easter egg (resets on unlock).
     pub creator_taps: u8,
     /// Triple-tapped footer: show the hidden creator card.

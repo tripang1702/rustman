@@ -81,6 +81,7 @@ fn collection() -> (Collection, Vec<SavedRequest>) {
         created_at: 0,
         source: None,
         variables: Vec::new(),
+        settings: None,
     };
     let requests = vec![
         request(&collection, "Healthy", "/ok", 0),

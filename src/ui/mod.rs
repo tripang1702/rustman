@@ -1,3 +1,4 @@
+pub mod collection;
 pub mod command_palette;
 pub mod components;
 pub mod format;

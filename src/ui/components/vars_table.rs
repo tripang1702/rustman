@@ -11,6 +11,7 @@ use crate::domain::environment::{EnvVariable, VariableKind};
 use crate::message::{AppMsg, Message};
 use crate::ui::components::button::{self, Size, Variant};
 use crate::ui::components::icon_button::{IconSize, icon_button};
+use crate::ui::components::menu::{self, Align};
 use crate::ui::components::{field, tooltip};
 use crate::ui::icons::{self, eye, eye_closed};
 use crate::ui::theme::{
@@ -45,6 +46,15 @@ pub struct VarActions {
     pub description: Rc<dyn Fn(String, String) -> Message>,
 }
 
+/// A variable-completion panel anchored to one row's key or value input.
+pub struct VarCompletion<'a> {
+    pub row_id: &'a str,
+    /// `false` anchors under the name input, `true` under the value input.
+    pub value: bool,
+    pub panel: Element<'a, Message>,
+    pub dismiss: Message,
+}
+
 /// All variable rows plus the "Add variable" button. `compact` stacks the
 /// type/secret/description fields under the value so the table fits in the
 /// narrow sidebar; otherwise the columns line up under one header.
@@ -54,6 +64,7 @@ pub fn variables_table<'a>(
     actions: &VarActions,
     revealed: &'a HashSet<String>,
     compact: bool,
+    mut completion: Option<VarCompletion<'a>>,
     add_label: &'a str,
 ) -> Element<'a, Message> {
     let mut table = column![].width(Length::Fill);
@@ -64,10 +75,17 @@ pub fn variables_table<'a>(
     }
     for (index, variable) in rows.iter().enumerate() {
         let duplicate = crate::state::sidebar::shadowed(rows, index);
+        let row_completion = match completion.take() {
+            Some(c) if c.row_id == variable.id => Some(c),
+            other => {
+                completion = other;
+                None
+            }
+        };
         let row_el = if compact {
-            compact_row(t, variable, actions, revealed, duplicate)
+            compact_row(t, variable, actions, revealed, duplicate, row_completion)
         } else {
-            wide_row(t, variable, actions, revealed, duplicate)
+            wide_row(t, variable, actions, revealed, duplicate, row_completion)
         };
         table = table.push(row_el);
     }
@@ -138,11 +156,20 @@ fn wide_row<'a>(
     actions: &VarActions,
     revealed: &'a HashSet<String>,
     duplicate: bool,
+    completion: Option<VarCompletion<'a>>,
 ) -> Element<'a, Message> {
     let id = variable.id.as_str();
     let check = enabled_box(t, variable, actions);
-    let key = key_input(t, variable, actions, duplicate).width(Length::FillPortion(3));
+    let (key_completion, value_completion) = match completion {
+        Some(c) if c.value => (None, Some(c)),
+        other => (other, None),
+    };
+    let key: Element<'a, Message> = key_input(t, variable, actions, duplicate)
+        .width(Length::FillPortion(3))
+        .into();
+    let key = wrap_completion(key, key_completion);
     let value = value_cell(t, variable, actions, revealed, Length::FillPortion(4));
+    let value = wrap_completion(value, value_completion);
     let kind = kind_picker(variable, actions).width(Length::Fixed(88.0));
     let secret = secret_box(t, variable, actions);
     let set_description = actions.description.clone();
@@ -167,11 +194,20 @@ fn compact_row<'a>(
     actions: &VarActions,
     revealed: &'a HashSet<String>,
     duplicate: bool,
+    completion: Option<VarCompletion<'a>>,
 ) -> Element<'a, Message> {
     let id = variable.id.as_str();
     let check = enabled_box(t, variable, actions);
-    let key = key_input(t, variable, actions, duplicate).width(Length::FillPortion(2));
+    let (key_completion, value_completion) = match completion {
+        Some(c) if c.value => (None, Some(c)),
+        other => (other, None),
+    };
+    let key: Element<'a, Message> = key_input(t, variable, actions, duplicate)
+        .width(Length::FillPortion(2))
+        .into();
+    let key = wrap_completion(key, key_completion);
     let value = value_cell(t, variable, actions, revealed, Length::FillPortion(3));
+    let value = wrap_completion(value, value_completion);
     let remove = remove_button(t, variable, actions);
     let kind = kind_picker(variable, actions).width(Length::Fixed(78.0));
     let toggle_secret = actions.secret.clone();
@@ -208,6 +244,16 @@ fn compact_row<'a>(
         hairline(t),
     ]
     .into()
+}
+
+fn wrap_completion<'a>(
+    anchor: Element<'a, Message>,
+    completion: Option<VarCompletion<'a>>,
+) -> Element<'a, Message> {
+    match completion {
+        Some(c) => menu::popover(anchor, Some(c.panel), Align::Start, c.dismiss),
+        None => anchor,
+    }
 }
 
 fn enabled_box<'a>(t: &'a Tokens, variable: &'a EnvVariable, actions: &VarActions) -> Element<'a, Message> {

@@ -27,6 +27,7 @@ pub(crate) fn subscription(state: &AppState) -> Subscription<Message> {
     // See `AppState::any_visible_code_editor_focused` for why this checks
     // only the currently-visible editor(s), not every editor unconditionally.
     let code_editor_focused = state.any_visible_code_editor_focused();
+    let completion_open = state.tabs.active_tab().completion.is_some();
 
     let ws_subs: Vec<_> = state
         .tabs
@@ -66,7 +67,7 @@ pub(crate) fn subscription(state: &AppState) -> Subscription<Message> {
     if let Some(store) = &state.store {
         all.push(store.failures());
     }
-    if !code_editor_focused {
+    if !code_editor_focused && !completion_open {
         all.push(event::listen_with(tab_key));
     }
     // While a collections-tree row is pressed or dragged, make sure the

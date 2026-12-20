@@ -274,6 +274,7 @@ fn environment_editor<'a>(state: &'a AppState, t: &'static Tokens, env: &'a AppE
         &actions,
         &state.chrome.revealed_variables,
         true,
+        None,
         "Add variable",
     );
     column![
@@ -451,10 +452,10 @@ mod tests {
             }),
         };
         let revealed = HashSet::new();
-        let mut tree = Tree::new(variables_table(t, &rows_before, &actions, &revealed, true, "Add variable"));
+        let mut tree = Tree::new(variables_table(t, &rows_before, &actions, &revealed, true, None, "Add variable"));
         first_input(&mut tree).expect("the name field").focus();
 
-        tree.diff(variables_table(t, &rows_after, &actions, &revealed, true, "Add variable"));
+        tree.diff(variables_table(t, &rows_after, &actions, &revealed, true, None, "Add variable"));
         assert!(first_input(&mut tree).is_some_and(|input| input.is_focused()));
     }
 

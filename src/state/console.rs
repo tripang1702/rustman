@@ -6,18 +6,24 @@ use rustman_core::text::{head_capped, human_size};
 
 use crate::consts::CONSOLE_BYTES;
 
-const SOURCES: [ScriptSource; 4] = [
+const SOURCES: [ScriptSource; 7] = [
     ScriptSource::GlobalPreRequest,
+    ScriptSource::CollectionPreRequest,
     ScriptSource::PreRequest,
     ScriptSource::GlobalTest,
+    ScriptSource::CollectionPostResponse,
+    ScriptSource::CollectionTest,
     ScriptSource::Test,
 ];
 
 fn tag(source: ScriptSource) -> &'static str {
     match source {
         ScriptSource::GlobalPreRequest => "[global pre] ",
+        ScriptSource::CollectionPreRequest => "[collection pre] ",
         ScriptSource::PreRequest => "[pre] ",
         ScriptSource::GlobalTest => "[global test] ",
+        ScriptSource::CollectionPostResponse => "[collection post] ",
+        ScriptSource::CollectionTest => "[collection test] ",
         ScriptSource::Test => "[test] ",
     }
 }
@@ -75,5 +81,19 @@ mod tests {
         assert_eq!(head.len(), CONSOLE_BYTES);
         let rest = full_text(&logs).len() - CONSOLE_BYTES;
         assert_eq!(note, format!("… {} more", human_size(rest)));
+    }
+
+    #[test]
+    fn collection_scripts_have_their_own_console_tags() {
+        let logs = [
+            log(ScriptSource::CollectionPreRequest, "a"),
+            log(ScriptSource::CollectionPostResponse, "b"),
+            log(ScriptSource::CollectionTest, "c"),
+        ];
+        assert_eq!(
+            full_text(&logs),
+            "[collection pre] a\n[collection post] b\n[collection test] c"
+        );
+        assert_eq!(tag_len("[collection test] c"), Some("[collection test] ".len()));
     }
 }

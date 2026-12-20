@@ -104,6 +104,7 @@ mod tests {
             created_at: 0,
             source: None,
             variables: Vec::new(),
+            settings: None,
         });
     }
 
@@ -137,6 +138,7 @@ mod tests {
         let folder_id = folder.id.clone();
         state.groups.push(folder);
         let request = SavedRequest::new_in_group("c".into(), Some(folder_id.clone()), "List".into(), 0);
+        state.collection_page = None;
         state.tabs.open_request(&request);
         state.requests.insert("c".into(), vec![request]);
         send(&mut state, FolderDialogMsg::Opened);

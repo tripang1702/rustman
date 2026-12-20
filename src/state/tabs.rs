@@ -139,6 +139,8 @@ pub enum CompletionField {
 pub struct Completion {
     pub field: CompletionField,
     pub query: String,
+    /// The highlighted suggestion, indexing into the matching entries.
+    pub selected: usize,
 }
 
 pub struct RequestTabState {

@@ -7,7 +7,7 @@ use std::fmt;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::domain::collection::{Collection, SavedRequest};
+use crate::domain::collection::{Collection, CollectionSettings, SavedRequest};
 use crate::domain::environment::{AppEnvironment, EnvVariable};
 use crate::domain::group::Group;
 use crate::domain::history::HistoryEntry;
@@ -37,6 +37,11 @@ pub enum Change {
     SetCollectionVariables {
         id: String,
         variables: Vec<EnvVariable>,
+    },
+    /// Replaces a collection's settings, or clears them with `None`.
+    SetCollectionSettings {
+        id: String,
+        settings: Option<Box<CollectionSettings>>,
     },
     RenameCollection {
         id: String,

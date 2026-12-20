@@ -148,6 +148,7 @@ fn create_variable(state: &mut AppState, name: &str, scope: crate::message::Vari
     }
     state.chrome.open_menu = None;
     state.chrome.variable_menu_name = None;
+    state.chrome.url_hover_x = None;
     let scope_label = match scope {
         VariableScopeChoice::Request => {
             let tab = state.tabs.active_tab_mut();
@@ -227,6 +228,7 @@ fn track_completion(tab: &mut RequestTabState, field: CompletionField, text: &st
             tab.completion = Some(Completion {
                 field: field.clone(),
                 query: query.trim_start().to_owned(),
+                selected: 0,
             });
         }
         None => tab.completion = None,
@@ -563,7 +565,58 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
         RequestMsg::CompletionRequested => {
             let field = tab.last_edit_field.clone().unwrap_or(CompletionField::Url);
             let query = field_query(tab, &field).unwrap_or_default();
-            tab.completion = Some(Completion { field, query });
+            tab.completion = Some(Completion {
+                field,
+                query,
+                selected: 0,
+            });
+        }
+        RequestMsg::CompletionMoved(delta) => {
+            let len = {
+                let tab = state.tabs.active_tab();
+                let env = state.environments.iter().find(|e| e.is_active);
+                let scope = state.scope_for_tab(tab, env);
+                crate::ui::request::completion::matching(tab, &scope).len()
+            };
+            if let Some(completion) = state.tabs.active_tab_mut().completion.as_mut() {
+                if len == 0 {
+                    completion.selected = 0;
+                } else {
+                    let current = completion.selected.min(len - 1) as i32;
+                    completion.selected = (current + delta).rem_euclid(len as i32) as usize;
+                }
+            }
+        }
+        RequestMsg::CompletionAcceptedSelected => {
+            let pick = {
+                let tab = state.tabs.active_tab();
+                let Some(completion) = tab.completion.as_ref() else {
+                    return Task::none();
+                };
+                let env = state.environments.iter().find(|e| e.is_active);
+                let scope = state.scope_for_tab(tab, env);
+                let entries = crate::ui::request::completion::matching(tab, &scope);
+                entries
+                    .get(completion.selected.min(entries.len().saturating_sub(1)))
+                    .map(|entry| entry.name.clone())
+            };
+            let Some(name) = pick else {
+                state.tabs.active_tab_mut().completion = None;
+                return Task::none();
+            };
+            return handle(state, RequestMsg::CompletionAccepted(name));
+        }
+        RequestMsg::CompletionDismissed => {
+            state.tabs.active_tab_mut().completion = None;
+        }
+        RequestMsg::UrlHovered(Some(x)) => {
+            state.chrome.url_hover_x = Some(x);
+        }
+        RequestMsg::UrlHovered(None) => {}
+        RequestMsg::UrlHoverExited => {
+            if state.chrome.open_menu != Some(crate::message::MenuId::UndefinedVariable) {
+                state.chrome.url_hover_x = None;
+            }
         }
         RequestMsg::CompletionAccepted(name) => {
             let field = tab
@@ -608,6 +661,7 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
         }
         RequestMsg::ForTab(..) => {}
         RequestMsg::NewTab => {
+            state.collection_page = None;
             state.tabs.new_tab();
             return super::app_msg::focus_url_bar(state);
         }
@@ -631,6 +685,7 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
             return Task::none();
         }
         RequestMsg::SwitchTab(i) => {
+            state.collection_page = None;
             state.tabs.switch_to(i);
             return Task::none();
         }
@@ -1272,7 +1327,7 @@ fn edit_class(tab: &RequestTabState, msg: &RequestMsg) -> EditClass {
         M::VarKeyChanged(id, v) => var(id).map_or(Skip, |r| field(&r.key, v, K::VarKey(id.clone()))),
         M::VarValueChanged(id, v) => var(id).map_or(Skip, |r| field(&r.value, v, K::VarValue(id.clone()))),
         M::VarDescriptionChanged(id, v) => var(id).map_or(Skip, |r| field(&r.description, v, K::VarDescription(id.clone()))),
-        M::CompletionAccepted(_) => Discrete(Keeps::Fields),
+        M::CompletionAccepted(_) | M::CompletionAcceptedSelected => Discrete(Keeps::Fields),
         // Imports and picked files checkpoint the tab they land in
         // (`import_into`, `attach_upload`): it may not be the active one.
         _ => Skip,
@@ -1311,7 +1366,7 @@ fn toggle_js_comments(text: &str) -> String {
 /// Parse a bulk-edit text block into key/value rows. One entry per line,
 /// `Key: Value` (params also accept `key=value`, and spell line breaks
 /// `%0A`/`%0D`); a leading `#` disables the row.
-fn parse_bulk_kv(text: &str, params: bool) -> Vec<crate::domain::request::KeyValue> {
+pub(super) fn parse_bulk_kv(text: &str, params: bool) -> Vec<crate::domain::request::KeyValue> {
     let unescape = |s: &str| if params { unescape_line_breaks(s) } else { s.to_owned() };
     text.lines()
         .filter_map(|raw| {
@@ -1345,7 +1400,7 @@ fn parse_bulk_kv(text: &str, params: bool) -> Vec<crate::domain::request::KeyVal
         .collect()
 }
 
-fn serialize_bulk_kv(items: &[crate::domain::request::KeyValue], params: bool) -> String {
+pub(super) fn serialize_bulk_kv(items: &[crate::domain::request::KeyValue], params: bool) -> String {
     let escape = |s: &str| if params { escape_line_breaks(s) } else { s.to_owned() };
     items
         .iter()
