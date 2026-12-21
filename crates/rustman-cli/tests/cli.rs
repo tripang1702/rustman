@@ -1361,6 +1361,205 @@ fn bad_data_files_and_report_paths_are_usage_errors() {
 }
 
 #[test]
+fn dotenv_loads_relative_to_the_collection_and_process_env_reads_os() {
+    let dir = TempDir::new("cli-dotenv");
+    let (base, server) = serve();
+    let host = base.trim_start_matches("http://");
+    let (mut collection, requests) = collection();
+    collection.settings = Some(Box::new(CollectionSettings {
+        env_file: ".env".into(),
+        ..CollectionSettings::default()
+    }));
+    let mut req = requests[0].clone();
+    req.name = "From dotenv".into();
+    req.url = "http://{{dotenv_host}}/dotenv".into();
+    req.headers = vec![
+        header("X-Token", "{{token}}"),
+        header("X-Path", "{{process.env.RUSTMAN_CLI_OS_VAR}}"),
+    ];
+    let file = write_collection(
+        &dir,
+        "dotenv.json",
+        &ImportedCollection {
+            collection,
+            requests: vec![req],
+            groups: Vec::new(),
+        },
+    );
+    std::fs::write(
+        dir.path().join(".env"),
+        format!("dotenv_host={host}\ntoken=\"from dotenv\"\nRUSTMAN_CLI_OS_VAR=from-dotenv\n"),
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_rustman-cli"))
+        .args(["run", &file, "--json"])
+        .env("RUSTMAN_CLI_OS_VAR", "from-os")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let wire = heads(&server);
+    assert_eq!(wire.len(), 1);
+    let lower = wire[0].to_ascii_lowercase();
+    assert!(lower.contains("x-token: from dotenv"), "{wire:?}");
+    assert!(
+        lower.contains("x-path: from-os"),
+        "process.env reads OS env: {wire:?}"
+    );
+
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let printed = serde_json::to_string(&report).unwrap();
+    assert!(
+        !printed.contains("from dotenv"),
+        "secret knows how to leak: {printed}"
+    );
+    assert!(
+        report["requests"][0]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("http://****/dotenv")
+    );
+}
+
+#[test]
+fn saved_secret_variables_are_masked_in_cli_reports() {
+    let dir = TempDir::new("cli-secret-mask");
+    let (base, server) = serve();
+    let mut collection = Collection::new("Shop".into());
+    collection.id = "col-cli".into();
+    let mut token = EnvVariable::new("token".into(), "top-secret-token".into());
+    token.secret = true;
+    collection.variables = vec![token];
+    let mut req = request(
+        &collection,
+        "Leak top-secret-token",
+        "/ok?token={{token}}",
+        0,
+    );
+    req.url = format!("{base}/ok?token={{{{token}}}}");
+    let env = AppEnvironment {
+        id: "env".into(),
+        name: "Local".into(),
+        variables: vec![EnvVariable::new("unused".into(), "x".into())],
+        is_active: false,
+        color: None,
+        parent_id: None,
+    };
+    SqliteStore::open(dir.path())
+        .unwrap()
+        .apply(&[
+            Change::PutCollection(collection),
+            Change::PutRequest(Box::new(req)),
+            Change::PutEnvironment(env),
+        ])
+        .unwrap();
+
+    let json_out = dir.path().join("report.json");
+    let html_out = dir.path().join("report.html");
+    let junit_out = dir.path().join("report.xml");
+    let output = cli(&[
+        "run",
+        "Shop",
+        "--data-dir",
+        &dir.path().to_string_lossy(),
+        "--json",
+        "--reporter-json",
+        &json_out.to_string_lossy(),
+        "--reporter-html",
+        &html_out.to_string_lossy(),
+        "--reporter-junit",
+        &junit_out.to_string_lossy(),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    heads(&server);
+    for text in [
+        stdout(&output),
+        std::fs::read_to_string(&json_out).unwrap(),
+        std::fs::read_to_string(&html_out).unwrap(),
+        std::fs::read_to_string(&junit_out).unwrap(),
+    ] {
+        assert!(
+            !text.contains("top-secret-token"),
+            "a secret value leaked: {text}"
+        );
+        assert!(text.contains("****"), "{text}");
+    }
+}
+
+#[test]
+fn dotenv_for_a_saved_collection_loads_from_the_data_directory() {
+    let dir = TempDir::new("cli-store-dotenv");
+    let (base, server) = serve();
+    let host = base.trim_start_matches("http://");
+    let mut collection = Collection::new("Shop".into());
+    collection.id = "col-store-dotenv".into();
+    collection.settings = Some(Box::new(CollectionSettings {
+        env_file: ".env".into(),
+        ..CollectionSettings::default()
+    }));
+    let mut req = request(&collection, "Dotenv", "/dotenv", 0);
+    req.url = "http://{{env_host}}/dotenv".into();
+    SqliteStore::open(dir.path())
+        .unwrap()
+        .apply(&[
+            Change::PutCollection(collection),
+            Change::PutRequest(Box::new(req)),
+        ])
+        .unwrap();
+    std::fs::write(dir.path().join(".env"), format!("env_host={host}\n")).unwrap();
+
+    let output = cli(&[
+        "run",
+        "Shop",
+        "--data-dir",
+        &dir.path().to_string_lossy(),
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let wire = heads(&server);
+    assert_eq!(wire.len(), 1);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        report["requests"][0]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("http://****/dotenv"),
+        "{report}"
+    );
+}
+
+#[test]
+fn dotenv_absolute_path_is_used_as_written() {
+    let dir = TempDir::new("cli-dotenv-abs");
+    let env_dir = TempDir::new("cli-dotenv-abs-file");
+    let (base, server) = serve();
+    let host = base.trim_start_matches("http://");
+    let env_path = env_dir.path().join("shared.env");
+    std::fs::write(&env_path, format!("env_host={host}\n")).unwrap();
+    let (mut collection, requests) = collection();
+    collection.settings = Some(Box::new(CollectionSettings {
+        env_file: env_path.to_string_lossy().into_owned(),
+        ..CollectionSettings::default()
+    }));
+    let mut req = requests[0].clone();
+    req.url = "http://{{env_host}}/dotenv".into();
+    let file = write_collection(
+        &dir,
+        "dotenv.json",
+        &ImportedCollection {
+            collection,
+            requests: vec![req],
+            groups: Vec::new(),
+        },
+    );
+
+    let output = cli(&["run", &file, "--json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(heads(&server).len(), 1);
+}
+
+#[test]
 fn docs_writes_standalone_html_with_descriptions_examples_and_no_secrets() {
     let dir = TempDir::new("cli-docs-file");
     let (mut collection, _) = collection();

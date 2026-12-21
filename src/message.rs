@@ -312,6 +312,7 @@ pub enum CollectionMsg {
     PresetRequestTypeChanged(crate::domain::collection::PresetRequestType),
     PresetRequestUrlChanged(String),
     PresetEnvironmentChanged(Option<String>),
+    EnvFileChanged(String),
     // Settings → Proxy
     ProxyModeChanged(crate::domain::collection::ProxyMode),
     ProxyProtocolChanged(String),

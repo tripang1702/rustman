@@ -155,6 +155,7 @@ impl CollectionPageState {
 
     pub fn has_settings(&self) -> bool {
         self.draft.presets != Default::default()
+            || !self.draft.env_file.trim().is_empty()
             || self.draft.proxy != Default::default()
             || !self.draft.client_certificates.is_empty()
             || self.draft.request_settings.is_configured()

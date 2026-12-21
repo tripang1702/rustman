@@ -405,6 +405,12 @@ pub(super) fn handle(state: &mut AppState, msg: CollectionMsg) -> Task<Message> 
                 page.dirty = true;
             }
         }
+        CollectionMsg::EnvFileChanged(path) => {
+            if let Some(page) = state.collection_page.as_mut() {
+                page.draft.env_file = path;
+                page.dirty = true;
+            }
+        }
         CollectionMsg::ProxyModeChanged(mode) => {
             if let Some(page) = state.collection_page.as_mut() {
                 page.draft.proxy.mode = mode;
@@ -551,6 +557,7 @@ fn save(state: &mut AppState) -> Task<Message> {
     settings.response_vars = clean_vars(settings.response_vars);
     settings.protobuf.proto_files.retain(|p| !p.trim().is_empty());
     settings.protobuf.import_paths.retain(|p| !p.path.trim().is_empty());
+    settings.env_file = settings.env_file.trim().to_owned();
     let variables = clean_vars(std::mem::take(&mut page.variables));
     page.variables = variables.clone();
     let tags = rustman_core::runner::parse_tag_list(&page.tags_text);
@@ -660,6 +667,7 @@ mod tests {
         send(&mut state, CollectionMsg::PresetRequestTypeChanged(crate::domain::collection::PresetRequestType::Graphql));
         send(&mut state, CollectionMsg::PresetRequestUrlChanged("https://api.test".into()));
         send(&mut state, CollectionMsg::PresetEnvironmentChanged(Some("Prod".into())));
+        send(&mut state, CollectionMsg::EnvFileChanged("  .env.local  ".into()));
         send(&mut state, CollectionMsg::ProxyModeChanged(crate::domain::collection::ProxyMode::Custom));
         send(&mut state, CollectionMsg::ProxyProtocolChanged("https".into()));
         send(&mut state, CollectionMsg::ProxyHostnameChanged("proxy.test".into()));
@@ -726,6 +734,7 @@ mod tests {
         assert_eq!(settings.presets.request_type, crate::domain::collection::PresetRequestType::Graphql);
         assert_eq!(settings.presets.request_url, "https://api.test");
         assert_eq!(settings.presets.default_environment.as_deref(), Some("Prod"));
+        assert_eq!(settings.env_file, ".env.local");
         assert_eq!(settings.proxy.mode, crate::domain::collection::ProxyMode::Custom);
         assert_eq!((settings.proxy.protocol.as_str(), settings.proxy.hostname.as_str()), ("https", "proxy.test"));
         assert_eq!((settings.proxy.port.as_str(), settings.proxy.auth_enabled), ("8443", true));
@@ -741,6 +750,29 @@ mod tests {
         assert!(open_collection(&mut reloaded, &id, None));
         send(&mut reloaded, CollectionMsg::Closed);
         assert!(reloaded.collection_page.is_none());
+    }
+
+    #[test]
+    fn env_file_alone_is_a_collection_setting() {
+        let dir = crate::test_support::TempDir::new("collection-env-file");
+        let mut state = crate::app::boot::load(dir.path().to_path_buf());
+        let id = push_collection(&mut state, "API");
+        assert!(open_collection(&mut state, &id, None));
+        assert!(!state.collection_page.as_ref().unwrap().has_settings());
+        send(&mut state, CollectionMsg::EnvFileChanged("  .env.local  ".into()));
+        assert!(state.collection_page.as_ref().unwrap().has_settings());
+        send(&mut state, CollectionMsg::Saved);
+        let settings = state.collections[0]
+            .settings
+            .as_ref()
+            .expect("env_file stores settings");
+        assert_eq!(settings.env_file, ".env.local");
+        drop(state);
+        let reloaded = crate::app::boot::load(dir.path().to_path_buf());
+        assert_eq!(
+            reloaded.collections[0].settings.as_ref().unwrap().env_file,
+            ".env.local"
+        );
     }
 
     #[test]

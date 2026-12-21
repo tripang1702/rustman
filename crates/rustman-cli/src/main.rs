@@ -131,6 +131,7 @@ fn run(options: &RunOptions) -> Result<usize, String> {
         requests,
         global_scripts: loaded.global,
         global_variables: loaded.global_variables,
+        dotenv: loaded.dotenv,
         all_environments: loaded.all_envs,
         runtime: loaded.runtime,
         iteration_count: options.iteration_count,
@@ -162,8 +163,8 @@ fn run(options: &RunOptions) -> Result<usize, String> {
     let host = Scripting {
         enabled: options.scripts,
     };
-    let mut env = loaded.env;
-    let control = RunControl::new();
+    let (mut env, control) = (loaded.env, RunControl::new());
+    let secrets = rustman_core::runner::secret_values_for(&plan, Some(&env));
     let output_error = |e: io::Error| format!("cannot write the results: {e}");
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -177,7 +178,7 @@ fn run(options: &RunOptions) -> Result<usize, String> {
         |outcome| {
             if !options.json
                 && progress_error.is_none()
-                && let Err(error) = report::line(&mut out, outcome)
+                && let Err(error) = report::line(&mut out, outcome, &secrets)
             {
                 progress_error = Some(error);
             }

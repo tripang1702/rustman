@@ -3,6 +3,7 @@
 use crate::domain::collection::{
     CollectionAuth, CollectionSettings, CollectionSource, SavedRequest, SavedRequestSnapshot,
 };
+use crate::domain::environment::EnvVariable;
 use crate::domain::group::{ImportedCollection, ImportedGroup};
 use crate::template::{has_placeholder, is_only_placeholders};
 use crate::url::{decode_query_component, split_fragment, userinfo_password};
@@ -76,6 +77,7 @@ pub fn strip_secrets(request: &mut SavedRequest) {
             &mut request.aws_session_token,
         ],
     );
+    strip_variable_secrets(&mut request.request_vars);
     for example in &mut request.examples {
         strip_snapshot_secrets(&mut example.request);
         for (name, value) in &mut example.response.headers {
@@ -84,6 +86,54 @@ pub fn strip_secrets(request: &mut SavedRequest) {
             }
         }
     }
+}
+
+/// Blanks the value of every variable marked secret. The name, flags and
+/// kind stay so the row still exists locally.
+pub fn strip_variable_secrets(rows: &mut [EnvVariable]) {
+    for row in rows {
+        if row.secret {
+            row.value.clear();
+        }
+    }
+}
+
+/// Blanks the values of every secret variable in `collection` and its
+/// folders, settings response variables and request variables. Exports call
+/// this even with `include_secrets` on: secret variables never leave local
+/// storage.
+pub fn strip_secret_variables(collection: &mut ImportedCollection) {
+    strip_variable_secrets(&mut collection.collection.variables);
+    if let Some(settings) = &mut collection.collection.settings {
+        strip_variable_secrets(&mut settings.response_vars);
+    }
+    collection
+        .requests
+        .iter_mut()
+        .for_each(strip_request_variable_secrets);
+    collection
+        .groups
+        .iter_mut()
+        .for_each(strip_group_secret_variables);
+}
+
+fn strip_request_variable_secrets(request: &mut SavedRequest) {
+    strip_variable_secrets(&mut request.request_vars);
+    for example in &mut request.examples {
+        strip_variable_secrets(&mut example.request.request_vars);
+    }
+}
+
+fn strip_group_secret_variables(group: &mut ImportedGroup) {
+    strip_variable_secrets(&mut group.variables);
+    group
+        .requests
+        .iter_mut()
+        .for_each(strip_request_variable_secrets);
+    group
+        .groups
+        .iter_mut()
+        .for_each(strip_group_secret_variables);
 }
 
 /// Blanks every credential in a snapshot, the way [`strip_secrets`] does
@@ -108,6 +158,7 @@ pub fn strip_snapshot_secrets(snapshot: &mut SavedRequestSnapshot) {
             &mut snapshot.aws_session_token,
         ],
     );
+    strip_variable_secrets(&mut snapshot.request_vars);
 }
 
 fn strip_content_secrets(
@@ -227,6 +278,7 @@ pub fn strip_collection_settings_secrets(settings: &mut CollectionSettings) {
 /// [`strip_collection_settings_secrets`] for its settings, and
 /// [`strip_source_secrets`] for its source.
 pub fn strip_collection_secrets(collection: &mut ImportedCollection) {
+    strip_secret_variables(collection);
     if let Some(source) = &mut collection.collection.source {
         strip_source_secrets(source);
     }
@@ -264,8 +316,27 @@ fn strip_group_secrets(group: &mut ImportedGroup) {
     if let Some(auth) = &mut group.auth {
         strip_group_auth_secrets(auth);
     }
+    strip_variable_secrets(&mut group.variables);
     group.requests.iter_mut().for_each(strip_secrets);
     group.groups.iter_mut().for_each(strip_group_secrets);
+}
+
+/// `text` with every value in `secrets` masked as `****`, longest values
+/// first so a shorter value can't split a longer one. An empty value is
+/// ignored.
+pub fn mask_secrets(text: &str, secrets: &[String]) -> String {
+    let mut values: Vec<&str> = secrets
+        .iter()
+        .map(String::as_str)
+        .filter(|value| !value.is_empty())
+        .collect();
+    values.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    values.dedup();
+    let mut out = text.to_owned();
+    for value in values {
+        out = out.replace(value, "****");
+    }
+    out
 }
 
 #[cfg(test)]
@@ -642,5 +713,84 @@ mod tests {
         );
         let plain = "https://x.io/a?page=2&key={{key}}";
         assert_eq!(redact_url(plain), plain);
+    }
+
+    #[test]
+    fn secret_variables_are_blanked_across_the_collection_tree() {
+        use crate::domain::collection::Collection;
+        use crate::domain::environment::EnvVariable;
+        use crate::domain::group::{ImportedCollection, ImportedGroup};
+
+        let mut secret = EnvVariable::new("token".into(), "do-not-leak".into());
+        secret.secret = true;
+        let plain = EnvVariable::new("base".into(), "https://api.test".into());
+
+        let mut collection = Collection::new("C".into());
+        collection.variables = vec![secret.clone(), plain.clone()];
+        collection.settings = Some(Box::new(CollectionSettings {
+            response_vars: vec![secret.clone()],
+            ..CollectionSettings::default()
+        }));
+        let mut request = SavedRequest::new_in(collection.id.clone(), "R".into());
+        request.request_vars = vec![secret.clone()];
+        let mut group = ImportedGroup {
+            id: "g".into(),
+            parent_id: collection.id.clone(),
+            parent_is_collection: true,
+            name: "G".into(),
+            description: String::new(),
+            sort_order: 0,
+            requests: vec![request],
+            groups: Vec::new(),
+            variables: vec![secret.clone()],
+            auth: None,
+            tags: Vec::new(),
+        };
+        let mut child_req = SavedRequest::new_in(collection.id.clone(), "Child".into());
+        child_req.request_vars = vec![secret.clone()];
+        group.groups.push(ImportedGroup {
+            id: "g2".into(),
+            parent_id: "g".into(),
+            parent_is_collection: false,
+            name: "G2".into(),
+            description: String::new(),
+            sort_order: 0,
+            requests: vec![child_req],
+            groups: Vec::new(),
+            variables: vec![secret.clone()],
+            auth: None,
+            tags: Vec::new(),
+        });
+        let mut ic = ImportedCollection {
+            collection,
+            requests: Vec::new(),
+            groups: vec![group],
+        };
+
+        strip_collection_secrets(&mut ic);
+
+        assert_eq!(ic.collection.variables[0].value, "");
+        assert_eq!(ic.collection.variables[1].value, "https://api.test");
+        assert_eq!(
+            ic.collection.settings.as_ref().unwrap().response_vars[0].value,
+            ""
+        );
+        let group = &ic.groups[0];
+        assert_eq!(group.variables[0].value, "");
+        assert_eq!(group.requests[0].request_vars[0].value, "");
+        assert_eq!(group.groups[0].variables[0].value, "");
+        assert_eq!(group.groups[0].requests[0].request_vars[0].value, "");
+    }
+
+    #[test]
+    fn masks_mask_longest_first_and_ignore_empty_values() {
+        assert_eq!(
+            mask_secrets(
+                "token=abc123 and abc",
+                &["abc".into(), String::new(), "abc123".into()]
+            ),
+            "token=**** and ****"
+        );
+        assert_eq!(mask_secrets("plain", &[String::new()]), "plain");
     }
 }

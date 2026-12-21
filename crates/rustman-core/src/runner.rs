@@ -27,7 +27,7 @@ use crate::domain::request::HttpMethod;
 use crate::domain::response::HttpResponse;
 use crate::run::{Clock, CollectionScripts, HttpTransport, Run, Runner};
 use crate::script::{ScriptHost, TestResult};
-use crate::secrets::redact_url;
+use crate::secrets::{mask_secrets, redact_url};
 use crate::vars::VariableScope;
 
 /// One row of iteration variables (a CSV record or JSON object), in column
@@ -47,6 +47,9 @@ pub struct RunPlan {
     pub global_scripts: Scripts,
     /// Workspace-wide variables (lowest file scope).
     pub global_variables: BTreeMap<String, String>,
+    /// Per-collection `.env` values, keyed by collection id, loaded at send
+    /// time as the lowest-precedence named layer.
+    pub dotenv: BTreeMap<String, BTreeMap<String, String>>,
     /// The workspace's environments, for the active environment's parent
     /// chain.
     pub all_environments: Vec<AppEnvironment>,
@@ -78,6 +81,7 @@ impl Default for RunPlan {
             requests: Vec::new(),
             global_scripts: Scripts::default(),
             global_variables: BTreeMap::new(),
+            dotenv: BTreeMap::new(),
             all_environments: Vec::new(),
             runtime: BTreeMap::new(),
             iteration_count: None,
@@ -129,6 +133,67 @@ impl RunPlan {
             .iter()
             .find(|c| c.collection.id == request.collection_id)
     }
+
+    /// Values a report must mask: every secret variable in the participating
+    /// collections, environments and `.env` files.
+    pub fn secret_values(&self) -> Vec<String> {
+        secret_values_for(self, None)
+    }
+}
+
+/// Every value a run should mask in reports and progress output: secret
+/// variables from the plan's collections, environments and `.env` files, plus
+/// those in the active `env`.
+pub fn secret_values_for(plan: &RunPlan, env: Option<&AppEnvironment>) -> Vec<String> {
+    fn push_vars(rows: &[crate::domain::environment::EnvVariable], push: &mut impl FnMut(&str)) {
+        for row in rows.iter().filter(|v| v.secret) {
+            push(&row.value);
+        }
+    }
+    fn walk_group(group: &crate::domain::group::ImportedGroup, push: &mut impl FnMut(&str)) {
+        push_vars(&group.variables, push);
+        for request in &group.requests {
+            push_vars(&request.request_vars, push);
+        }
+        for child in &group.groups {
+            walk_group(child, push);
+        }
+    }
+    let mut values = Vec::new();
+    let mut push = |value: &str| {
+        if !value.trim().is_empty() {
+            values.push(value.to_owned());
+        }
+    };
+    for map in plan.dotenv.values() {
+        for value in map.values() {
+            push(value);
+        }
+    }
+    for collection in &plan.collections {
+        push_vars(&collection.collection.variables, &mut push);
+        if let Some(settings) = &collection.collection.settings {
+            push_vars(&settings.response_vars, &mut push);
+        }
+        for group in &collection.groups {
+            walk_group(group, &mut push);
+        }
+        for request in &collection.requests {
+            push_vars(&request.request_vars, &mut push);
+        }
+    }
+    for request in &plan.requests {
+        push_vars(&request.request_vars, &mut push);
+    }
+    for environment in &plan.all_environments {
+        push_vars(&environment.variables, &mut push);
+    }
+    if let Some(env) = env {
+        push_vars(&env.variables, &mut push);
+    }
+    values.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    values.dedup();
+    values
 }
 
 /// Pause/resume/cancel control for a run. The app toggles it from its message
@@ -326,6 +391,8 @@ pub struct RunReport {
     pub cancelled: bool,
     /// A script changed the environment during the run.
     pub env_changed: bool,
+    /// Values masked as `****` in every report for this run.
+    pub secret_values: Vec<String>,
 }
 
 impl RunReport {
@@ -358,7 +425,7 @@ pub async fn run_collection<T, C, H, P>(
     runner: &Runner<T, C>,
     host: &H,
     plan: &RunPlan,
-    env: Option<&mut AppEnvironment>,
+    mut env: Option<&mut AppEnvironment>,
     control: &RunControl,
     mut progress: P,
 ) -> RunReport
@@ -373,6 +440,7 @@ where
     let concurrency = plan.concurrency.max(1);
     let mut report = RunReport {
         cancelled: control.is_cancelled(),
+        secret_values: secret_values_for(plan, env.as_deref()),
         ..RunReport::default()
     };
     if requests.is_empty() || iterations == 0 {
@@ -385,7 +453,7 @@ where
             plan,
             &requests,
             iterations,
-            env,
+            env.as_deref_mut(),
             control,
             &mut progress,
             &mut report,
@@ -399,12 +467,26 @@ where
             &requests,
             iterations,
             concurrency,
-            env,
+            env.as_deref_mut(),
             control,
             &mut progress,
             &mut report,
         )
         .await;
+    }
+    if let Some(env) = env.as_deref() {
+        let before = report.secret_values.len();
+        for row in env.variables.iter().filter(|v| v.secret) {
+            if !row.value.trim().is_empty() {
+                report.secret_values.push(row.value.clone());
+            }
+        }
+        if report.secret_values.len() != before {
+            report
+                .secret_values
+                .sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+            report.secret_values.dedup();
+        }
     }
     report.cancelled |= control.is_cancelled();
     report
@@ -721,12 +803,18 @@ where
         return (outcome, false);
     };
     let request = prepare_collection_request(collection, saved);
-    let scope = VariableScope::for_request(
+    let empty_dotenv = BTreeMap::new();
+    let dotenv = plan
+        .dotenv
+        .get(&collection.collection.id)
+        .unwrap_or(&empty_dotenv);
+    let scope = VariableScope::for_request_with_dotenv(
         collection,
         saved,
         env.as_deref(),
         &plan.all_environments,
         &plan.global_variables,
+        dotenv,
         runtime,
     );
     let settings = collection.collection.settings_or_default();
@@ -1092,7 +1180,26 @@ pub fn report_json(report: &RunReport) -> String {
             })
             .collect(),
     };
-    serde_json::to_string_pretty(&json).unwrap_or_else(|_| "{}".to_owned())
+    let mut value = serde_json::to_value(&json).unwrap_or(serde_json::Value::Null);
+    mask_json(&mut value, &report.secret_values);
+    serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_owned())
+}
+
+fn mask_json(value: &mut serde_json::Value, secrets: &[String]) {
+    match value {
+        serde_json::Value::String(text) => *text = mask_secrets(text, secrets),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                mask_json(item, secrets);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for item in map.values_mut() {
+                mask_json(item, secrets);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// A `JUnit` XML report with one testcase per request outcome and iteration in
@@ -1120,7 +1227,7 @@ pub fn report_junit(report: &RunReport) -> String {
     );
     for outcome in report.outcomes() {
         let classname = format!("Iteration {}", outcome.iteration);
-        let name = xml_escape(&outcome.name);
+        let name = xml_escape(&mask_secrets(&outcome.name, &report.secret_values));
         let time = outcome.duration_ms as f64 / 1000.0;
         if outcome.skipped {
             let _ = writeln!(
@@ -1135,7 +1242,8 @@ pub fn report_junit(report: &RunReport) -> String {
                 r#"    <testcase classname="{classname}" name="{name}" time="{time:.3}"/>"#
             );
         } else {
-            let reason = failure_reason(outcome);
+            let reason = mask_secrets(&failure_reason(outcome), &report.secret_values);
+            let details = mask_secrets(&failure_details(outcome), &report.secret_values);
             let _ = writeln!(
                 xml,
                 r#"    <testcase classname="{classname}" name="{name}" time="{time:.3}">"#
@@ -1144,7 +1252,7 @@ pub fn report_junit(report: &RunReport) -> String {
                 xml,
                 r#"      <failure message="{}">{}</failure>"#,
                 xml_escape(&reason),
-                xml_escape(&failure_details(outcome))
+                xml_escape(&details)
             );
             let _ = writeln!(xml, "    </testcase>");
         }
@@ -1241,7 +1349,7 @@ pub fn report_html(report: &RunReport) -> String {
             "<table>\n<thead><tr><th>Iteration</th><th>Request</th><th>Status</th><th>Time</th><th>Size</th><th>Tests</th><th>Result</th></tr></thead>\n<tbody>\n",
         );
         for outcome in outcomes {
-            html.push_str(&html_outcome_row(outcome));
+            html.push_str(&html_outcome_row(outcome, &report.secret_values));
         }
         html.push_str("</tbody>\n</table>\n");
     }
@@ -1277,7 +1385,7 @@ tr:last-child td { border-bottom: 0; }
 .empty { padding: 32px; text-align: center; color: #667085; background: #fff; border: 1px solid #e3e6ec; border-radius: 8px; }
 "#;
 
-fn html_outcome_row(outcome: &RequestOutcome) -> String {
+fn html_outcome_row(outcome: &RequestOutcome, secrets: &[String]) -> String {
     let badge = if outcome.skipped {
         ("skip", "Skipped")
     } else if outcome.passed {
@@ -1303,7 +1411,7 @@ fn html_outcome_row(outcome: &RequestOutcome) -> String {
                 format!(
                     r#"<span class="{class}">{} {}</span>"#,
                     if t.passed { "✓" } else { "✗" },
-                    html_escape(&t.name)
+                    html_escape(&mask_secrets(&t.name, secrets))
                 )
             })
             .collect();
@@ -1312,14 +1420,13 @@ fn html_outcome_row(outcome: &RequestOutcome) -> String {
     let error = if outcome.passed || outcome.skipped {
         String::new()
     } else {
+        let reason = outcome
+            .error
+            .clone()
+            .unwrap_or_else(|| failure_reason(outcome));
         format!(
             r#"<div class="error">{}</div>"#,
-            html_escape(
-                &outcome
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| failure_reason(outcome))
-            )
+            html_escape(&mask_secrets(&reason, secrets))
         )
     };
     let skipped_note = if outcome.skipped {
@@ -1331,8 +1438,8 @@ fn html_outcome_row(outcome: &RequestOutcome) -> String {
         "<tr><td>{}</td><td><span class=\"mono\">{}</span> {} <div class=\"mono\" style=\"color:#667085;margin-top:2px\">{}</div></td><td class=\"mono\">{}</td><td>{} ms</td><td>{}</td><td>{}</td><td><span class=\"badge {}\">{}</span>{}{}</td></tr>\n",
         outcome.iteration,
         html_escape(outcome.method.as_str()),
-        html_escape(&outcome.name),
-        html_escape(&outcome.url),
+        html_escape(&mask_secrets(&outcome.name, secrets)),
+        html_escape(&mask_secrets(&outcome.url, secrets)),
         html_escape(&status),
         outcome.duration_ms,
         crate::text::human_size(outcome.size),
@@ -1765,5 +1872,64 @@ mod tests {
         let html = report_html(&report);
         assert!(html.contains("A &amp; &lt;B&gt;"), "{html}");
         assert!(html.contains("HTTP 500"), "{html}");
+    }
+
+    #[test]
+    fn reports_mask_secret_variable_and_dotenv_values() {
+        let mut collection = Collection::new("C".into());
+        collection.id = "c".into();
+        collection.variables = vec![crate::domain::environment::EnvVariable {
+            secret: true,
+            ..crate::domain::environment::EnvVariable::new("token".into(), "s3cret-token".into())
+        }];
+        let mut req = request("a", "c", "Leaks s3cret-token env-secret-value");
+        req.url = "https://{{host}}/a".into();
+        let ic = ImportedCollection::from_parts(collection, &[], &[req.clone()]);
+        let plan = RunPlan {
+            collections: vec![ic],
+            requests: vec![req],
+            dotenv: BTreeMap::from([(
+                "c".into(),
+                BTreeMap::from([("host".into(), "secret-host.test".into())]),
+            )]),
+            ..RunPlan::default()
+        };
+        let mut env = AppEnvironment {
+            id: "e".into(),
+            name: "Local".into(),
+            variables: vec![crate::domain::environment::EnvVariable {
+                secret: true,
+                ..crate::domain::environment::EnvVariable::new(
+                    "env_token".into(),
+                    "env-secret-value".into(),
+                )
+            }],
+            is_active: true,
+            color: None,
+            parent_id: None,
+        };
+        let host = FakeHost::default();
+        let runner = Runner::new(FakeTransport::new([500]), SendOptions::default());
+        let control = RunControl::new();
+        let report = block_on(run_collection(
+            &runner,
+            &host,
+            &plan,
+            Some(&mut env),
+            &control,
+            |_| {},
+        ));
+        assert_eq!(report.secret_values.len(), 3);
+        let json: serde_json::Value = serde_json::from_str(&report_json(&report)).unwrap();
+        assert_eq!(json["requests"][0]["name"], "Leaks **** ****", "{json}");
+        assert_eq!(json["requests"][0]["url"], "https://****/a", "{json}");
+        let junit = report_junit(&report);
+        assert!(junit.contains("Leaks **** ****"), "{junit}");
+        assert!(!junit.contains("s3cret-token"), "{junit}");
+        assert!(!junit.contains("secret-host.test"), "{junit}");
+        let html = report_html(&report);
+        assert!(html.contains("Leaks **** ****"), "{html}");
+        assert!(!html.contains("env-secret-value"), "{html}");
+        assert!(!html.contains("secret-host.test"), "{html}");
     }
 }

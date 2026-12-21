@@ -56,6 +56,11 @@ pub struct CollectionSettings {
     pub proxy: CollectionProxy,
     pub client_certificates: Vec<ClientCertificate>,
     pub request_settings: CollectionRequestSettings,
+    /// Optional `.env` file loaded at send time as the lowest-precedence
+    /// variable layer. Relative paths resolve against the collection file's
+    /// directory or the app's data directory.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub env_file: String,
 }
 
 /// Adds the enabled headers from `collection` that `headers` doesn't already
@@ -94,6 +99,7 @@ impl CollectionSettings {
             && self.proxy == CollectionProxy::default()
             && self.client_certificates.is_empty()
             && self.request_settings == CollectionRequestSettings::default()
+            && self.env_file.trim().is_empty()
     }
 }
 

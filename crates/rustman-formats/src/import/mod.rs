@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use rustman_core::domain::collection::{Collection, SavedRequest};
 use rustman_core::domain::environment::AppEnvironment;
 use rustman_core::domain::group::{ImportedCollection, ImportedGroup};
-use rustman_core::secrets::strip_collection_secrets;
+use rustman_core::secrets::{strip_collection_secrets, strip_secret_variables};
 use serde::{Deserialize, Serialize};
 
 /// The collections an import produced, the environments holding the
@@ -77,14 +77,16 @@ pub struct ExportOptions {
 }
 
 impl ExportOptions {
-    /// `collection` as an export with these options writes it.
+    /// `collection` as an export with these options writes it. Secret
+    /// variables are always blanked, even when `include_secrets` is on.
     pub(crate) fn apply(self, collection: &ImportedCollection) -> Cow<'_, ImportedCollection> {
+        let mut out = collection.clone();
         if self.include_secrets {
-            return Cow::Borrowed(collection);
+            strip_secret_variables(&mut out);
+        } else {
+            strip_collection_secrets(&mut out);
         }
-        let mut shared = collection.clone();
-        strip_collection_secrets(&mut shared);
-        Cow::Owned(shared)
+        Cow::Owned(out)
     }
 }
 
@@ -216,6 +218,66 @@ mod native_tests {
         assert_eq!(back[0].collection.tags, ["collection"]);
         assert_eq!(back[0].groups[0].tags, ["folder"]);
         assert_eq!(back[0].groups[0].requests[0].tags, ["request", "fast"]);
+    }
+
+    #[test]
+    fn native_export_never_writes_secret_variable_values() {
+        use rustman_core::domain::environment::EnvVariable;
+        use rustman_core::domain::group::Group;
+
+        let mut collection = Collection::new("Secrets".into());
+        collection.settings = Some(Box::new(
+            rustman_core::domain::collection::CollectionSettings {
+                response_vars: vec![EnvVariable {
+                    secret: true,
+                    ..EnvVariable::new("response_token".into(), "response-secret".into())
+                }],
+                ..Default::default()
+            },
+        ));
+        collection.variables = vec![EnvVariable {
+            secret: true,
+            ..EnvVariable::new("token".into(), "collection-secret".into())
+        }];
+        let group = Group {
+            description: String::new(),
+            id: "g1".into(),
+            parent_id: collection.id.clone(),
+            parent_is_collection: true,
+            name: "Folder".into(),
+            sort_order: 0,
+            variables: vec![EnvVariable {
+                secret: true,
+                ..EnvVariable::new("folder_token".into(), "folder-secret".into())
+            }],
+            auth: None,
+            tags: Vec::new(),
+        };
+        let mut request = SavedRequest::new_in(collection.id.clone(), "One".into());
+        request.group_id = Some("g1".into());
+        request.request_vars = vec![EnvVariable {
+            secret: true,
+            ..EnvVariable::new("request_token".into(), "request-secret".into())
+        }];
+        let file = ImportedCollection::from_parts(collection, &[group], &[request]);
+
+        for options in [
+            ExportOptions {
+                include_secrets: true,
+            },
+            ExportOptions::default(),
+        ] {
+            let json = native_export(&file, options);
+            for secret in [
+                "collection-secret",
+                "folder-secret",
+                "request-secret",
+                "response-secret",
+            ] {
+                assert!(!json.contains(secret), "{secret} leaked: {json}");
+            }
+            assert!(json.contains("\"secret\": true"), "{json}");
+        }
     }
 }
 

@@ -552,6 +552,113 @@ fn a_url_password_stays_local_unless_git_changed_the_url() {
 }
 
 #[test]
+fn secret_variables_stay_out_of_git_and_keep_local_values() {
+    use rustman_core::domain::collection::{
+        CollectionSettings, ExampleResponse, ResponseExample, SavedRequestSnapshot,
+    };
+    use rustman_core::domain::environment::EnvVariable;
+    use rustman_core::domain::group::Group;
+
+    let mut secret = EnvVariable::new("token".into(), "variable-secret".into());
+    secret.secret = true;
+    let plain = EnvVariable::new("base".into(), "https://api.test".into());
+
+    let mut local = sample_collection();
+    local.collection.variables = vec![secret.clone(), plain.clone()];
+    local.collection.settings = Some(Box::new(CollectionSettings {
+        response_vars: vec![secret.clone()],
+        ..CollectionSettings::default()
+    }));
+    local.requests[0].request_vars = vec![secret.clone(), plain.clone()];
+    let snapshot = SavedRequestSnapshot {
+        request_vars: vec![secret.clone()],
+        ..SavedRequestSnapshot::from(&local.requests[0])
+    };
+    local.requests[0].examples.push(ResponseExample::new(
+        "With request vars".into(),
+        snapshot,
+        ExampleResponse {
+            status: 204,
+            status_text: "No Content".into(),
+            ..ExampleResponse::default()
+        },
+    ));
+    local.groups[0].variables = vec![secret.clone()];
+    local.groups[0].groups[0].variables = vec![secret.clone()];
+    local.groups[0].groups[0].requests[0].request_vars = vec![secret.clone()];
+
+    let dir = repo("vcs-secret-vars");
+    write_working_tree(dir.path(), std::slice::from_ref(&local), "", "").unwrap();
+    let file =
+        std::fs::read_to_string(dir.path().join(format!("{}.json", local.collection.id))).unwrap();
+    assert!(
+        !file.contains("variable-secret"),
+        "a secret variable reached git"
+    );
+    assert!(file.contains("\"secret\": true"), "{file}");
+    assert!(
+        file.contains("https://api.test"),
+        "plain variables stay in git"
+    );
+
+    let mut pulled = without_secrets(&local);
+    assert_eq!(pulled.collection.variables[0].value, "");
+    assert!(pulled.collection.variables[0].secret);
+    assert_eq!(pulled.collection.variables[1].value, "https://api.test");
+    assert_eq!(
+        pulled.collection.settings.as_ref().unwrap().response_vars[0].value,
+        ""
+    );
+    assert_eq!(pulled.requests[0].request_vars[0].value, "");
+    assert_eq!(
+        pulled.requests[0].examples[0].request.request_vars[0].value,
+        ""
+    );
+    assert_eq!(pulled.groups[0].variables[0].value, "");
+    assert_eq!(pulled.groups[0].groups[0].variables[0].value, "");
+    assert_eq!(
+        pulled.groups[0].groups[0].requests[0].request_vars[0].value,
+        ""
+    );
+
+    pulled.collection.variables[1].value = "https://teammate.test".into();
+    pulled.requests[0].request_vars[1].value = "https://teammate.test".into();
+    let local_requests: Vec<SavedRequest> = local.all_requests().into_iter().cloned().collect();
+    keep_local_secrets(&mut pulled, &local_requests);
+    keep_local_collection_secrets(&mut pulled, &local.collection);
+    let local_groups: Vec<Group> = local.all_groups().into_iter().map(Group::from).collect();
+    keep_local_group_secrets(&mut pulled, &local_groups);
+
+    assert_eq!(pulled.collection.variables[0].value, "variable-secret");
+    assert_eq!(
+        pulled.collection.variables[1].value, "https://teammate.test",
+        "non-secret variable edits follow git"
+    );
+    assert_eq!(
+        pulled.collection.settings.as_ref().unwrap().response_vars[0].value,
+        "variable-secret"
+    );
+    assert_eq!(pulled.requests[0].request_vars[0].value, "variable-secret");
+    assert_eq!(
+        pulled.requests[0].request_vars[1].value,
+        "https://teammate.test"
+    );
+    assert_eq!(
+        pulled.requests[0].examples[0].request.request_vars[0].value,
+        "variable-secret"
+    );
+    assert_eq!(pulled.groups[0].variables[0].value, "variable-secret");
+    assert_eq!(
+        pulled.groups[0].groups[0].variables[0].value,
+        "variable-secret"
+    );
+    assert_eq!(
+        pulled.groups[0].groups[0].requests[0].request_vars[0].value,
+        "variable-secret"
+    );
+}
+
+#[test]
 fn example_secrets_stay_local_while_other_example_edits_come_from_git() {
     use rustman_core::domain::collection::{
         ExampleResponse, ResponseExample, SavedRequestSnapshot,

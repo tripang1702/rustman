@@ -3741,6 +3741,48 @@ mod variable_tests {
     }
 
     #[test]
+    fn dotenv_is_the_lowest_layer_and_its_entries_are_secret() {
+        let (dir, mut state) = app();
+        std::fs::write(
+            dir.path().join(".env"),
+            "host=dotenv.test\nonly_dotenv=from-dotenv\nPATH=from-dotenv\n",
+        )
+        .unwrap();
+        let mut collection = Collection::new("API".into());
+        collection.id = "c".into();
+        collection.variables = vec![EnvVariable::new("host".into(), "collection.test".into())];
+        collection.settings = Some(Box::new(crate::domain::collection::CollectionSettings {
+            env_file: ".env".into(),
+            ..Default::default()
+        }));
+        state.collections.push(collection);
+        state.global_variables.insert("host".into(), "global.test".into());
+        {
+            let tab = state.tabs.active_tab_mut();
+            tab.saved_as = Some(("c".into(), "r".into()));
+        }
+        let tab = state.tabs.active_tab();
+        let scope = state.scope_for_tab(tab, state.active_env());
+        assert_eq!(scope.get("host").as_deref(), Some("collection.test"));
+        assert_eq!(scope.get("only_dotenv").as_deref(), Some("from-dotenv"));
+        assert_eq!(scope.get("PATH").as_deref(), Some("from-dotenv"));
+        assert_eq!(
+            scope.get("process.env.PATH"),
+            std::env::var("PATH").ok(),
+            "process.env still reads the OS environment, not .env"
+        );
+        let entries = scope.entries();
+        let only_dotenv = entries
+            .iter()
+            .find(|e| e.name == "only_dotenv")
+            .expect(".env entry listed");
+        assert_eq!(only_dotenv.scope.label(), ".env");
+        assert!(only_dotenv.secret);
+        let host = entries.iter().find(|e| e.name == "host").unwrap();
+        assert_eq!(host.scope.label(), "Collection");
+    }
+
+    #[test]
     fn completion_opens_on_placeholder_input_and_inserts_the_pick() {
         let (_dir, mut state) = app();
         send(&mut state, RequestMsg::UrlChanged("https://api.test/users?token={{to".into()));

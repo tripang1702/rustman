@@ -1,16 +1,22 @@
 use std::io::{self, Write};
 
 use rustman_core::runner::{RequestOutcome, RunReport, report_json};
+use rustman_core::secrets::mask_secrets;
 use rustman_core::text::human_size;
 
 /// `STATUS  TIME  SIZE  METHOD NAME`, the error after it if any, then a line
-/// per failed test.
-pub(crate) fn line(out: &mut impl Write, outcome: &RequestOutcome) -> io::Result<()> {
+/// per failed test. Secret variable values are masked.
+pub(crate) fn line(
+    out: &mut impl Write,
+    outcome: &RequestOutcome,
+    secrets: &[String],
+) -> io::Result<()> {
+    let name = mask_secrets(&outcome.name, secrets);
     if outcome.skipped {
         return writeln!(
             out,
             "{:<6} {:>8}  {:>9}  {} {}  skipped (SSE)",
-            "SKIP", "-", "-", outcome.method, outcome.name
+            "SKIP", "-", "-", outcome.method, name
         );
     }
     let (status, time, size) = if outcome.status == 0 {
@@ -24,15 +30,20 @@ pub(crate) fn line(out: &mut impl Write, outcome: &RequestOutcome) -> io::Result
     };
     write!(
         out,
-        "{status:<6} {time:>8}  {size:>9}  {} {}",
-        outcome.method, outcome.name
+        "{status:<6} {time:>8}  {size:>9}  {} {name}",
+        outcome.method
     )?;
     match &outcome.error {
-        Some(error) => writeln!(out, "  {error}")?,
+        Some(error) => writeln!(out, "  {}", mask_secrets(error, secrets))?,
         None => writeln!(out)?,
     }
     for test in outcome.tests.iter().filter(|t| !t.passed) {
-        writeln!(out, "{:>29}failed: {}", "", test.name)?;
+        writeln!(
+            out,
+            "{:>29}failed: {}",
+            "",
+            mask_secrets(&test.name, secrets)
+        )?;
     }
     Ok(())
 }
@@ -112,16 +123,37 @@ mod tests {
     #[test]
     fn a_line_shows_status_time_size_name_and_failed_tests() {
         assert_eq!(
-            printed(|out| line(out, &outcome(200, None, &[]))),
+            printed(|out| line(out, &outcome(200, None, &[]), &[])),
             "200       12 ms     1.5 KB  GET List items\n"
         );
         assert_eq!(
-            printed(|out| line(out, &outcome(0, Some("Connection failed: refused"), &[]))),
+            printed(|out| line(
+                out,
+                &outcome(0, Some("Connection failed: refused"), &[]),
+                &[]
+            )),
             "ERR           -          -  GET List items  Connection failed: refused\n"
         );
         assert_eq!(
-            printed(|out| line(out, &outcome(200, None, &[("ok", true), ("has id", false)]))),
+            printed(|out| line(
+                out,
+                &outcome(200, None, &[("ok", true), ("has id", false)]),
+                &[]
+            )),
             "200       12 ms     1.5 KB  GET List items\n                             failed: has id\n"
+        );
+    }
+
+    #[test]
+    fn lines_mask_secret_values() {
+        let secret = vec!["s3cret".to_owned()];
+        assert_eq!(
+            printed(|out| line(
+                out,
+                &outcome(0, Some("failed with s3cret"), &[("saw s3cret", false)]),
+                &secret
+            )),
+            "ERR           -          -  GET List items  failed with ****\n                             failed: saw ****\n"
         );
     }
 
@@ -150,7 +182,7 @@ mod tests {
         assert_eq!(report.failed(), 0);
         assert_eq!(report.skipped(), 1);
         assert_eq!(
-            printed(|out| line(out, report.outcomes().next().unwrap())),
+            printed(|out| line(out, report.outcomes().next().unwrap(), &[])),
             "SKIP          -          -  GET List items  skipped (SSE)\n"
         );
         assert_eq!(

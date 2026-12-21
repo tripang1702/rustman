@@ -1010,6 +1010,7 @@ mod tests {
             }],
             cancelled: false,
             env_changed: false,
+            secret_values: Vec::new(),
         });
         let _ = runner_dialog(&state);
         let _ = RunnerFinished {

@@ -1196,6 +1196,26 @@ pub enum ProxyMode { Off, On, System, Pac { location: String } }
 
 ## 14. Milestone 11 — Secret variables, `.env`, masking
 
+> **Status (Dec 2026, done):** `EnvVariable.secret` values are masked in the
+> variables tables and completion, blanked in git commits and every export
+> (even with **Include secrets** on), restored locally by `keep_local_*` on
+> git reads, and never written to HTML docs. Each collection can name an
+> optional `.env` file in Settings → Presets (`CollectionSettings.env_file`,
+> additive and omitted when empty); `rustman_core::dotenv` parses it (UTF-8
+> BOM, blank/comment lines, optional `export`, `KEY=VALUE` with single/double
+> quotes and escapes, inline comments, CRLF) and
+> `VariableScope::for_request_with_dotenv` loads it at send time as the lowest
+> named layer below global, collection, environment, folder, request and
+> runtime variables — `{{process.env.X}}` still reads the OS environment.
+> Relative paths resolve against the collection file's directory for CLI file
+> sources and the data directory for saved collections and the app; a missing
+> file is ignored. Every `.env` entry is treated as secret, and runner
+> JSON/JUnit/HTML reports, saved reports, CLI progress output and
+> `rustman-cli --json` mask secret and `.env` values as `****`. **Secret
+> managers** (Vault, AWS Secrets Manager, Azure Key Vault, GCP Secret Manager,
+> 1Password) are not planned: they add network dependencies and auth flows
+> contrary to Rustman's offline design.
+
 **Bruno reference:** `secrets-management/*`.
 
 - **Secret variables**: the `secret: bool` flag on `EnvVariable` (0.3). The
@@ -1233,6 +1253,7 @@ runtime, offline". Recommendations:
 | **Dev Tools / Timeline** | The console already exists; a timeline of script-triggered HTTP calls implies scripted `fetch`, which the engine does not have. Defer. |
 | **GraphQL query builder** | Listed in M5; medium. |
 | **PAC proxy** | Defer (needs a JS evaluator). |
+| **Secret managers** (Vault, AWS, Azure, GCP, 1Password) | Not planned: adds network dependencies and auth flows; secret variables and per-collection `.env` files cover M11 offline. |
 
 ---
 

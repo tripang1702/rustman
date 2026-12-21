@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use rustman_core::domain::environment::{AppEnvironment, EnvVariable};
@@ -25,6 +26,8 @@ pub(crate) struct Loaded {
     /// override what a script sets, the same as typing them in for every
     /// request.
     pub(crate) runtime: std::collections::BTreeMap<String, String>,
+    /// Per-collection `.env` values loaded from their configured files.
+    pub(crate) dotenv: BTreeMap<String, BTreeMap<String, String>>,
     /// The saved workspace's global variables, or none for a collection file.
     pub(crate) global_variables: std::collections::BTreeMap<String, String>,
     /// The saved workspace's environments, for `--env`'s parent chain.
@@ -34,10 +37,11 @@ pub(crate) struct Loaded {
 pub(crate) fn load(options: &RunOptions) -> Result<Loaded, String> {
     let file = Path::new(&options.source);
     let from_file = file.is_file();
+    let data_dir = resolve_data_dir(options.data_dir.as_deref());
     let saved = if from_file && options.env.is_none() {
         None
     } else {
-        Some(saved_data(&resolve_data_dir(options.data_dir.as_deref()))?)
+        Some(saved_data(&data_dir)?)
     };
     let workspace = saved.as_ref().map(|(ws, _)| ws);
     let (outcome, global) = match &saved {
@@ -68,6 +72,24 @@ pub(crate) fn load(options: &RunOptions) -> Result<Loaded, String> {
     }
     let runtime: std::collections::BTreeMap<String, String> =
         options.vars.iter().cloned().collect();
+    let base = if from_file {
+        file.parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf()
+    } else {
+        data_dir
+    };
+    let dotenv = outcome
+        .collections
+        .iter()
+        .filter_map(|collection| {
+            let setting = collection.collection.settings_or_default().env_file;
+            let path = rustman_core::dotenv::resolve_path(&base, &setting)?;
+            let vars = read_dotenv(&path);
+            (!vars.is_empty()).then(|| (collection.collection.id.clone(), vars))
+        })
+        .collect();
     let global_variables = workspace
         .map(|ws| ws.global_variables.clone())
         .unwrap_or_default();
@@ -79,9 +101,21 @@ pub(crate) fn load(options: &RunOptions) -> Result<Loaded, String> {
         global,
         env,
         runtime,
+        dotenv,
         global_variables,
         all_envs,
     })
+}
+
+fn read_dotenv(path: &Path) -> BTreeMap<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => rustman_core::dotenv::parse(&text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+        Err(error) => {
+            eprintln!("rustman-cli: cannot read {}: {error}", path.display());
+            BTreeMap::new()
+        }
+    }
 }
 
 /// What `docs` needs from a source: its collections and the environments

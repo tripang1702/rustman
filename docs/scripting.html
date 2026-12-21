@@ -296,7 +296,7 @@
     <div class="docs-table-wrap">
       <table class="docs-table">
         <tr><th></th><th>Pre-request script</th><th>Test script</th></tr>
-        <tr><td>env(name)</td><td colspan="2">The active environment, including changes from scripts that already ran</td></tr>
+        <tr><td>env(name)</td><td colspan="2">Every variable scope the request resolves against — the active environment (including changes from scripts that already ran), collection, folder, request, global and the collection's <code>.env</code> file — with the highest-precedence layer winning</td></tr>
         <tr><td>header(name), headers()</td><td>The request's enabled header rows, plus headers the global script set. Not the Auth tab's header.</td><td>The <strong>response's</strong> headers</td></tr>
         <tr><td>cookie(name)</td><td colspan="2">The Cookie string in the request's Auth tab</td></tr>
         <tr><td>body()</td><td>The body as written, or as the global script set it</td><td>The body that was sent, including <code>set_body</code> changes</td></tr>
@@ -431,7 +431,7 @@
     <div class="docs-table-wrap">
       <table class="docs-table">
         <tr><th>Function</th><th>Signature</th><th>Notes</th></tr>
-        <tr><td>env(name)</td><td>(string) → string</td><td>A variable of the active environment. <strong>"" if unset</strong>, not null.</td></tr>
+        <tr><td>env(name)</td><td>(string) → string</td><td>A variable from any scope the request resolves against, including the active environment and the collection's <code>.env</code> file. <strong>"" if unset</strong>, not null. Secret and <code>.env</code> values are masked as <code>****</code> in runner reports.</td></tr>
         <tr><td>set_env(name, value)</td><td>(string, any) → null</td><td>Writes a variable to the environment that was active at Send, and saves it. Lists and objects are stored as JSON, anything else as its text form.</td></tr>
         <tr><td>header(name)</td><td>(string) → string</td><td>Case-insensitive; the first header with that name. Request headers in a pre-request script, response headers in a test script. <strong>"" if absent.</strong></td></tr>
         <tr><td>headers()</td><td>() → object</td><td>Every header, with the same request/response split as <code>header()</code>.</td></tr>

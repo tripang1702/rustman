@@ -336,6 +336,11 @@ fn start_run(state: &mut AppState) -> Task<Message> {
         .and_then(|id| state.environments.iter().find(|e| &e.id == id).cloned());
     let all_environments = state.environments.clone();
     let global_variables = state.global_variables.clone();
+    let mut dotenv = BTreeMap::new();
+    let vars = state.dotenv_for_collection(&collection);
+    if !vars.is_empty() {
+        dotenv.insert(collection.id.clone(), vars);
+    }
     let global_scripts = Scripts {
         pre_request: state.global_pre_request_editor.text(),
         test: state.global_test_editor.text(),
@@ -345,6 +350,7 @@ fn start_run(state: &mut AppState) -> Task<Message> {
         requests,
         global_scripts,
         global_variables,
+        dotenv,
         all_environments,
         runtime: BTreeMap::new(),
         iteration_count,
@@ -969,6 +975,7 @@ mod tests {
             }],
             cancelled: false,
             env_changed: true,
+            secret_values: Vec::new(),
         };
         let _ = send(
             &mut state,
@@ -1076,6 +1083,7 @@ mod tests {
                         }],
                         cancelled: true,
                         env_changed: false,
+                        secret_values: Vec::new(),
                     },
                     env: None,
                     env_id: None,

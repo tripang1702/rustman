@@ -4,6 +4,7 @@
 //! I/O.
 
 pub mod domain;
+pub mod dotenv;
 pub mod dynamic;
 pub mod jwt;
 pub mod run;

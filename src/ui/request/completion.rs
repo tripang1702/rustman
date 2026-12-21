@@ -129,6 +129,7 @@ fn entry_row<'a>(t: &'a Tokens, entry: VariableEntry, selected: bool) -> Element
         VariableScopeKind::Environment => icons::environments(),
         VariableScopeKind::Collection => icons::collections(),
         VariableScopeKind::Global => icons::globe(),
+        VariableScopeKind::DotEnv => icons::file_input(),
         VariableScopeKind::Runtime => icons::play(),
     };
     let name = entry.name.clone();

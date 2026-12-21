@@ -462,9 +462,9 @@ fn scope_pairs(scope: &VariableScope) -> Vec<(String, String)> {
     let mut seen = std::collections::HashSet::new();
     for layer in scope.layers.iter().rev() {
         let names: Vec<String> = match layer {
-            VariableLayer::Runtime(map) | VariableLayer::Global(map) => {
-                map.keys().cloned().collect()
-            }
+            VariableLayer::Runtime(map)
+            | VariableLayer::Global(map)
+            | VariableLayer::DotEnv(map) => map.keys().cloned().collect(),
             VariableLayer::Request(rows)
             | VariableLayer::Folder(rows)
             | VariableLayer::Environment(rows)

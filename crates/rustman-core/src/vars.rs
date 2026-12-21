@@ -20,6 +20,9 @@ pub enum VariableLayer {
     Environment(Vec<EnvVariable>),
     Collection(Vec<EnvVariable>),
     Global(BTreeMap<String, String>),
+    /// A collection's `.env` file, loaded at send time. Its values are
+    /// treated as secret.
+    DotEnv(BTreeMap<String, String>),
     /// Reads `std::env` at lookup time.
     ProcessEnv,
 }
@@ -28,7 +31,9 @@ impl VariableLayer {
     /// The value of `name` in this layer, if any.
     pub fn get(&self, name: &str) -> Option<String> {
         match self {
-            VariableLayer::Runtime(map) | VariableLayer::Global(map) => map.get(name).cloned(),
+            VariableLayer::Runtime(map)
+            | VariableLayer::Global(map)
+            | VariableLayer::DotEnv(map) => map.get(name).cloned(),
             VariableLayer::Request(rows)
             | VariableLayer::Folder(rows)
             | VariableLayer::Environment(rows)
@@ -93,8 +98,33 @@ impl VariableScope {
         global: &BTreeMap<String, String>,
         runtime: &BTreeMap<String, String>,
     ) -> Self {
+        Self::for_request_with_dotenv(
+            collection,
+            request,
+            env,
+            all_envs,
+            global,
+            &BTreeMap::new(),
+            runtime,
+        )
+    }
+
+    /// [`VariableScope::for_request`] with the collection's `.env` values as
+    /// the lowest named layer, below global variables.
+    pub fn for_request_with_dotenv(
+        collection: &ImportedCollection,
+        request: &SavedRequest,
+        env: Option<&AppEnvironment>,
+        all_envs: &[AppEnvironment],
+        global: &BTreeMap<String, String>,
+        dotenv: &BTreeMap<String, String>,
+        runtime: &BTreeMap<String, String>,
+    ) -> Self {
         let mut scope = Self::empty();
         scope.push(VariableLayer::ProcessEnv);
+        if !dotenv.is_empty() {
+            scope.push(VariableLayer::DotEnv(dotenv.clone()));
+        }
         if !global.is_empty() {
             scope.push(VariableLayer::Global(global.clone()));
         }
@@ -174,6 +204,7 @@ pub enum VariableScopeKind {
     Environment,
     Collection,
     Global,
+    DotEnv,
 }
 
 impl VariableScopeKind {
@@ -185,6 +216,7 @@ impl VariableScopeKind {
             Self::Environment => "Environment",
             Self::Collection => "Collection",
             Self::Global => "Global",
+            Self::DotEnv => ".env",
         }
     }
 }
@@ -223,6 +255,11 @@ impl VariableLayer {
             VariableLayer::Global(map) => {
                 for (name, value) in map {
                     add(name, value.clone(), VariableScopeKind::Global, false);
+                }
+            }
+            VariableLayer::DotEnv(map) => {
+                for (name, value) in map {
+                    add(name, value.clone(), VariableScopeKind::DotEnv, true);
                 }
             }
             VariableLayer::Request(rows) => {
@@ -463,6 +500,30 @@ mod tests {
         let out = substitute_in("{{$guid}} {{nope}}", &s);
         assert_eq!(out.matches('-').count(), 4);
         assert!(out.ends_with("{{nope}}"));
+    }
+
+    #[test]
+    fn dotenv_is_the_lowest_named_layer_and_marked_secret() {
+        let s = scope(vec![
+            VariableLayer::ProcessEnv,
+            VariableLayer::DotEnv(BTreeMap::from([
+                ("host".into(), "from-dotenv".into()),
+                ("only_env".into(), "env-only".into()),
+            ])),
+            VariableLayer::Collection(vars(&[("host", "collection")])),
+        ]);
+        assert_eq!(
+            substitute_in("{{host}} {{only_env}}", &s),
+            "collection env-only"
+        );
+        let entries = s.entries();
+        let only_env = entries.iter().find(|e| e.name == "only_env").unwrap();
+        assert_eq!(only_env.scope, VariableScopeKind::DotEnv);
+        assert_eq!(only_env.scope.label(), ".env");
+        assert!(only_env.secret);
+        let host = entries.iter().find(|e| e.name == "host").unwrap();
+        assert_eq!(host.scope, VariableScopeKind::Collection);
+        assert!(!host.secret);
     }
 
     #[test]

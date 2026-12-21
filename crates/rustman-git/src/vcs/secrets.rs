@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use rustman_core::domain::collection::CollectionAuth;
 use rustman_core::domain::collection::SavedRequestSnapshot;
 use rustman_core::domain::collection::{Collection, SavedRequest};
+use rustman_core::domain::environment::EnvVariable;
 use rustman_core::domain::group::{Group, ImportedCollection, ImportedGroup};
 use rustman_core::domain::request::KeyValue;
 use rustman_core::secrets::{is_secret_value, strip_collection_settings_secrets, strip_secrets};
@@ -30,16 +31,29 @@ pub fn keep_local_secrets(incoming: &mut ImportedCollection, local: &[SavedReque
     });
 }
 
+/// Restores local values of secret variables stripped from git, matching by
+/// key. Other variable edits and secret flags follow git.
+fn keep_variable_secrets(theirs: &mut [EnvVariable], mine: &[EnvVariable]) {
+    for row in theirs.iter_mut().filter(|v| v.secret) {
+        let key = row.key.trim();
+        if let Some(local) = mine.iter().find(|m| m.secret && m.key.trim() == key) {
+            keep(&mut row.value, &local.value);
+        }
+    }
+}
+
 /// The collection-settings counterpart of [`keep_local_secrets`]: local
 /// auth, proxy and certificate secrets stay here while every other settings
 /// change follows the incoming collection.
 pub fn keep_local_collection_secrets(incoming: &mut ImportedCollection, local: &Collection) {
+    keep_variable_secrets(&mut incoming.collection.variables, &local.variables);
     let (Some(theirs), Some(mine)) = (
         incoming.collection.settings.as_deref_mut(),
         local.settings.as_deref(),
     ) else {
         return;
     };
+    keep_variable_secrets(&mut theirs.response_vars, &mine.response_vars);
     let mut stripped = mine.clone();
     strip_collection_settings_secrets(&mut stripped);
     keep(&mut theirs.auth.bearer_token, &mine.auth.bearer_token);
@@ -91,10 +105,11 @@ pub fn keep_local_collection_secrets(incoming: &mut ImportedCollection, local: &
 /// every other folder change follows the incoming collection.
 pub fn keep_local_group_secrets(incoming: &mut ImportedCollection, local: &[Group]) {
     fn walk(group: &mut ImportedGroup, local: &HashMap<&str, &Group>) {
-        if let (Some(theirs), Some(mine)) = (&mut group.auth, local.get(group.id.as_str()))
-            && let Some(mine) = &mine.auth
-        {
-            keep_auth(theirs, mine);
+        if let Some(mine) = local.get(group.id.as_str()) {
+            keep_variable_secrets(&mut group.variables, &mine.variables);
+            if let (Some(theirs), Some(mine)) = (&mut group.auth, &mine.auth) {
+                keep_auth(theirs, mine);
+            }
         }
         for child in &mut group.groups {
             walk(child, local);
@@ -159,6 +174,7 @@ fn merge(theirs: &mut SavedRequest, mine: &SavedRequest) {
         &mine.aws_secret_access_key,
     );
     keep(&mut theirs.aws_session_token, &mine.aws_session_token);
+    keep_variable_secrets(&mut theirs.request_vars, &mine.request_vars);
     keep_rows(&mut theirs.headers, &mine.headers, &stripped.headers);
     keep_rows(&mut theirs.cookies, &mine.cookies, &stripped.cookies);
     if theirs.url == stripped.url {
@@ -222,6 +238,7 @@ fn keep_snapshot_secrets(
         &mine.aws_secret_access_key,
     );
     keep(&mut theirs.aws_session_token, &mine.aws_session_token);
+    keep_variable_secrets(&mut theirs.request_vars, &mine.request_vars);
     keep_rows(&mut theirs.headers, &mine.headers, &stripped.headers);
     keep_rows(&mut theirs.cookies, &mine.cookies, &stripped.cookies);
     if theirs.url == stripped.url {

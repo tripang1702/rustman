@@ -175,7 +175,7 @@ fn nav_item<'a>(
 }
 
 fn has_preset(page: &CollectionPageState) -> bool {
-    page.draft.presets != Default::default()
+    page.draft.presets != Default::default() || !page.draft.env_file.trim().is_empty()
 }
 
 fn has_proxy(page: &CollectionPageState) -> bool {
@@ -391,6 +391,21 @@ fn presets<'a>(page: &'a CollectionPageState, state: &'a AppState, t: &'a Tokens
                     &page.tags_text,
                     false,
                     |tags| Message::Collection(CollectionMsg::TagsChanged(tags)),
+                )
+            )
+            .width(FIELD_WIDTH),
+        ),
+        form_field(
+            t,
+            "Environment file",
+            "Path to a .env file, relative to the data directory or the collection file. Loaded at send time as the lowest-precedence layer; {{process.env.X}} still reads the OS environment.",
+            container(
+                input(
+                    t,
+                    ".env",
+                    &page.draft.env_file,
+                    false,
+                    |path| Message::Collection(CollectionMsg::EnvFileChanged(path)),
                 )
             )
             .width(FIELD_WIDTH),

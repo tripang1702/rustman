@@ -274,9 +274,10 @@ impl AppState {
     }
 
     /// Every variable layer a request resolves against, lowest first:
-    /// process env, global, the request's collection, the environment chain
-    /// from root ancestor to `env` itself, the request's folders from
-    /// outermost to innermost, and the request's own variables on top.
+    /// process env, the collection's `.env`, global, the request's
+    /// collection, the environment chain from root ancestor to `env` itself,
+    /// the request's folders from outermost to innermost, and the request's
+    /// own variables on top.
     pub(crate) fn scope_for(
         &self,
         request: &rustman_core::domain::model::Request,
@@ -305,6 +306,26 @@ impl AppState {
         self.scope_for_parts(collection_id, tab.saved_group_id.as_deref(), &tab.request_vars, env)
     }
 
+    /// Reads the collection's configured `.env` file, resolved against the
+    /// app data directory. Missing or blank settings yield an empty map.
+    pub(crate) fn dotenv_for_collection(
+        &self,
+        collection: &crate::domain::collection::Collection,
+    ) -> std::collections::BTreeMap<String, String> {
+        let setting = collection.settings_or_default().env_file;
+        let Some(path) = rustman_core::dotenv::resolve_path(&self.data_dir, &setting) else {
+            return Default::default();
+        };
+        match std::fs::read_to_string(&path) {
+            Ok(text) => rustman_core::dotenv::parse(&text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Default::default(),
+            Err(error) => {
+                log::warn!("couldn't read {}: {error}", path.display());
+                Default::default()
+            }
+        }
+    }
+
     fn scope_for_parts(
         &self,
         collection_id: &str,
@@ -315,13 +336,17 @@ impl AppState {
         use rustman_core::vars::{VariableLayer, VariableScope};
         let mut scope = VariableScope::empty();
         scope.push(VariableLayer::ProcessEnv);
+        let collection = self.collections.iter().find(|c| c.id == collection_id);
+        if let Some(collection) = collection {
+            let dotenv = self.dotenv_for_collection(collection);
+            if !dotenv.is_empty() {
+                scope.push(VariableLayer::DotEnv(dotenv));
+            }
+        }
         if !self.global_variables.is_empty() {
             scope.push(VariableLayer::Global(self.global_variables.clone()));
         }
-        if let Some(collection) = self
-            .collections
-            .iter()
-            .find(|c| c.id == collection_id)
+        if let Some(collection) = collection
             && !collection.variables.is_empty()
         {
             scope.push(VariableLayer::Collection(collection.variables.clone()));
