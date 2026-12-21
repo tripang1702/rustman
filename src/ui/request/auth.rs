@@ -39,7 +39,7 @@ const AUTH_TYPES: &[Choice] = &[
     },
     Choice {
         id: "inherit",
-        label: "Inherit from folder or collection",
+        label: "Inherit from parent",
     },
     Choice {
         id: "bearer",

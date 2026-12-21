@@ -254,7 +254,7 @@ pub fn view<'a>(page: &'a CollectionPageState, t: &'a Tokens) -> Element<'a, Mes
             .size(TEXT_LG)
             .font(UI_FONT_MEDIUM)
             .color(t.text),
-        text("Configures authentication for the whole collection. Requests whose Auth tab is set to Inherit from Collection use this scheme.")
+        text("Configures authentication for the whole collection. Requests whose Auth tab is set to Inherit from parent use this scheme.")
             .size(TEXT_SM)
             .color(t.text_muted),
         Space::new().height(SPACE_XS),
