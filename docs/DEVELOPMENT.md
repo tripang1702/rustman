@@ -172,6 +172,7 @@ The order is load bearing. A template like `{{API_BACKEND}}/graphql` has no lite
 
 - **`TabSnapshot::from` copies the request fields by hand.** `RequestTabState::to_request` is the one conversion for sending, saving and history, but the session snapshot still lists every field itself. A new field on `RequestTabState` has to be added there by hand, or it won't survive a restart.
 - **Per-request settings are opt-in over the app default.** A request can set `timeout_ms`, `follow_redirects`, `max_redirects` and `encode_url`; each `None` falls back to the app/CLI default via `rustman_core::run::request_options`. `encode_url` re-encodes the whole URL as typed, so a param row it already percent-encodes is encoded again (`%` → `%25`); leave it off when using param rows with encoded characters.
+- **JSON validation is a bar, not inline squiggles.** `iced-code-editor` has no diagnostics API yet, so the Body tab shows the parse error under the editor and a red dot on its tab rather than underlining the offending token.
 - **The Save dialog always writes a new request.** It mints a fresh id, so saving an already saved tab through the dialog makes a copy and leaves the original where it was. Ctrl/Cmd+S on a saved tab updates it in place.
 - **Startup does work it could defer.** A restored session builds every tab's code editors at boot, including tabs never opened, and the first editor's font fallback search and the syntect setup run on the UI thread.
 
@@ -182,16 +183,16 @@ The order is load bearing. A template like `{{API_BACKEND}}/graphql` has no lite
 | HTTP methods | works | Full reqwest send path through `ReqwestTransport`. |
 | Environment variables (`{{var}}`) | works | Layered resolver in `rustman_core::vars`: runtime > request > folder > environment (parent chain) > collection > global > `process.env` > dynamic values, recursive with a depth cap and cycle detection. Applied to the URL, params, headers, auth fields, form fields, the JSON, Text or GraphQL body (query and variables), scripts and WebSocket URLs. Whitespace inside the braces is ignored; an unknown name stays as written. A variable may hold a bare host or a full URL (see "Scheme defaulting happens after substitution"). |
 | Variables editor and autocomplete | works | Shared table with key/value/type/secret/description, secret reveal, duplicate flags and per-row enable. Environment editor has colour swatches and a parent picker; collections, folders and the workspace open variables dialogs; requests have a Vars tab. Completion (`{{` or Alt+Space) lists variables from every scope with masked secrets and scope icons. The URL preview expands through the full resolver and offers to create undefined variables in a chosen scope. Global variables store key/value only. |
-| Bodies | works | JSON and GraphQL imply `application/json`, Text implies `text/plain`, unless a header row or script sets `Content-Type`. A form goes out URL-encoded, or multipart once a field holds a file. |
+| Bodies | works | JSON and GraphQL imply `application/json`, Text implies `text/plain`, unless a header row or script sets `Content-Type`. A form goes out URL-encoded, or multipart once a field holds a file. A JSON body is validated live: a syntax error shows under the editor with serde_json's line and column, and the Body tab gets a red dot; sending is not blocked. |
 | File upload (multipart) | works | The file is read (devices, FIFOs and oversized files refused), stored base64 on the field, and sent as a part with a Content-Type guessed from its extension. Fully in memory, no streaming. |
-| Auth (Bearer, Basic, API key, Cookie, JWT HS256) | works | Values go through `substitute()`. The Auth tab's header replaces a header row with the same name. |
+| Auth (Bearer, Basic, API key, Cookie, JWT HS256, WSSE, Inherit) | works | Values go through `substitute()`. The Auth tab's header replaces a header row with the same name. WSSE sends a fresh `X-WSSE` header per send. `Inherit from parent` takes the nearest folder's or the collection's auth (one shared resolver for the app and CLI), and the Auth tab names where it came from; collections and folders have their own Auth dialogs. Credentials are stripped from git and exports. |
 | Per-request settings | works | A Settings tab per request overrides the app defaults: timeout (ms), follow redirects, max redirects, and `encode_url`. Each blank/off value inherits the default (`rustman_core::run::request_options`). The CLI applies a request's own settings over `--timeout`. |
 | WebSocket | works | A `ws://` or `wss://` URL switches the panel to WebSocket mode. Events stream in over a subscription per connected tab; binary frames show as size and hex; the list keeps the newest 1,000 messages. The URL comes back with the session, but the connection doesn't. |
 | Import cURL | works | Shell splitting for bash, Windows cmd and PowerShell, option grammar and flag handling in `rustman-formats` (`curl/`). Pasted into the URL bar, or Ctrl/Cmd+I from the clipboard. Unsupported options are reported as notes. Unit and fuzz tested. |
 | Import HTTPie | works | Detected from the URL bar like cURL. |
 | Import Postman v2.0/v2.1 | works, lossy | Folders, auth including inherited auth, raw (text, XML, JSON), URL-encoded, form-data with file fields, GraphQL, and disabled rows. Scripts (JavaScript) and collection variables are not imported. |
 | Import OpenAPI | works, partial | JSON or YAML, both offered by the file picker. No security scheme to auth mapping. |
-| Export cURL | works | Method, URL, headers, cookies, body, and every auth type, shell escaped, in a copyable dialog. `{{variables}}` filled in by default, or kept. A GET with a body stays a GET; a GraphQL body is exported compiled, with the Content-Type the app sends. |
+| Export cURL | works | Method, URL, headers, cookies, body, and every auth type, shell escaped, in a copyable dialog. Inherited collection/folder auth and collection headers are applied the same way the send path applies them. `{{variables}}` filled in by default, or kept. A GET with a body stays a GET; a GraphQL body is exported compiled, with the Content-Type the app sends. |
 | Export Postman v2.1 | works, lossy | Folders, params (disabled ones too), headers, auth, and bodies. Cookie auth goes out as a `Cookie` header. Scripts are not exported. Secrets are left out unless "Include secrets" is on. |
 | Export Rustman JSON | works | Lossless; one collection or all of them. Same "Include secrets" switch. |
 | Git for collections | works | Source Control panel with manual commit, log, restore with a confirmation, branches with a safe checkout, working diff, multiple repos, and clone, fetch, pull and push through system git. Secrets stripped from commits and kept locally. SQLite stays the source of truth. |
@@ -230,9 +231,9 @@ Map OpenAPI security schemes to auth. Then HAR import, and HAR or OpenAPI export
 
 Layered scopes, dynamic values, recursive resolution and the variables UI landed with M1. Typed JSON substitution and global-variable metadata stay as follow-ups.
 
-### 5. Per-request timeout
+### 5. More auth schemes
 
-Add a `timeout_ms` to `SavedRequest` and the tab, a control to edit it, and have `request_ops` put it in `SendOptions` in place of the global when set. Low risk and isolated.
+Inherit auth (request → nearest folder → collection) and WSSE landed. Next are AWS SigV4 (canonical request signing in `rustman-http`) and OAuth 2.0 client credentials/password token fetch and cache, followed later by Digest/NTLM and the authorization-code flow. New credential fields must also be added to `strip_collection_secrets` and `keep_local_secrets`.
 
 ### 6. Grow the scripting engine
 

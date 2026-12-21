@@ -543,6 +543,17 @@ timeout takes the request's value or falls back to the base; the app's
 
 ## 6. Milestone 3 — Inherit auth, OAuth 2.0, AWS SigV4, Digest, NTLM, WSSE
 
+> **Status (Dec 2026):** §6.1 (Inherit auth through folders and the collection)
+> and the WSSE part of §6.2 landed, split into its own branch as planned.
+> `AuthKind`/`AuthType::Inherit` and `AuthKind::Wsse` exist; `Collection` and
+> `Group` carry auth; `resolve_auth`/`resolve_auth_settings` walk request →
+> nearest folder → collection, with the Auth tab naming the source and folder
+> dialogs editing folder auth. WSSE sends a fresh `X-WSSE` header per send;
+> its credentials are stripped from git and exports. Copying as cURL applies
+> the same inherited auth and collection headers as a send. Still to do:
+> AWS SigV4 and OAuth 2.0 client credentials/password (§6.2), then Digest/NTLM
+> and OAuth 2.0 authorization code.
+
 **Bruno reference:** `auth/overview.md`, `auth/oauth2-2.0/*.md`,
 `auth/aws-signature.md`, `auth/digest.md`, `auth/ntlm.md`, `auth/wsse.md`.
 
