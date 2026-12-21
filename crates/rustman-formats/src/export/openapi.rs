@@ -582,7 +582,7 @@ mod tests {
         let v: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["openapi"], "3.0.3");
         assert_eq!(v["info"]["title"], "Secure Store");
-        assert_eq!(v["servers"][0]["url"], "https://api.example.com");
+        assert_eq!(v["servers"][0]["url"], "{{baseUrl}}");
         assert!(v["paths"]["/products"]["get"].is_object());
         assert!(
             v["paths"]["/products"]["post"]["requestBody"]["content"]["application/json"]
@@ -610,7 +610,7 @@ mod tests {
         assert_eq!(ic.collection.name, "Secure Store");
         let list = find(ic, "List products");
         assert_eq!(list.auth_type, AuthType::Bearer);
-        assert_eq!(list.url, "https://api.example.com/products");
+        assert_eq!(list.url, "{{baseUrl}}/products");
         let create = find(ic, "Create product");
         assert_eq!(create.auth_type, AuthType::Basic);
         assert_eq!(create.body_type, BodyType::Json);
@@ -620,7 +620,7 @@ mod tests {
             (get.api_key_name.as_str(), get.api_key_location),
             ("api_key", ApiKeyLocation::Query)
         );
-        assert!(get.url.ends_with("/products/{id}"), "{}", get.url);
+        assert!(get.url.ends_with("/products/{{id}}"), "{}", get.url);
         let delete = find(ic, "Delete product");
         assert_eq!(delete.auth_type, AuthType::ApiKey);
         assert_eq!(

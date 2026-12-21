@@ -6,8 +6,7 @@ use rustman_core::domain::group::ImportedCollection;
 use rustman_core::domain::model::Scripts;
 use rustman_core::domain::proxy::{ProxySettings, ResolvedProxy};
 use rustman_core::store::{SessionStore, Workspace, WorkspaceStore};
-
-use rustman_formats::import::{ImportOutcome, import_collection};
+use rustman_formats::import::{ImportOutcome, import_bruno_dir, import_collection};
 use rustman_store::SqliteStore;
 use serde::Deserialize;
 
@@ -19,9 +18,9 @@ pub(crate) struct Loaded {
     /// The app's global scripts, for a collection saved in the app.
     pub(crate) global: Scripts,
     /// The `--env` environment, or an empty one, with the `--var`s set and
-    /// a file's own variables, like a Postman collection's, under both. It
-    /// lives for the whole run, so what one request's scripts set, the next
-    /// one reads.
+    /// a source's own variables, like a Postman or Bruno collection's, under
+    /// both. It lives for the whole run, so what one request's scripts set,
+    /// the next one reads.
     pub(crate) env: AppEnvironment,
     /// The `--var` pairs, as the highest-precedence runtime layer: they
     /// override what a script sets, the same as typing them in for every
@@ -39,23 +38,23 @@ pub(crate) struct Loaded {
 }
 
 pub(crate) fn load(options: &RunOptions) -> Result<Loaded, String> {
-    let file = Path::new(&options.source);
-    let from_file = file.is_file();
+    let path = Path::new(&options.source);
+    let from_path = path.is_file() || path.is_dir();
     let data_dir = resolve_data_dir(options.data_dir.as_deref());
-    let saved = if from_file && options.env.is_none() {
+    let saved = if from_path && options.env.is_none() {
         None
     } else {
         Some(saved_data(&data_dir)?)
     };
     let workspace = saved.as_ref().map(|(ws, _)| ws);
     let (outcome, global) = match &saved {
-        Some((ws, session)) if !from_file => (
+        Some((ws, session)) if !from_path => (
             vec![saved_collection(ws, &options.source)?].into(),
             session.global.clone(),
         ),
-        _ => (imported(file)?, Scripts::default()),
+        _ => (imported(path)?, Scripts::default()),
     };
-    let global_proxy = if from_file {
+    let global_proxy = if from_path {
         ResolvedProxy::System
     } else {
         saved
@@ -85,11 +84,15 @@ pub(crate) fn load(options: &RunOptions) -> Result<Loaded, String> {
     }
     let runtime: std::collections::BTreeMap<String, String> =
         options.vars.iter().cloned().collect();
-    let base = if from_file {
-        file.parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."))
-            .to_path_buf()
+    let base = if from_path {
+        if path.is_dir() {
+            path.to_path_buf()
+        } else {
+            path.parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf()
+        }
     } else {
         data_dir
     };
@@ -190,7 +193,7 @@ fn saved_data(data_dir: &Path) -> Result<(Workspace, SavedSettings), String> {
     }
     if !data_dir.join("rustman.db").is_file() {
         return Err(format!(
-            "no saved Rustman data in {}; pass --data-dir, or a collection file",
+            "no saved Rustman data in {}; pass --data-dir, a collection file, or a Bruno directory",
             data_dir.display()
         ));
     }
@@ -252,12 +255,123 @@ fn unique<'a, T>(
     }
 }
 
-fn imported(file: &Path) -> Result<ImportOutcome, String> {
-    let text = std::fs::read_to_string(file)
-        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-    let outcome = import_collection(&text)?;
+fn imported(path: &Path) -> Result<ImportOutcome, String> {
+    let outcome = if path.is_dir() {
+        import_bruno_dir(path)?
+    } else {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        import_collection(&text)?
+    };
     for warning in &outcome.warnings {
-        eprintln!("rustman-cli: {}: {warning}", file.display());
+        eprintln!("rustman-cli: {}: {warning}", path.display());
     }
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use rustman_testkit::TempDir;
+
+    use super::*;
+
+    fn options_for(source: &Path) -> RunOptions {
+        RunOptions {
+            source: source.to_string_lossy().into_owned(),
+            request: None,
+            env: None,
+            vars: Vec::new(),
+            timeout: Duration::from_secs(30),
+            insecure: false,
+            scripts: true,
+            json: false,
+            data_dir: None,
+            csv_file_path: None,
+            json_file_path: None,
+            iteration_count: None,
+            parallel: false,
+            concurrency: None,
+            tags: Vec::new(),
+            exclude_tags: Vec::new(),
+            reporter_json: None,
+            reporter_junit: None,
+            reporter_html: None,
+        }
+    }
+
+    #[test]
+    fn load_classic_bruno_directory() {
+        let dir = TempDir::new("cli-source-bruno-classic");
+        std::fs::write(
+            dir.path().join("bruno.json"),
+            r#"{"version":"1","name":"Demo Bruno","type":"collection"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("collection.bru"),
+            "vars:pre-request {\n  base: https://example.test\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("ping.bru"),
+            "meta {\n  name: Ping\n  type: http\n  seq: 1\n}\n\nget {\n  url: {{base}}/ping\n}\n",
+        )
+        .unwrap();
+
+        let loaded = load(&options_for(dir.path())).unwrap();
+        assert_eq!(loaded.collections.len(), 1);
+        assert_eq!(loaded.collections[0].collection.name, "Demo Bruno");
+        let requests = loaded.collections[0].all_requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].name, "Ping");
+        assert_eq!(requests[0].url, "{{base}}/ping");
+        assert_eq!(loaded.env.get("base"), Some("https://example.test"));
+    }
+
+    #[test]
+    fn load_opencollection_bruno_directory() {
+        let dir = TempDir::new("cli-source-bruno-oc");
+        std::fs::write(
+            dir.path().join("opencollection.yml"),
+            "opencollection: 1.0.0\ninfo:\n  name: OpenCollection Demo\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("health.yml"),
+            "info:\n  name: Health\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: https://example.test/health\n",
+        )
+        .unwrap();
+
+        let loaded = load(&options_for(dir.path())).unwrap();
+        assert_eq!(loaded.collections.len(), 1);
+        assert_eq!(loaded.collections[0].collection.name, "OpenCollection Demo");
+        let requests = loaded.collections[0].all_requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].name, "Health");
+        assert_eq!(requests[0].url, "https://example.test/health");
+    }
+
+    #[test]
+    fn load_empty_or_non_bruno_directory_returns_clear_error() {
+        let empty = TempDir::new("cli-source-empty-dir");
+        let err = load(&options_for(empty.path()))
+            .err()
+            .expect("empty dir should fail");
+        assert!(
+            err.contains("Bruno"),
+            "expected error mentioning Bruno, got: {err}"
+        );
+
+        let non_bruno = TempDir::new("cli-source-non-bruno-dir");
+        std::fs::write(non_bruno.path().join("notes.json"), r#"{"hello":"world"}"#).unwrap();
+        let err = load(&options_for(non_bruno.path()))
+            .err()
+            .expect("non-Bruno dir should fail");
+        assert!(
+            err.contains("Not a Bruno project"),
+            "expected clear non-Bruno error, got: {err}"
+        );
+    }
 }

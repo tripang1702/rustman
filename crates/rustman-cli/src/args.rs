@@ -10,8 +10,9 @@ Sends every request in a collection, in the order the app lists them, and
 prints one line per request. Or writes standalone HTML documentation for a
 collection.
 
-SOURCE is a collection file (Rustman or Postman), or the name or id of a
-collection saved in the app.
+SOURCE is a collection file (Rustman, Postman, Bruno, OpenAPI/Swagger,
+OpenCollection, HAR, Insomnia, HTTPie or WSDL), a Bruno project directory,
+or the name or id of a collection saved in the app.
 
 Run options:
   --request <NAME>          Send only the requests with this name or id

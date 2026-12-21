@@ -1,7 +1,8 @@
-//! Collection files in, collection files out: Postman, OpenAPI/Swagger,
-//! `OpenCollection`, HAR, WSDL, Insomnia, HTTPie exports and Rustman's own
-//! format, plus pasted HTTPie commands.
+//! Collection files in, collection files out: Postman, Bruno,
+//! OpenAPI/Swagger, `OpenCollection`, HAR, WSDL, Insomnia, HTTPie exports and
+//! Rustman's own format, plus pasted HTTPie commands.
 
+pub mod bruno;
 mod common;
 pub mod har;
 pub mod httpie;
@@ -14,6 +15,7 @@ pub mod swagger;
 pub mod wsdl;
 mod yaml;
 
+pub use bruno::{BrunoFile, import_bruno_dir, import_bruno_files};
 pub use registry::{Confidence, FormatRegistry, Importer};
 
 use std::borrow::Cow;
