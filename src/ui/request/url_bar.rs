@@ -272,7 +272,7 @@ fn env_menu<'a>(
 ) -> Element<'a, Message> {
     let (dot, name) = match env {
         Some(e) => (t.status.success, e.name.as_str()),
-        None => (t.text_subtle, "No environment"),
+        None => (t.text_subtle, "No env"),
     };
     let trigger = iced::widget::button(
         row![
@@ -292,7 +292,7 @@ fn env_menu<'a>(
         ..Padding::ZERO
     })
     .style(move |_, status| env_chip_style(t, status, open));
-    let panel = open.then(|| menu::panel(t, env_entries(env, environments), MENU_WIDTH));
+    let panel = open.then(|| menu::panel_scrollable(t, env_entries(env, environments), MENU_WIDTH, 360.0));
     tooltip(
         t,
         menu::popover(trigger, panel, Align::End, Message::App(AppMsg::MenuDismissed)),
@@ -318,16 +318,18 @@ fn env_chip_style(t: &Tokens, status: iced::widget::button::Status, open: bool) 
 
 fn env_entries<'a>(active: Option<&AppEnvironment>, environments: &'a [AppEnvironment]) -> Vec<Entry<'a, Message>> {
     let select = |id: &str| Message::Sidebar(SidebarMsg::EnvironmentSelected(id.to_owned()));
-    let mut entries: Vec<Entry<'a, Message>> = environments
-        .iter()
-        .map(|e| {
-            Item::new(e.name.as_str(), select(&e.id))
-                .checked(active.is_some_and(|a| a.id == e.id))
-                .into()
-        })
-        .collect();
-    entries.push(Item::new("No environment", select("")).checked(active.is_none()).into());
-    entries.push(Entry::Separator);
+    let mut entries: Vec<Entry<'a, Message>> = vec![
+        Item::new("No env", select("")).checked(active.is_none()).into(),
+        Entry::Separator,
+    ];
+    entries.extend(environments.iter().map(|e| {
+        Item::new(e.name.as_str(), select(&e.id))
+            .checked(active.is_some_and(|a| a.id == e.id))
+            .into()
+    }));
+    if !environments.is_empty() {
+        entries.push(Entry::Separator);
+    }
     entries.push(
         Item::new("Manage environments…", Message::Sidebar(SidebarMsg::PanelSelected(SidebarPanel::Environments)))
             .icon(icons::environments())
@@ -559,9 +561,26 @@ mod tests {
     }
 
     #[test]
-    fn the_environment_menu_lists_each_environment_then_none_and_manage() {
+    fn the_environment_menu_puts_no_env_first_then_each_environment_and_manage() {
         let envs = [env("a", "Local"), env("b", "Staging")];
-        assert_eq!(env_entries(Some(&envs[0]), &envs).len(), 5);
+        let entries = env_entries(None, &envs);
+        let items: Vec<&menu::Item<'_, Message>> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Item(item) => Some(item.as_ref()),
+                Entry::Separator => None,
+            })
+            .collect();
+        let labels: Vec<&str> = items.iter().map(|item| item.test_label()).collect();
+        assert_eq!(labels, ["No env", "Local", "Staging", "Manage environments…"]);
+        assert!(items[0].test_checked(), "No env is selected when no environment is active");
+        assert!(matches!(
+            items[0].test_message(),
+            Message::Sidebar(SidebarMsg::EnvironmentSelected(id)) if id.is_empty()
+        ));
+        assert!(!items[1].test_checked() && !items[2].test_checked());
+        assert_eq!(entries.len(), 6);
+        assert_eq!(env_entries(Some(&envs[0]), &envs).len(), 6);
     }
 
     #[test]

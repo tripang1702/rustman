@@ -290,6 +290,14 @@ mod tests {
         assert_eq!(active, vec![second.as_str()]);
         let kept = reloaded.environments.iter().find(|e| e.id == first).unwrap();
         assert!(kept.get("token").is_some(), "selecting never rewrites other environments' variables");
+
+        drop(reloaded);
+        let mut reloaded = crate::app::boot::load(dir.path().to_path_buf());
+        send(&mut reloaded, SidebarMsg::EnvironmentSelected(String::new()));
+        assert!(reloaded.environments.iter().all(|e| !e.is_active), "No env clears the active environment");
+        drop(reloaded);
+        let reloaded = crate::app::boot::load(dir.path().to_path_buf());
+        assert!(reloaded.environments.iter().all(|e| !e.is_active));
     }
 
     #[test]

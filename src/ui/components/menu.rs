@@ -89,6 +89,21 @@ impl<'a, M> Item<'a, M> {
         self.font = Some(font);
         self
     }
+
+    #[cfg(test)]
+    pub(crate) fn test_label(&self) -> &str {
+        &self.label
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_checked(&self) -> bool {
+        self.checked
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_message(&self) -> &M {
+        &self.on_select
+    }
 }
 
 impl<'a, M> From<Item<'a, M>> for Entry<'a, M> {
@@ -97,16 +112,40 @@ impl<'a, M> From<Item<'a, M>> for Entry<'a, M> {
     }
 }
 
+fn rows<'a, M: Clone + 'a>(t: &'a Tokens, entries: Vec<Entry<'a, M>>) -> Vec<Element<'a, M>> {
+    entries
+        .into_iter()
+        .map(|entry| match entry {
+            Entry::Item(item) => item_view(t, *item),
+            Entry::Separator => container(raised_hairline(t)).padding([SPACE_XS, 0.0]).into(),
+        })
+        .collect()
+}
+
 /// The standard menu panel.
 pub fn panel<'a, M: Clone + 'a>(t: &'a Tokens, entries: Vec<Entry<'a, M>>, width: f32) -> Element<'a, M> {
-    let rows = entries.into_iter().map(|entry| match entry {
-        Entry::Item(item) => item_view(t, *item),
-        Entry::Separator => container(raised_hairline(t)).padding([SPACE_XS, 0.0]).into(),
-    });
     // iced draws the border inside the padding; CSS draws it outside.
-    container(column(rows).width(Length::Fill))
+    container(column(rows(t, entries)).width(Length::Fill))
         .padding(SPACE_XS + crate::ui::theme::HAIRLINE)
         .width(width)
+        .style(move |_| panel_style(t))
+        .into()
+}
+
+/// [`panel`] with a height cap: a long list scrolls inside the panel instead
+/// of running past the window.
+pub fn panel_scrollable<'a, M: Clone + 'a>(
+    t: &'a Tokens,
+    entries: Vec<Entry<'a, M>>,
+    width: f32,
+    max_height: f32,
+) -> Element<'a, M> {
+    let list = crate::ui::components::scroll::vertical(t, column(rows(t, entries)).width(Length::Fill))
+        .width(Length::Fill);
+    container(list)
+        .padding(SPACE_XS + crate::ui::theme::HAIRLINE)
+        .width(width)
+        .max_height(max_height)
         .style(move |_| panel_style(t))
         .into()
 }
@@ -474,5 +513,54 @@ mod tests {
         let at = place(near_bottom, Size::new(200.0, 120.0), Align::Start, VIEW);
         assert_eq!(at.y, 860.0 - GAP - 120.0, "flips above");
         assert_eq!(at.x, 1240.0, "clamped to the right edge");
+    }
+
+    #[test]
+    fn a_scrollable_panel_caps_a_long_menu() {
+        use iced::advanced::renderer::Headless;
+        use iced::advanced::widget::{Id, Operation, operation};
+        use iced::{Pixels, Vector};
+        use iced_runtime::user_interface::{Cache, UserInterface};
+
+        #[derive(Default)]
+        struct Extent {
+            bounds: Option<Rectangle>,
+            content: Option<Rectangle>,
+        }
+
+        impl Operation for Extent {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+
+            fn scrollable(
+                &mut self,
+                _id: Option<&Id>,
+                bounds: Rectangle,
+                content: Rectangle,
+                _translation: Vector,
+                _state: &mut dyn operation::Scrollable,
+            ) {
+                self.bounds = Some(bounds);
+                self.content = Some(content);
+            }
+        }
+
+        let t = crate::ui::theme::Palette::tokens();
+        let entries: Vec<Entry<'_, ()>> = (0..40)
+            .map(|i| Item::new(format!("Env {i}"), ()).into())
+            .collect();
+        let panel = panel_scrollable(t, entries, 200.0, 300.0);
+        let mut renderer = iced::futures::executor::block_on(
+            <iced::Renderer as Headless>::new(crate::ui::theme::UI_FONT, Pixels(16.0), Some("tiny-skia")),
+        )
+        .expect("software renderer");
+        let mut ui = UserInterface::build(panel, Size::new(400.0, 600.0), Cache::default(), &mut renderer);
+        let mut extent = Extent::default();
+        ui.operate(&renderer, &mut extent);
+        let bounds = extent.bounds.expect("scrollable bounds");
+        let content = extent.content.expect("scrollable content");
+        assert!(bounds.height <= 300.0, "panel stays capped: {bounds:?}");
+        assert!(content.height > bounds.height, "all rows remain reachable: {bounds:?} {content:?}");
     }
 }
