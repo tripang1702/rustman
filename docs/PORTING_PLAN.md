@@ -66,7 +66,7 @@ rustman-core ──► domain (Request, SavedRequest, Auth, Body, ResolvedReques
    │             run (Runner, SendOptions, Response, HttpTransport)
    │             script (ScriptHost, Effect, prepare, run_tests)
    │
-   ├──► rustman-formats ── import/ (postman, swagger, native, httpie), curl/, html
+   ├──► rustman-formats ── import/, export/, curl/, html
    ├──► rustman-http    ── client, transport, request, response, redirect, auth, websocket
    ├──► rustman-script  ── Engine (ScriptHost over rustman-engine)
    ├──► rustman-store   ── SQLite: collections, requests, groups, environments, history, session
@@ -86,7 +86,7 @@ Files you will touch most, by concern:
 | Variables/templating | `crates/rustman-core/src/template.rs`, `crates/rustman-core/src/script.rs` |
 | Environments | `crates/rustman-core/src/domain/environment.rs`, `crates/rustman-store/src/environments.rs` |
 | Store schema | `crates/rustman-store/src/schema.rs` (`MIGRATIONS`), `requests.rs`, `collections.rs` |
-| Import/export | `crates/rustman-formats/src/import/{mod,registry,postman,swagger}.rs`, `curl/export.rs` |
+| Import/export | `crates/rustman-formats/src/import/{mod,registry,postman,swagger,har,insomnia,opencollection,wsdl}.rs`, `crates/rustman-formats/src/export/{mod,har,openapi,opencollection}.rs`, `curl/export.rs` |
 | Tab state / conversion | `src/state/tabs.rs` (`RequestTabState`, `to_request`, `from_saved`, `TabSnapshot`) |
 | Session settings | `src/state/session.rs`, `src/app/session.rs` (two functions must stay in step) |
 | Update loop | `src/app/update/mod.rs` (dispatch), `update/request.rs`, `update/app_msg.rs`, `update/settings.rs` |
@@ -985,17 +985,26 @@ Extend `args.rs` and `USAGE`:
 
 ## 10. Milestone 7 — Import/export: OpenCollection, HAR, WSDL, Insomnia, OpenAPI
 
+> **Status (Dec 2026, done):** The registry knows eight importers (Postman,
+> Rustman, HTTPie export, OpenAPI/Swagger, HAR, Insomnia, WSDL and
+> OpenCollection), each with fixtures, focused tests and generated fuzz shapes.
+> OpenAPI/Swagger security schemes map to request and collection auth with
+> empty credentials and warnings for unsupported schemes. The export module
+> writes HAR 1.2, OpenAPI 3.0 and OpenCollection YAML, wired into the export
+> dialog with `ExportOptions` secret handling. Legacy `.bru` files stay
+> deferred as planned.
+
 **Bruno reference:** `converters/*.md`, `opencollection-yaml/*.md`,
 `open-api/*.md`.
 
 ### 10.1 Current importers
 
 `crates/rustman-formats/src/import/registry.rs::FormatRegistry::standard`
-knows Postman, Rustman, HTTPie export and OpenAPI/Swagger. `Importer` trait:
-`name`, `sniff`, `import`. Add new importers by implementing the trait and
-registering them in `standard()`. Each needs fixtures under
-`crates/rustman-formats/tests/fixtures/` and a `registry` test asserting the
-fixture is claimed by exactly one importer (see
+knows Postman, Rustman, HTTPie export, OpenAPI/Swagger, HAR, Insomnia, WSDL
+and OpenCollection. `Importer` trait: `name`, `sniff`, `import`. Add new
+importers by implementing the trait and registering them in `standard()`. Each
+needs fixtures under `crates/rustman-formats/tests/fixtures/` and a `registry`
+test asserting the fixture is claimed by exactly one importer (see
 `every_fixture_is_claimed_by_exactly_one_importer`).
 
 New importers:
@@ -1010,24 +1019,26 @@ New importers:
 
 ### 10.2 New exporters
 
-Bruno exports OpenAPI OAS and HAR. Add to `crates/rustman-formats/src/import/mod.rs`
-(the export functions live there) or a new `export/` module:
+Landed in `crates/rustman-formats/src/export/`:
 
-- `export/har.rs`: build `log.entries[]` from `ImportedCollection` requests.
-- `export/openapi.rs`: produce an OpenAPI 3 document from a collection
-  (paths from request URLs, methods, bodies as `requestBody`, auth as
-  `securitySchemes` where derivable). Lossy; document limits.
-- Wire both into the export dialog (`src/ui/layout/dialogs/mod.rs:154`
-  `export_dialog` `option(...)` rows) and `ExportOptions` (secrets).
-- Also add **Bruno/OpenCollection export** so a Rustman collection can be
-  opened in Bruno.
+- `export/har.rs`: `log.entries[]` from `ImportedCollection` requests.
+- `export/openapi.rs`: an OpenAPI 3.0 document from a collection (paths from
+  request URLs, methods, bodies as `requestBody`, auth as
+  `securitySchemes` where derivable). Lossy; limits are documented on the
+  module and exporter.
+- `export/opencollection.rs`: bundled OpenCollection 1.0 YAML so a Rustman
+  collection can be opened in Bruno.
+- All three are wired into the export dialog
+  (`src/ui/layout/dialogs/mod.rs` `export_dialog`) and `ExportOptions`
+  (secrets). OpenAPI never writes credential values; HAR and OpenCollection
+  follow **Include secrets**.
 
 ### 10.3 Tests
 
-- Fixture per format, importer round trip, fuzz (`crates/rustman-formats/tests/fuzz_import.rs`
-  already drives the registry — extend it to the new importers so they never
-  panic).
-- Golden export for HAR/OpenAPI if the shape is pinned.
+- Fixture per format, importer round trips, and fuzz coverage in
+  `crates/rustman-formats/tests/fuzz_import.rs`: generated HAR, Insomnia,
+  OpenCollection and WSDL shapes, mutated YAML/XML fixtures, deep nesting and
+  huge collections, export → import properties and secret stripping.
 
 **Sizing:** medium per format; OpenCollection is the most valuable and the most
 work.

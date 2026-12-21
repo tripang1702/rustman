@@ -4904,6 +4904,7 @@ version = "0.4.1"
 dependencies = [
  "base64 0.23.0",
  "log",
+ "roxmltree",
  "rustman-core",
  "rustman-testkit",
  "serde",

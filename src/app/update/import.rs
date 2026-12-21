@@ -44,6 +44,11 @@ pub(super) fn handle(state: &mut AppState, msg: ImportMsg) -> Task<Message> {
 
         ImportMsg::ExportCollectionJson(col_id) => export_collection(state, &col_id, Format::Rustman),
         ImportMsg::ExportCollection(col_id) => export_collection(state, &col_id, Format::Postman),
+        ImportMsg::ExportCollectionOpenApi(col_id) => export_collection(state, &col_id, Format::OpenApi),
+        ImportMsg::ExportCollectionOpenCollection(col_id) => {
+            export_collection(state, &col_id, Format::OpenCollection)
+        }
+        ImportMsg::ExportCollectionHar(col_id) => export_collection(state, &col_id, Format::Har),
 
         ImportMsg::ExportAllCollections => {
             let all: Vec<crate::domain::group::ImportedCollection> = state
@@ -60,7 +65,12 @@ pub(super) fn handle(state: &mut AppState, msg: ImportMsg) -> Task<Message> {
                 crate::services::import::ExportOptions::default(),
             );
             let file_name = "rustman-collections.json".to_owned();
-            save_json(file_name, "Export All Collections", json)
+            save_file(
+                file_name,
+                "Export All Collections",
+                json,
+                ("JSON", &["json"]),
+            )
         }
 
         ImportMsg::SampleRequested => Task::batch([
@@ -144,43 +154,82 @@ fn fetch_source(
     )
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Format {
     Postman,
     Rustman,
+    OpenApi,
+    OpenCollection,
+    Har,
 }
 
 /// Closes the Export dialog and saves the collection in `format`, with
 /// secrets only when the dialog's switch was on.
 fn export_collection(state: &mut AppState, col_id: &str, format: Format) -> Task<Message> {
     state.export_dialog_collection = None;
-    let Some((name, json)) = exported(state, col_id, format) else { return Task::none() };
+    let Some((name, text)) = exported(state, col_id, format) else { return Task::none() };
     match format {
-        Format::Postman => save_json(format!("{name}.postman_collection.json"), "Export Postman Collection", json),
-        Format::Rustman => save_json(format!("{name}.rustman.json"), "Export Rustman Collection", json),
+        Format::Postman => save_file(
+            format!("{name}.postman_collection.json"),
+            "Export Postman Collection",
+            text,
+            ("JSON", &["json"]),
+        ),
+        Format::Rustman => save_file(
+            format!("{name}.rustman.json"),
+            "Export Rustman Collection",
+            text,
+            ("JSON", &["json"]),
+        ),
+        Format::OpenApi => save_file(
+            format!("{name}.openapi.json"),
+            "Export OpenAPI",
+            text,
+            ("JSON", &["json"]),
+        ),
+        Format::OpenCollection => save_file(
+            format!("{name}.opencollection.yml"),
+            "Export OpenCollection",
+            text,
+            ("YAML", &["yml", "yaml"]),
+        ),
+        Format::Har => save_file(
+            format!("{name}.har"),
+            "Export HAR",
+            text,
+            ("HAR", &["har"]),
+        ),
     }
 }
 
-/// The collection's name and its export as JSON.
+/// The collection's name and its export text in `format`.
 fn exported(state: &AppState, col_id: &str, format: Format) -> Option<(String, String)> {
     let collection = state.collections.iter().find(|c| c.id == col_id)?;
     let imported = crate::app::tree::collection_from_state(state, collection);
     let options = crate::services::import::ExportOptions {
         include_secrets: state.sidebar.export_include_secrets,
     };
-    let json = match format {
+    let text = match format {
         Format::Postman => crate::services::import::postman::export(&imported, options),
         Format::Rustman => crate::services::import::native_export(&imported, options),
+        Format::OpenApi => crate::services::export::openapi_export(&imported, options),
+        Format::OpenCollection => crate::services::export::opencollection_export(&imported, options),
+        Format::Har => crate::services::export::har_export(&imported, options),
     };
-    Some((collection.name.clone(), json))
+    Some((collection.name.clone(), text))
 }
 
 fn pick_collection_file() -> Task<Message> {
     Task::perform(
         async {
             let file = rfd::AsyncFileDialog::new()
-                .add_filter("JSON | YAML", &["json", "yml", "yaml"])
-                .set_title("Import a collection (Postman, OpenAPI, HTTPie or Rustman)")
+                .add_filter(
+                    "Collections | API specs",
+                    &["json", "yml", "yaml", "har", "wsdl", "xml"],
+                )
+                .set_title(
+                    "Import a collection (Postman, OpenAPI, OpenCollection, HAR, Insomnia, WSDL, HTTPie or Rustman)",
+                )
                 .pick_file()
                 .await?;
             let limit = crate::consts::IMPORT_FILE_LIMIT;
@@ -212,21 +261,26 @@ fn import_summary(requests: usize, warnings: &[String]) -> String {
     summary
 }
 
-/// Ask where to save `json`, write it, and report the outcome. Cancelling
+/// Ask where to save `text`, write it, and report the outcome. Cancelling
 /// the dialog is silent; a failed write is reported, never shown as success.
-fn save_json(file_name: String, title: &'static str, json: String) -> Task<Message> {
+fn save_file(
+    file_name: String,
+    title: &'static str,
+    text: String,
+    filter: (&'static str, &'static [&'static str]),
+) -> Task<Message> {
     Task::perform(
         async move {
             let file = rfd::AsyncFileDialog::new()
                 .set_file_name(&file_name)
-                .add_filter("JSON", &["json"])
+                .add_filter(filter.0, filter.1)
                 .set_title(title)
                 .save_file()
                 .await?;
             let path = file.path().to_path_buf();
             let written = tokio::task::spawn_blocking({
                 let path = path.clone();
-                move || write_atomically(&path, json.as_bytes())
+                move || write_atomically(&path, text.as_bytes())
             })
             .await
             .map_err(std::io::Error::other)
@@ -292,12 +346,26 @@ mod tests {
             let _ = crate::app::update::update(state, crate::message::Message::Import(msg));
         };
         send(&mut state, super::ImportMsg::OpenExportDialog(id.clone()));
-        for format in [super::Format::Postman, super::Format::Rustman] {
-            assert!(!super::exported(&state, &id, format).unwrap().1.contains("s3cret-token"), "{format:?} strips by default");
+        let formats = [
+            super::Format::Postman,
+            super::Format::Rustman,
+            super::Format::OpenApi,
+            super::Format::OpenCollection,
+            super::Format::Har,
+        ];
+        for format in formats {
+            let text = super::exported(&state, &id, format).unwrap().1;
+            assert!(!text.is_empty(), "{format:?} writes something");
+            assert!(!text.contains("s3cret-token"), "{format:?} strips by default");
         }
         send(&mut state, super::ImportMsg::ExportIncludeSecretsToggled);
-        for format in [super::Format::Postman, super::Format::Rustman] {
-            assert!(super::exported(&state, &id, format).unwrap().1.contains("s3cret-token"), "{format:?} keeps them when asked");
+        for format in formats {
+            let text = super::exported(&state, &id, format).unwrap().1;
+            if format == super::Format::OpenApi {
+                assert!(!text.contains("s3cret-token"), "OpenAPI never writes credentials");
+            } else {
+                assert!(text.contains("s3cret-token"), "{format:?} keeps them when asked");
+            }
         }
         send(&mut state, super::ImportMsg::OpenExportDialog(id));
         assert!(!state.sidebar.export_include_secrets, "every export starts with secrets left out");

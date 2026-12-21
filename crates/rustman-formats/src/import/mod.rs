@@ -1,11 +1,17 @@
 //! Collection files in, collection files out: Postman, OpenAPI/Swagger,
-//! HTTPie exports and Rustman's own format, plus pasted HTTPie commands.
+//! `OpenCollection`, HAR, WSDL, Insomnia, HTTPie exports and Rustman's own
+//! format, plus pasted HTTPie commands.
 
+mod common;
+pub mod har;
 pub mod httpie;
 pub mod httpie_export;
+pub mod insomnia;
+pub mod opencollection;
 pub mod postman;
 mod registry;
 pub mod swagger;
+pub mod wsdl;
 mod yaml;
 
 pub use registry::{Confidence, FormatRegistry, Importer};

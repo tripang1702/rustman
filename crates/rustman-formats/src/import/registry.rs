@@ -2,7 +2,10 @@
 
 use rustman_core::text::head_capped;
 
-use super::{ImportOutcome, httpie_export, native_import, postman, swagger};
+use super::{
+    ImportOutcome, har, httpie_export, insomnia, native_import, opencollection, postman, swagger,
+    wsdl,
+};
 
 /// Bytes of a file the importers look at to recognise it.
 const SNIFF_BYTES: usize = 4096;
@@ -30,7 +33,8 @@ pub struct FormatRegistry {
 }
 
 impl FormatRegistry {
-    /// Postman, Rustman, HTTPie exports and OpenAPI/Swagger.
+    /// Postman, Rustman, HTTPie exports, OpenAPI/Swagger, HAR, Insomnia,
+    /// WSDL and `OpenCollection`.
     pub fn standard() -> Self {
         Self {
             importers: vec![
@@ -38,6 +42,10 @@ impl FormatRegistry {
                 Box::new(Native),
                 Box::new(HttpieExport),
                 Box::new(OpenApi),
+                Box::new(Har),
+                Box::new(Insomnia),
+                Box::new(Wsdl),
+                Box::new(OpenCollection),
             ],
         }
     }
@@ -197,6 +205,111 @@ impl Importer for OpenApi {
     }
 }
 
+struct Har;
+
+impl Importer for Har {
+    fn name(&self) -> &'static str {
+        "HAR file"
+    }
+
+    fn sniff(&self, head: &str) -> Confidence {
+        if head.contains("\"log\"") && head.contains("\"entries\"") {
+            Confidence::Certain
+        } else {
+            Confidence::No
+        }
+    }
+
+    fn import(&self, text: &str) -> Result<ImportOutcome, String> {
+        har::import(text)
+    }
+}
+
+struct Insomnia;
+
+impl Importer for Insomnia {
+    fn name(&self) -> &'static str {
+        "Insomnia export"
+    }
+
+    fn sniff(&self, head: &str) -> Confidence {
+        if head.contains("__export_format")
+            || head.contains("\"_type\": \"export\"")
+            || head.contains("\"_type\":\"export\"")
+            || head.contains("_type: export")
+        {
+            Confidence::Certain
+        } else if head.contains("\"resources\"") && head.contains("\"_type\"") {
+            Confidence::Possible
+        } else {
+            Confidence::No
+        }
+    }
+
+    fn import(&self, text: &str) -> Result<ImportOutcome, String> {
+        insomnia::import(text)
+    }
+}
+
+struct Wsdl;
+
+impl Importer for Wsdl {
+    fn name(&self) -> &'static str {
+        "WSDL document"
+    }
+
+    fn sniff(&self, head: &str) -> Confidence {
+        let lower = head.to_ascii_lowercase();
+        if (lower.contains("<definitions") || lower.contains(":definitions"))
+            && (lower.contains("wsdl") || lower.contains("targetnamespace"))
+        {
+            Confidence::Certain
+        } else {
+            Confidence::No
+        }
+    }
+
+    fn import(&self, text: &str) -> Result<ImportOutcome, String> {
+        wsdl::import(text)
+    }
+}
+
+struct OpenCollection;
+
+impl Importer for OpenCollection {
+    fn name(&self) -> &'static str {
+        "OpenCollection YAML"
+    }
+
+    fn sniff(&self, head: &str) -> Confidence {
+        if head.contains("opencollection:") || head.contains("\"opencollection\"") {
+            return Confidence::Certain;
+        }
+        let trimmed = head.trim_start();
+        if trimmed.starts_with('{') || trimmed.starts_with('[') {
+            return Confidence::No;
+        }
+        if head.contains("openapi:") || head.contains("swagger:") {
+            return Confidence::No;
+        }
+        let has_info = head.contains("info:");
+        let has_http = head.contains("http:");
+        let has_items = head.contains("items:");
+        let has_type = head.contains("type: http")
+            || head.contains("type: folder")
+            || head.contains("type: graphql");
+        if has_info && (has_http || has_items || has_type) {
+            Confidence::Certain
+        } else {
+            Confidence::No
+        }
+    }
+
+    fn import(&self, text: &str) -> Result<ImportOutcome, String> {
+        opencollection::import(text)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use rustman_testkit::{sample_collection, second_collection};
@@ -239,10 +352,18 @@ mod tests {
             (fixture("petstore-oas3.json"), "OpenAPI spec"),
             (fixture("petstore-swagger2.json"), "OpenAPI spec"),
             (fixture("storefront-oas3.json"), "OpenAPI spec"),
+            (fixture("openapi-security.json"), "OpenAPI spec"),
             (
                 "openapi: 3.0.0\ninfo: {title: O, version: '1'}\npaths: {/a: {get: {}}}\n"
                     .to_owned(),
                 "OpenAPI spec",
+            ),
+            (fixture("har-sample.har"), "HAR file"),
+            (fixture("insomnia-v4.json"), "Insomnia export"),
+            (fixture("wsdl-calculator.wsdl"), "WSDL document"),
+            (
+                fixture("opencollection-storefront.yml"),
+                "OpenCollection YAML",
             ),
             (native, "Rustman collection"),
             (httpie.to_owned(), "HTTPie export"),
@@ -291,7 +412,7 @@ mod tests {
         let err = registry.import("hello").unwrap_err();
         assert_eq!(
             err,
-            "Not a Postman collection, Rustman collection, HTTPie export, OpenAPI spec or line list."
+            "Not a Postman collection, Rustman collection, HTTPie export, OpenAPI spec, HAR file, Insomnia export, WSDL document, OpenCollection YAML or line list."
         );
     }
 }

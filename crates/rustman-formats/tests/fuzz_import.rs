@@ -16,9 +16,13 @@ use rustman_core::domain::request::{
     ApiKeyLocation, AuthType, BodyType, FormField, FormFieldType, HttpMethod, KeyValue,
 };
 use rustman_core::secrets::strip_collection_secrets;
+use rustman_formats::export::{
+    har::export as export_har, openapi::export as export_openapi,
+    opencollection::export as export_opencollection,
+};
 use rustman_formats::import::{
-    ExportOptions, FormatRegistry, httpie_export, import_collection, native_export,
-    native_export_all, native_import, postman, swagger,
+    ExportOptions, FormatRegistry, har, httpie_export, import_collection, insomnia, native_export,
+    native_export_all, native_import, opencollection, postman, swagger, wsdl,
 };
 use serde_json::{Map, Value, json};
 
@@ -358,10 +362,25 @@ fn operation(rng: &mut Rng) -> Value {
         ("operationId", text(rng)),
         ("parameters", list(rng, 4, parameter)),
         ("requestBody", object(vec![("content", content)], rng)),
+        (
+            "security",
+            list(rng, 2, |rng| {
+                object(
+                    vec![
+                        ("bearerAuth", list(rng, 2, text)),
+                        ("apiKeyAuth", list(rng, 2, text)),
+                        ("oauth", list(rng, 2, text)),
+                        ("digest", list(rng, 2, text)),
+                    ],
+                    rng,
+                )
+            }),
+        ),
     ];
     object(fields, rng)
 }
 
+#[allow(clippy::too_many_lines)]
 fn openapi_spec(rng: &mut Rng) -> Value {
     let mut paths = Map::new();
     for _ in 0..rng.below(4) {
@@ -379,11 +398,79 @@ fn openapi_spec(rng: &mut Rng) -> Value {
         }
         paths.insert((*path).to_owned(), w(Value::Object(item), rng));
     }
+    let security_schemes = object(
+        vec![
+            (
+                "bearerAuth",
+                object(
+                    vec![("type", w(json!("http"), rng)), ("scheme", text(rng))],
+                    rng,
+                ),
+            ),
+            (
+                "apiKeyAuth",
+                object(
+                    vec![
+                        ("type", w(json!("apiKey"), rng)),
+                        ("in", text(rng)),
+                        ("name", text(rng)),
+                    ],
+                    rng,
+                ),
+            ),
+            (
+                "oauth",
+                object(
+                    vec![
+                        ("type", w(json!("oauth2"), rng)),
+                        (
+                            "flows",
+                            object(
+                                vec![
+                                    (
+                                        "clientCredentials",
+                                        object(
+                                            vec![
+                                                ("tokenUrl", text(rng)),
+                                                ("refreshUrl", text(rng)),
+                                                ("scopes", object(vec![("read", text(rng))], rng)),
+                                            ],
+                                            rng,
+                                        ),
+                                    ),
+                                    (
+                                        "authorizationCode",
+                                        object(
+                                            vec![
+                                                ("authorizationUrl", text(rng)),
+                                                ("tokenUrl", text(rng)),
+                                                ("scopes", object(vec![("write", text(rng))], rng)),
+                                            ],
+                                            rng,
+                                        ),
+                                    ),
+                                    (
+                                        "implicit",
+                                        object(vec![("authorizationUrl", text(rng))], rng),
+                                    ),
+                                ],
+                                rng,
+                            ),
+                        ),
+                    ],
+                    rng,
+                ),
+            ),
+            ("odd", junk(rng, 1)),
+        ],
+        rng,
+    );
     let components = json!({
         "schemas": {
             "A": {"$ref": "#/components/schemas/B"},
             "B": {"type": "object", "properties": {"a": {"$ref": "#/components/schemas/A"}}},
-        }
+        },
+        "securitySchemes": security_schemes,
     });
     let mut fields = vec![
         ("info", object(vec![("title", text(rng))], rng)),
@@ -396,6 +483,20 @@ fn openapi_spec(rng: &mut Rng) -> Value {
         ("basePath", text(rng)),
         ("schemes", list(rng, 2, text)),
         ("components", components),
+        (
+            "security",
+            list(rng, 2, |rng| {
+                object(
+                    vec![
+                        ("bearerAuth", list(rng, 2, text)),
+                        ("apiKeyAuth", list(rng, 2, text)),
+                        ("oauth", list(rng, 2, text)),
+                        ("odd", list(rng, 2, text)),
+                    ],
+                    rng,
+                )
+            }),
+        ),
     ];
     fields.push(if rng.chance(50) {
         ("openapi", w(json!("3.0.3"), rng))
@@ -432,6 +533,527 @@ fn httpie_export_file(rng: &mut Rng) -> Value {
         ),
     ];
     object(fields, rng)
+}
+
+fn named_rows(rng: &mut Rng) -> Value {
+    list(rng, 3, |rng| {
+        let fields = vec![
+            ("name", text(rng)),
+            ("value", text(rng)),
+            ("key", text(rng)),
+            ("disabled", w(Value::Bool(rng.chance(25)), rng)),
+            ("type", text(rng)),
+            ("contentType", text(rng)),
+            ("filePath", text(rng)),
+            ("selected", w(Value::Bool(rng.chance(40)), rng)),
+        ];
+        object(fields, rng)
+    })
+}
+
+fn har_file(rng: &mut Rng) -> Value {
+    let entries = list(rng, 4, |rng| {
+        let request = if rng.chance(12) {
+            text(rng)
+        } else {
+            object(
+                vec![
+                    ("method", text(rng)),
+                    ("url", text(rng)),
+                    ("headers", named_rows(rng)),
+                    ("cookies", named_rows(rng)),
+                    ("queryString", named_rows(rng)),
+                    (
+                        "postData",
+                        object(
+                            vec![
+                                ("mimeType", text(rng)),
+                                ("text", text(rng)),
+                                ("params", named_rows(rng)),
+                            ],
+                            rng,
+                        ),
+                    ),
+                ],
+                rng,
+            )
+        };
+        object(vec![("_name", text(rng)), ("request", request)], rng)
+    });
+    let log = object(
+        vec![
+            ("version", text(rng)),
+            (
+                "pages",
+                list(rng, 2, |rng| object(vec![("title", text(rng))], rng)),
+            ),
+            ("entries", entries),
+        ],
+        rng,
+    );
+    object(vec![("log", log)], rng)
+}
+
+fn insomnia_auth(rng: &mut Rng) -> Value {
+    let kind = *rng.pick(&[
+        "bearer", "basic", "apikey", "oauth2", "none", "digest", "ntlm", "unknown", "",
+    ]);
+    object(
+        vec![
+            ("type", w(json!(kind), rng)),
+            ("token", text(rng)),
+            ("prefix", text(rng)),
+            ("username", text(rng)),
+            ("password", text(rng)),
+            ("key", text(rng)),
+            ("value", text(rng)),
+            ("in", text(rng)),
+            ("grantType", text(rng)),
+            ("authorizationUrl", text(rng)),
+            ("accessTokenUrl", text(rng)),
+            ("refreshTokenUrl", text(rng)),
+            ("clientId", text(rng)),
+            ("clientSecret", text(rng)),
+            ("scope", text(rng)),
+            ("redirectUrl", text(rng)),
+            ("tokenPrefix", text(rng)),
+            ("disabled", w(Value::Bool(rng.chance(15)), rng)),
+        ],
+        rng,
+    )
+}
+
+fn insomnia_file(rng: &mut Rng) -> Value {
+    let resources = list(rng, 5, |rng| {
+        let kind = *rng.pick(&[
+            "workspace",
+            "request_group",
+            "request",
+            "environment",
+            "unknown",
+        ]);
+        let mut fields = vec![
+            ("_id", text(rng)),
+            ("_type", w(json!(kind), rng)),
+            ("parentId", text(rng)),
+            ("name", text(rng)),
+            ("metaSortKey", number(rng)),
+            ("description", text(rng)),
+            ("color", text(rng)),
+        ];
+        match kind {
+            "request" => {
+                fields.extend([
+                    ("method", text(rng)),
+                    ("url", text(rng)),
+                    ("parameters", named_rows(rng)),
+                    ("headers", named_rows(rng)),
+                    ("authentication", insomnia_auth(rng)),
+                    (
+                        "body",
+                        object(
+                            vec![
+                                ("mimeType", text(rng)),
+                                ("text", text(rng)),
+                                ("params", named_rows(rng)),
+                            ],
+                            rng,
+                        ),
+                    ),
+                ]);
+            }
+            "environment" | "request_group" => fields.push((
+                if kind == "environment" {
+                    "data"
+                } else {
+                    "environment"
+                },
+                object(
+                    vec![
+                        ("base_url", text(rng)),
+                        ("token", text(rng)),
+                        (
+                            "off",
+                            object(
+                                vec![
+                                    ("value", text(rng)),
+                                    ("disabled", w(Value::Bool(true), rng)),
+                                ],
+                                rng,
+                            ),
+                        ),
+                    ],
+                    rng,
+                ),
+            )),
+            "workspace" => fields.push(("scope", text(rng))),
+            _ => {}
+        }
+        object(fields, rng)
+    });
+    object(
+        vec![
+            ("_type", w(json!("export"), rng)),
+            ("__export_format", w(json!(4), rng)),
+            ("resources", resources),
+        ],
+        rng,
+    )
+}
+
+#[allow(clippy::too_many_lines)]
+fn opencollection_auth(rng: &mut Rng) -> Value {
+    let kind = *rng.pick(&[
+        "bearer", "basic", "apikey", "oauth2", "wsse", "awsv4", "digest", "ntlm", "oauth1",
+        "inherit", "none", "unknown", "",
+    ]);
+    if matches!(kind, "inherit" | "none") && rng.chance(70) {
+        return w(json!(kind), rng);
+    }
+    let mut fields = vec![
+        ("type", w(json!(kind), rng)),
+        ("token", text(rng)),
+        ("username", text(rng)),
+        ("password", text(rng)),
+        ("key", text(rng)),
+        ("value", text(rng)),
+        ("placement", text(rng)),
+        ("accessKeyId", text(rng)),
+        ("secretAccessKey", text(rng)),
+        ("sessionToken", text(rng)),
+        ("service", text(rng)),
+        ("region", text(rng)),
+        ("profileName", text(rng)),
+        ("flow", text(rng)),
+        ("authorizationUrl", text(rng)),
+        ("accessTokenUrl", text(rng)),
+        ("refreshTokenUrl", text(rng)),
+        ("callbackUrl", text(rng)),
+        ("scope", text(rng)),
+        (
+            "tokenConfig",
+            object(
+                vec![
+                    ("id", text(rng)),
+                    ("placement", w(json!({ "query": "access_token" }), rng)),
+                ],
+                rng,
+            ),
+        ),
+        (
+            "credentials",
+            object(
+                vec![("clientId", text(rng)), ("clientSecret", text(rng))],
+                rng,
+            ),
+        ),
+        (
+            "resourceOwner",
+            object(vec![("username", text(rng)), ("password", text(rng))], rng),
+        ),
+        (
+            "settings",
+            object(
+                vec![
+                    ("autoFetchToken", w(Value::Bool(rng.chance(50)), rng)),
+                    ("autoRefreshToken", w(Value::Bool(rng.chance(50)), rng)),
+                ],
+                rng,
+            ),
+        ),
+        (
+            "additionalParameters",
+            object(vec![("accessTokenRequest", named_rows(rng))], rng),
+        ),
+    ];
+    if kind == "oauth2" && rng.chance(70) {
+        fields.retain(|(key, _)| *key != "flow");
+        let flow = *rng.pick(&[
+            "client_credentials",
+            "resource_owner_password_credentials",
+            "authorization_code",
+            "implicit",
+            "",
+            "other",
+        ]);
+        fields.push(("flow", w(json!(flow), rng)));
+    }
+    if kind == "oauth2" && rng.chance(20) {
+        return object(
+            vec![
+                ("type", w(json!("oauth2"), rng)),
+                ("flow", text(rng)),
+                ("token", text(rng)),
+            ],
+            rng,
+        );
+    }
+    object(fields, rng)
+}
+
+fn opencollection_body(rng: &mut Rng) -> Value {
+    let kind = *rng.pick(&[
+        "json",
+        "text",
+        "xml",
+        "sparql",
+        "form-urlencoded",
+        "multipart-form",
+        "file",
+        "graphql",
+        "unknown",
+        "",
+    ]);
+    let data = match rng.below(4) {
+        0 => text(rng),
+        1 => named_rows(rng),
+        2 => list(rng, 2, |rng| {
+            object(
+                vec![
+                    ("name", text(rng)),
+                    ("type", text(rng)),
+                    ("value", text(rng)),
+                    ("filePath", text(rng)),
+                    ("contentType", text(rng)),
+                    ("selected", w(Value::Bool(rng.chance(40)), rng)),
+                ],
+                rng,
+            )
+        }),
+        _ => object(vec![("query", text(rng)), ("variables", text(rng))], rng),
+    };
+    let body = object(
+        vec![
+            ("type", w(json!(kind), rng)),
+            ("data", data),
+            ("query", text(rng)),
+            ("variables", text(rng)),
+        ],
+        rng,
+    );
+    if rng.chance(25) {
+        let variant = object(
+            vec![
+                ("title", text(rng)),
+                ("selected", w(Value::Bool(rng.chance(50)), rng)),
+                ("body", body),
+            ],
+            rng,
+        );
+        w(Value::Array(vec![variant]), rng)
+    } else {
+        body
+    }
+}
+
+fn opencollection_item(rng: &mut Rng, depth: usize) -> Value {
+    let info = |rng: &mut Rng, kind: &str| {
+        object(
+            vec![
+                ("name", text(rng)),
+                ("type", w(json!(kind), rng)),
+                ("seq", number(rng)),
+                ("tags", list(rng, 2, text)),
+            ],
+            rng,
+        )
+    };
+    if depth > 0 && rng.chance(35) {
+        let fields = vec![
+            ("info", info(rng, "folder")),
+            (
+                "request",
+                object(
+                    vec![
+                        ("auth", opencollection_auth(rng)),
+                        ("variables", named_rows(rng)),
+                        ("headers", named_rows(rng)),
+                    ],
+                    rng,
+                ),
+            ),
+            (
+                "items",
+                list(rng, 3, |rng| opencollection_item(rng, depth - 1)),
+            ),
+        ];
+        return object(fields, rng);
+    }
+    let kind = *rng.pick(&["http", "graphql", "grpc", "websocket", ""]);
+    let details = object(
+        vec![
+            ("method", text(rng)),
+            ("url", text(rng)),
+            ("headers", named_rows(rng)),
+            ("params", named_rows(rng)),
+            ("body", opencollection_body(rng)),
+            ("auth", opencollection_auth(rng)),
+        ],
+        rng,
+    );
+    let key = if kind == "graphql" { "graphql" } else { "http" };
+    let runtime = object(
+        vec![
+            ("variables", named_rows(rng)),
+            (
+                "scripts",
+                list(rng, 2, |rng| {
+                    object(vec![("type", text(rng)), ("code", text(rng))], rng)
+                }),
+            ),
+            (
+                "assertions",
+                list(rng, 2, |rng| object(vec![("type", text(rng))], rng)),
+            ),
+        ],
+        rng,
+    );
+    let settings = object(
+        vec![
+            ("encodeUrl", w(Value::Bool(rng.chance(50)), rng)),
+            ("timeout", number(rng)),
+            ("followRedirects", w(Value::Bool(rng.chance(50)), rng)),
+            ("maxRedirects", number(rng)),
+            ("http", object(vec![("httpVersion", text(rng))], rng)),
+            ("graphql", object(vec![("timeout", number(rng))], rng)),
+        ],
+        rng,
+    );
+    let fields = vec![
+        ("info", info(rng, kind)),
+        (key, details),
+        ("runtime", runtime),
+        ("settings", settings),
+    ];
+    object(fields, rng)
+}
+
+fn opencollection_file(rng: &mut Rng) -> Value {
+    let fields = vec![
+        ("opencollection", w(json!("1.0.0"), rng)),
+        (
+            "info",
+            object(
+                vec![
+                    ("name", text(rng)),
+                    ("type", text(rng)),
+                    ("tags", list(rng, 2, text)),
+                ],
+                rng,
+            ),
+        ),
+        (
+            "config",
+            object(
+                vec![(
+                    "environments",
+                    list(rng, 2, |rng| {
+                        object(
+                            vec![
+                                ("name", text(rng)),
+                                ("color", text(rng)),
+                                ("extends", text(rng)),
+                                ("variables", named_rows(rng)),
+                            ],
+                            rng,
+                        )
+                    }),
+                )],
+                rng,
+            ),
+        ),
+        (
+            "request",
+            object(
+                vec![
+                    ("headers", named_rows(rng)),
+                    ("auth", opencollection_auth(rng)),
+                    ("variables", named_rows(rng)),
+                    (
+                        "scripts",
+                        list(rng, 2, |rng| {
+                            object(vec![("type", text(rng)), ("code", text(rng))], rng)
+                        }),
+                    ),
+                    (
+                        "settings",
+                        object(
+                            vec![
+                                ("http", object(vec![("httpVersion", text(rng))], rng)),
+                                ("graphql", object(vec![("timeout", number(rng))], rng)),
+                            ],
+                            rng,
+                        ),
+                    ),
+                ],
+                rng,
+            ),
+        ),
+        ("items", list(rng, 4, |rng| opencollection_item(rng, 2))),
+        (
+            "extensions",
+            object(vec![("x-rustman-tags", list(rng, 2, text))], rng),
+        ),
+    ];
+    object(fields, rng)
+}
+
+fn wsdl_document(rng: &mut Rng) -> String {
+    let op_count = rng.below(4);
+    let mut schema_elements = String::new();
+    let mut messages = String::new();
+    let mut port_ops = String::new();
+    let mut binding_ops = String::new();
+    for i in 0..op_count {
+        let name = format!("Op{i}");
+        let field = format!("arg{i}");
+        let extra = if rng.chance(30) {
+            "<xsd:element name=\"child\" type=\"tns:Node\"/>"
+        } else {
+            ""
+        };
+        schema_elements.push_str(&format!(
+            "<xsd:element name=\"{name}\"><xsd:complexType><xsd:sequence><xsd:element name=\"{field}\" type=\"xsd:string\"><xsd:annotation><xsd:documentation>doc {i}</xsd:documentation></xsd:annotation></xsd:element>{extra}</xsd:sequence></xsd:complexType></xsd:element>"
+        ));
+        messages.push_str(&format!(
+            "<message name=\"{name}Request\"><part name=\"parameters\" element=\"tns:{name}\"/></message><message name=\"{name}Response\"><part name=\"parameters\" type=\"xsd:string\"/></message>"
+        ));
+        port_ops.push_str(&format!(
+            "<operation name=\"{name}\"><input message=\"tns:{name}Request\"/><output message=\"tns:{name}Response\"/></operation>"
+        ));
+        binding_ops.push_str(&format!(
+            "<operation name=\"{name}\"><soap:operation soapAction=\"urn:{name}\"/></operation>"
+        ));
+    }
+    let types = if op_count > 0 {
+        format!(
+            "<types><xsd:schema targetNamespace=\"urn:test\"><xsd:complexType name=\"Node\"><xsd:sequence><xsd:element name=\"value\" type=\"xsd:string\"/><xsd:element name=\"next\" type=\"tns:Node\" minOccurs=\"0\"/></xsd:sequence></xsd:complexType>{schema_elements}</xsd:schema></types>"
+        )
+    } else {
+        String::new()
+    };
+    let binding = if rng.chance(85) {
+        format!(
+            "<binding name=\"B\" type=\"tns:Port\"><soap:binding transport=\"http://schemas.xmlsoap.org/soap/http\"/>{binding_ops}</binding>"
+        )
+    } else {
+        String::new()
+    };
+    let service = if rng.chance(80) {
+        let location = if rng.chance(80) {
+            "http://example.com/svc"
+        } else {
+            ""
+        };
+        format!(
+            "<service name=\"Svc\"><port name=\"P\" binding=\"tns:B\"><soap:address location=\"{location}\"/></port></service>"
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "<?xml version=\"1.0\"?><definitions xmlns=\"http://schemas.xmlsoap.org/wsdl/\" xmlns:soap=\"http://schemas.xmlsoap.org/wsdl/soap/\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\" xmlns:tns=\"urn:test\" targetNamespace=\"urn:test\" name=\"Svc\">{types}{messages}<portType name=\"Port\">{port_ops}</portType>{binding}{service}</definitions>"
+    )
 }
 
 /// A random edit somewhere inside `value`: a node swapped for junk, a key
@@ -479,7 +1101,10 @@ fn fixture(name: &str) -> String {
 }
 
 const FIXTURES: &[&str] = &[
+    "har-sample.har",
+    "insomnia-v4.json",
     "openapi-generator-sample.json",
+    "openapi-security.json",
     "petstore-oas3.json",
     "petstore-swagger2.json",
     "postman-v2.0-users.json",
@@ -487,13 +1112,16 @@ const FIXTURES: &[&str] = &[
     "storefront-oas3.json",
 ];
 
+/// Fixtures that aren't JSON: XML and YAML.
+const TEXT_FIXTURES: &[&str] = &["opencollection-storefront.yml", "wsdl-calculator.wsdl"];
+
 // ── No panics ────────────────────────────────────────────────────────────────
 
 /// Every entry point a dropped file can reach. Errors must say something.
 fn import_everything(text: &str) {
     let registry = FormatRegistry::standard();
     let ranked = registry.ranked(text);
-    assert_eq!(ranked.len(), 4, "every importer is ranked");
+    assert_eq!(ranked.len(), 8, "every importer is ranked");
     let check = |what: &str, result: Result<(), String>| {
         if let Err(message) = result {
             assert!(
@@ -507,6 +1135,10 @@ fn import_everything(text: &str) {
     check("openapi", swagger::import(text).map(drop));
     check("httpie export", httpie_export::import(text).map(drop));
     check("native", native_import(text).map(drop));
+    check("har", har::import(text).map(drop));
+    check("insomnia", insomnia::import(text).map(drop));
+    check("wsdl", wsdl::import(text).map(drop));
+    check("opencollection", opencollection::import(text).map(drop));
 }
 
 fn as_text(rng: &mut Rng, value: &Value) -> String {
@@ -570,6 +1202,61 @@ fn httpie_export_shaped_values_never_panic() {
 }
 
 #[test]
+fn har_shaped_values_never_panic() {
+    fuzz(
+        0x1_0008,
+        cases(1000),
+        |rng| {
+            let value = har_file(rng);
+            as_text(rng, &value)
+        },
+        import_everything,
+    );
+}
+
+#[test]
+fn insomnia_shaped_values_never_panic() {
+    fuzz(
+        0x1_0009,
+        cases(1000),
+        |rng| {
+            let value = insomnia_file(rng);
+            as_text(rng, &value)
+        },
+        import_everything,
+    );
+}
+
+#[test]
+fn opencollection_shaped_values_never_panic() {
+    fuzz(
+        0x1_000a,
+        cases(1000),
+        |rng| {
+            let value = opencollection_file(rng);
+            as_text(rng, &value)
+        },
+        import_everything,
+    );
+}
+
+#[test]
+fn wsdl_shaped_documents_never_panic() {
+    fuzz(
+        0x1_000b,
+        cases(1000),
+        |rng| {
+            let mut doc = wsdl_document(rng);
+            if rng.chance(60) {
+                doc = rng.mutate(&doc);
+            }
+            doc
+        },
+        import_everything,
+    );
+}
+
+#[test]
 fn mutated_fixtures_never_panic() {
     let fixtures: Vec<Value> = FIXTURES
         .iter()
@@ -599,10 +1286,14 @@ fn mutated_fixtures_never_panic() {
 
 #[test]
 fn mutated_fixture_text_never_panics() {
-    let texts: Vec<String> = FIXTURES.iter().map(|name| fixture(name)).collect();
+    let texts: Vec<String> = FIXTURES
+        .iter()
+        .chain(TEXT_FIXTURES)
+        .map(|name| fixture(name))
+        .collect();
     fuzz(
         0x1_0006,
-        cases(300),
+        cases(500),
         |rng| {
             let base = rng.pick(&texts).clone();
             rng.mutate(&base)
@@ -722,6 +1413,18 @@ fn deep_nesting_is_an_error_not_a_stack_overflow() {
             "YAML self-referencing anchor",
             "openapi: 3.0.0\ninfo: {}\npaths: &p {a: *p}\n".to_owned(),
         ),
+        (
+            "OpenCollection folders",
+            format!(
+                "{{\"opencollection\":\"1.0.0\",\"info\":{{\"name\":\"n\"}},\"items\":{}{}}}",
+                "[{\"info\":{\"name\":\"f\",\"type\":\"folder\"},\"items\":".repeat(depth),
+                "[]}]".repeat(depth)
+            ),
+        ),
+        (
+            "Insomnia folder cycle",
+            "{\"_type\":\"export\",\"resources\":[{\"_id\":\"w\",\"_type\":\"workspace\",\"name\":\"w\"},{\"_id\":\"f\",\"_type\":\"request_group\",\"parentId\":\"f\",\"name\":\"f\"},{\"_id\":\"r\",\"_type\":\"request\",\"parentId\":\"f\",\"name\":\"r\",\"url\":\"https://x.io\"}]}".to_owned(),
+        ),
     ];
     for (label, text) in shapes {
         let start = Instant::now();
@@ -745,6 +1448,50 @@ fn schemas_at_the_parser_depth_limit_import() {
     }
 }
 
+/// A WSDL whose schema types refer to the next type in a long chain, ending
+/// in a recursive one. Building the SOAP envelope must stop at its depth cap.
+#[test]
+fn deep_wsdl_schema_chains_terminate() {
+    let depth = size(200, 2_000);
+    let mut types = String::new();
+    for i in 0..depth {
+        let next = if i + 1 == depth {
+            "tns:T0".to_owned()
+        } else {
+            format!("tns:T{}", i + 1)
+        };
+        types.push_str(&format!(
+            "<xsd:complexType name=\"T{i}\"><xsd:sequence><xsd:element name=\"n{i}\" type=\"{next}\"/></xsd:sequence></xsd:complexType>"
+        ));
+    }
+    let xml = format!(
+        r#"<?xml version="1.0"?>
+<definitions xmlns="http://schemas.xmlsoap.org/wsdl/"
+             xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+             xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+             xmlns:tns="urn:deep" targetNamespace="urn:deep" name="Deep">
+  <types><xsd:schema targetNamespace="urn:deep">
+    <xsd:element name="Go" type="tns:T0"/>
+    {types}
+  </xsd:schema></types>
+  <message name="GoRequest"><part name="parameters" element="tns:Go"/></message>
+  <portType name="DeepPort"><operation name="Go"><input message="tns:GoRequest"/></operation></portType>
+  <binding name="DeepBinding" type="tns:DeepPort">
+    <soap:binding transport="http://schemas.xmlsoap.org/soap/http"/>
+    <operation name="Go"><soap:operation soapAction="urn:go"/></operation>
+  </binding>
+  <service name="DeepService"><port name="P" binding="tns:DeepBinding">
+    <soap:address location="http://example.com/deep"/>
+  </port></service>
+</definitions>"#
+    );
+    let outcome = import_collection(&xml).expect("a deeply chained WSDL imports");
+    let body = &outcome.collections[0].all_requests()[0].body;
+    assert!(body.contains("<Go xmlns=\"urn:deep\">"));
+    assert!(body.contains("<n0>"));
+    assert!(body.ends_with("</soap:Envelope>\n"));
+}
+
 #[test]
 fn huge_collections_import_in_reasonable_time() {
     let n = size(5_000, 100_000);
@@ -764,10 +1511,46 @@ fn huge_collections_import_in_reasonable_time() {
     }
     let openapi_text =
         json!({"openapi": "3.0.0", "info": {"title": "big"}, "paths": paths}).to_string();
+    let har_entries: Vec<Value> = (0..n)
+        .map(|i| json!({"request": {"method": "GET", "url": format!("https://x.io/{i}")}}))
+        .collect();
+    let har_text = json!({"log": {"version": "1.2", "entries": har_entries}}).to_string();
+    let insomnia_resources: Vec<Value> = std::iter::once(json!({
+        "_id": "wrk", "_type": "workspace", "name": "big"
+    }))
+    .chain((0..n).map(|i| {
+        json!({
+            "_id": format!("r{i}"),
+            "_type": "request",
+            "parentId": "wrk",
+            "name": format!("r{i}"),
+            "method": "GET",
+            "url": format!("https://x.io/{i}"),
+        })
+    }))
+    .collect();
+    let insomnia_text = json!({"_type": "export", "resources": insomnia_resources}).to_string();
+    let opencollection_items: Vec<Value> = (0..n)
+        .map(|i| {
+            json!({
+                "info": {"name": format!("r{i}"), "type": "http"},
+                "http": {"method": "GET", "url": format!("https://x.io/{i}")},
+            })
+        })
+        .collect();
+    let opencollection_text = json!({
+        "opencollection": "1.0.0",
+        "info": {"name": "big"},
+        "items": opencollection_items,
+    })
+    .to_string();
     let array_text = format!("[{}]", vec!["1"; n * 20].join(","));
     for (label, text, requests) in [
         ("Postman", &postman_text, Some(n)),
         ("OpenAPI", &openapi_text, Some(n)),
+        ("HAR", &har_text, Some(n)),
+        ("Insomnia", &insomnia_text, Some(n)),
+        ("OpenCollection", &opencollection_text, Some(n)),
         ("a huge array", &array_text, None),
     ] {
         let start = Instant::now();
@@ -824,7 +1607,11 @@ fn yaml_aliases_do_not_expand_quadratically() {
 
 #[test]
 fn sniffing_any_prefix_never_panics() {
-    let mut texts: Vec<String> = FIXTURES.iter().map(|name| fixture(name)).collect();
+    let mut texts: Vec<String> = FIXTURES
+        .iter()
+        .chain(TEXT_FIXTURES)
+        .map(|name| fixture(name))
+        .collect();
     texts.push(native_export_all(
         &[rustman_testkit::sample_collection()],
         ExportOptions::default(),
@@ -1109,7 +1896,12 @@ fn set_credentials(collection: &mut ImportedCollection, value: &str) {
 #[test]
 fn exports_leave_credentials_out_unless_asked() {
     type Export = fn(&ImportedCollection, ExportOptions) -> String;
-    let exports: [(&str, Export); 2] = [("native", native_export), ("Postman", postman::export)];
+    let exports: [(&str, Export); 4] = [
+        ("native", native_export),
+        ("Postman", postman::export),
+        ("HAR", export_har),
+        ("OpenCollection", export_opencollection),
+    ];
     for (format, export) in exports {
         let mut secret = rustman_testkit::sample_collection();
         set_credentials(&mut secret, "s3cr3t-marker");
@@ -1131,6 +1923,65 @@ fn exports_leave_credentials_out_unless_asked() {
             export(&reference, WITH_SECRETS),
             "{format}: a reference is not a secret"
         );
+    }
+}
+
+#[test]
+fn openapi_export_never_writes_credentials() {
+    let mut secret = rustman_testkit::sample_collection();
+    set_credentials(&mut secret, "s3cr3t-marker");
+    for options in [ExportOptions::default(), WITH_SECRETS] {
+        let text = export_openapi(&secret, options);
+        assert!(!text.contains("s3cr3t-marker"), "{text}");
+        assert!(swagger::import(&text).is_ok(), "{text}");
+    }
+}
+
+#[test]
+fn har_export_imports_back_with_every_request() {
+    let mut rng = Rng::new(0x1_0013);
+    for _ in 0..cases(400) {
+        let collection = random_collection(&mut rng);
+        let text = export_har(&collection, WITH_SECRETS);
+        let back = har::import(&text).expect("a HAR export imports");
+        let back = &back.collections[0];
+        let before = collection.all_requests();
+        let after = back.all_requests();
+        assert_eq!(before.len(), after.len(), "{text}");
+        for (b, a) in before.iter().zip(&after) {
+            assert_eq!(b.method, a.method, "{text}");
+        }
+    }
+}
+
+#[test]
+fn opencollection_export_imports_back_with_every_request() {
+    let mut rng = Rng::new(0x1_0014);
+    for _ in 0..cases(400) {
+        let collection = random_collection(&mut rng);
+        let text = export_opencollection(&collection, WITH_SECRETS);
+        let outcome = opencollection::import(&text).expect("an OpenCollection export imports");
+        let back = &outcome.collections[0];
+        let before = collection.all_requests();
+        let after = back.all_requests();
+        assert_eq!(before.len(), after.len(), "{text}");
+        for (b, a) in before.iter().zip(&after) {
+            assert_eq!(b.method, a.method, "{text}");
+            assert_eq!(b.name.trim(), a.name.trim(), "{text}");
+        }
+    }
+}
+
+#[test]
+fn openapi_export_imports_as_an_openapi_document() {
+    let mut rng = Rng::new(0x1_0015);
+    for _ in 0..cases(400) {
+        let collection = random_collection(&mut rng);
+        let text = export_openapi(&collection, WITH_SECRETS);
+        let value: Value = serde_json::from_str(&text).expect("an OpenAPI export is JSON");
+        assert_eq!(value["openapi"], "3.0.3");
+        let outcome = swagger::import(&text).expect("an OpenAPI export imports");
+        assert_eq!(outcome.collections.len(), 1);
     }
 }
 

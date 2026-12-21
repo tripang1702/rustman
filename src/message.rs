@@ -873,7 +873,8 @@ pub enum ClashChoice {
 
 #[derive(Debug, Clone)]
 pub enum ImportMsg {
-    /// Pick a collection file (Postman, OpenAPI, HTTPie or Rustman) to import.
+    /// Pick a collection file (Postman, OpenAPI, OpenCollection, HAR,
+    /// Insomnia, WSDL, HTTPie or Rustman) to import.
     ImportCollectionFile,
     OpenExportDialog(String),
     CloseExportDialog,
@@ -881,6 +882,9 @@ pub enum ImportMsg {
     ExportIncludeSecretsToggled,
     ExportCollection(String),
     ExportCollectionJson(String),
+    ExportCollectionOpenApi(String),
+    ExportCollectionOpenCollection(String),
+    ExportCollectionHar(String),
     ExportAllCollections,
     CollectionsImported(crate::services::import::ImportOutcome),
     /// Start card: fill in the sample request and send it.

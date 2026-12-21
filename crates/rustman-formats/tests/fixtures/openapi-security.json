@@ -1,0 +1,60 @@
+{
+  "openapi": "3.0.3",
+  "info": { "title": "Secure Store", "version": "1.0.0" },
+  "servers": [{ "url": "https://api.example.com" }],
+  "security": [{ "bearerAuth": [] }],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": { "type": "http", "scheme": "bearer", "bearerFormat": "JWT" },
+      "basicAuth": { "type": "http", "scheme": "basic" },
+      "queryKey": { "type": "apiKey", "in": "query", "name": "api_key" },
+      "headerKey": { "type": "apiKey", "in": "header", "name": "X-API-Key" },
+      "oauth": {
+        "type": "oauth2",
+        "flows": {
+          "clientCredentials": {
+            "tokenUrl": "https://auth.example.com/token",
+            "refreshUrl": "https://auth.example.com/refresh",
+            "scopes": { "read": "Read", "write": "Write" }
+          }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/products": {
+      "get": { "summary": "List products", "operationId": "listProducts" },
+      "post": {
+        "summary": "Create product",
+        "security": [{ "basicAuth": [] }],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "type": "object", "properties": { "name": { "type": "string" } } }
+            }
+          }
+        }
+      }
+    },
+    "/products/{id}": {
+      "get": {
+        "summary": "Get product",
+        "security": [{ "queryKey": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }]
+      },
+      "delete": {
+        "summary": "Delete product",
+        "security": [{ "headerKey": [] }]
+      }
+    },
+    "/reports": {
+      "get": {
+        "summary": "Reports",
+        "security": [{ "oauth": ["read"] }]
+      }
+    },
+    "/public": {
+      "get": { "summary": "Public", "security": [] }
+    }
+  }
+}

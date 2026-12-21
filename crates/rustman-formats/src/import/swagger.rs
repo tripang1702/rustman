@@ -1,9 +1,13 @@
+use std::collections::HashMap;
+
 use serde_json::Value;
 
 use rustman_core::domain::{
-    collection::{Collection, SavedRequest},
+    collection::{Collection, CollectionAuth, CollectionSettings, SavedRequest},
     group::ImportedCollection,
-    request::{BodyType, HttpMethod, KeyValue},
+    request::{
+        ApiKeyLocation, AuthType, BodyType, HttpMethod, KeyValue, OAuth2Grant, TokenPlacement,
+    },
 };
 use rustman_core::url::percent_encode;
 
@@ -39,9 +43,33 @@ pub fn import(input: &str) -> Result<ImportOutcome, String> {
         .and_then(Value::as_object)
         .ok_or("missing 'paths'")?;
 
-    let collection = Collection::new(name);
+    let mut collection = Collection::new(name.clone());
     let mut outcome = ImportOutcome::default();
-    let requests = walk_paths(&collection.id, &base_url, paths, body_of, &mut outcome);
+    let schemes = if obj.contains_key("openapi") {
+        parse_oas3_schemes(&v)
+    } else {
+        parse_swagger_schemes(&v)
+    };
+    let global_security = v
+        .get("security")
+        .map(|security| resolve_security(security, &schemes));
+    if let Some(SecurityChoice::Auth { scheme, scopes }) = global_security.as_ref() {
+        let mut auth = CollectionAuth::default();
+        scheme.apply_collection(&mut auth, scopes);
+        collection.settings = Some(Box::new(CollectionSettings {
+            auth,
+            ..CollectionSettings::default()
+        }));
+    }
+    let requests = walk_paths(
+        &collection.id,
+        &base_url,
+        paths,
+        body_of,
+        &schemes,
+        global_security.as_ref(),
+        &mut outcome,
+    );
     outcome.collections.push(ImportedCollection {
         collection,
         requests,
@@ -143,11 +171,14 @@ fn extract_request_body_swagger(op: &Value) -> (String, BodyType) {
 
 /// One request per operation, the query folded into the URL. Warnings and
 /// each request's `operationId` go to `outcome`.
+#[allow(clippy::too_many_arguments)]
 fn walk_paths(
     col_id: &str,
     base_url: &str,
     paths: &serde_json::Map<String, Value>,
     body_of: BodyOf,
+    schemes: &HashMap<String, SecurityScheme>,
+    global_security: Option<&SecurityChoice>,
     outcome: &mut ImportOutcome,
 ) -> Vec<SavedRequest> {
     const METHODS: [&str; 8] = [
@@ -168,7 +199,7 @@ fn walk_paths(
                 .or_else(|| op.get("operationId"))
                 .and_then(Value::as_str)
                 .map_or_else(|| label.clone(), str::to_owned);
-            let mut req = SavedRequest::new_in(col_id.to_owned(), name);
+            let mut req = SavedRequest::new_in(col_id.to_owned(), name.clone());
             req.method = method_str.parse().unwrap_or_else(|_| {
                 outcome.warnings.push(format!(
                     "{label} uses a method Rustman can't send, so it was imported as GET"
@@ -178,6 +209,21 @@ fn walk_paths(
             req.url = operation_url(base_url, path, op);
             req.headers = extract_headers(op);
             (req.body, req.body_type) = body_of(op);
+            let security = match op.get("security") {
+                Some(security) => resolve_security(security, schemes),
+                None => global_security.cloned().unwrap_or(SecurityChoice::None),
+            };
+            match security {
+                SecurityChoice::Auth { scheme, scopes } => {
+                    scheme.apply_request(&mut req, &scopes);
+                }
+                SecurityChoice::Unsupported(kind) => {
+                    outcome.warnings.push(format!(
+                        "\"{name}\" uses {kind} auth, which Rustman doesn't import yet, so it was imported without auth"
+                    ));
+                }
+                SecurityChoice::None => {}
+            }
             if let Some(operation_id) = op.get("operationId").and_then(Value::as_str) {
                 outcome
                     .operation_ids
@@ -354,6 +400,333 @@ fn value_to_string(v: &Value) -> Option<String> {
         Value::Null => Some(String::new()),
         _ => Some(v.to_string()),
     }
+}
+
+// ── Security schemes ──────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SecurityScheme {
+    Basic,
+    Bearer,
+    ApiKey {
+        name: String,
+        location: ApiKeyLocation,
+    },
+    OAuth2 {
+        grant: OAuth2Grant,
+        authorization_url: String,
+        access_token_url: String,
+        refresh_token_url: String,
+        scope: String,
+    },
+    Unsupported(String),
+}
+
+#[derive(Debug, Clone)]
+enum SecurityChoice {
+    None,
+    Auth {
+        scheme: SecurityScheme,
+        scopes: Vec<String>,
+    },
+    Unsupported(String),
+}
+
+impl SecurityScheme {
+    fn apply_request(&self, req: &mut SavedRequest, required_scopes: &[String]) {
+        match self {
+            Self::Basic => {
+                req.auth_type = AuthType::Basic;
+                req.basic_user.clear();
+                req.basic_pass.clear();
+            }
+            Self::Bearer => {
+                req.auth_type = AuthType::Bearer;
+                req.bearer_token.clear();
+            }
+            Self::ApiKey { name, location } => {
+                req.auth_type = AuthType::ApiKey;
+                req.api_key_name.clone_from(name);
+                req.api_key_value.clear();
+                req.api_key_location = *location;
+            }
+            Self::OAuth2 {
+                grant,
+                authorization_url,
+                access_token_url,
+                refresh_token_url,
+                scope,
+            } => {
+                req.auth_type = AuthType::OAuth2;
+                req.oauth2_grant = *grant;
+                req.oauth2_authorization_url.clone_from(authorization_url);
+                req.oauth2_access_token_url.clone_from(access_token_url);
+                req.oauth2_refresh_token_url.clone_from(refresh_token_url);
+                req.oauth2_scope = chosen_scope(scope, required_scopes);
+                req.oauth2_token_placement = TokenPlacement::Header;
+            }
+            Self::Unsupported(_) => {}
+        }
+    }
+
+    fn apply_collection(&self, auth: &mut CollectionAuth, required_scopes: &[String]) {
+        match self {
+            Self::Basic => {
+                auth.auth_type = AuthType::Basic;
+            }
+            Self::Bearer => {
+                auth.auth_type = AuthType::Bearer;
+            }
+            Self::ApiKey { name, location } => {
+                auth.auth_type = AuthType::ApiKey;
+                auth.api_key_name.clone_from(name);
+                auth.api_key_location = *location;
+            }
+            Self::OAuth2 {
+                grant,
+                authorization_url,
+                access_token_url,
+                refresh_token_url,
+                scope,
+            } => {
+                auth.auth_type = AuthType::OAuth2;
+                auth.oauth2_grant = *grant;
+                auth.oauth2_authorization_url.clone_from(authorization_url);
+                auth.oauth2_access_token_url.clone_from(access_token_url);
+                auth.oauth2_refresh_token_url.clone_from(refresh_token_url);
+                auth.oauth2_scope = chosen_scope(scope, required_scopes);
+                auth.oauth2_token_placement = TokenPlacement::Header;
+            }
+            Self::Unsupported(_) => {}
+        }
+    }
+}
+
+fn chosen_scope(scheme_scope: &str, required: &[String]) -> String {
+    let required = required
+        .iter()
+        .filter(|scope| !scope.trim().is_empty())
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if required.is_empty() {
+        scheme_scope.to_owned()
+    } else {
+        required
+    }
+}
+
+fn parse_oas3_schemes(v: &Value) -> HashMap<String, SecurityScheme> {
+    let mut map = HashMap::new();
+    let Some(schemes) = v
+        .get("components")
+        .and_then(|c| c.get("securitySchemes"))
+        .and_then(Value::as_object)
+    else {
+        return map;
+    };
+    for (name, def) in schemes {
+        map.insert(name.clone(), oas3_scheme(def));
+    }
+    map
+}
+
+fn oas3_scheme(def: &Value) -> SecurityScheme {
+    let kind = def
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match kind.as_str() {
+        "http" => {
+            let scheme = def
+                .get("scheme")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            match scheme.as_str() {
+                "bearer" => SecurityScheme::Bearer,
+                "basic" => SecurityScheme::Basic,
+                "" => SecurityScheme::Unsupported("HTTP".to_owned()),
+                other => SecurityScheme::Unsupported(format!("HTTP {other}")),
+            }
+        }
+        "apikey" => api_key_scheme(def),
+        "oauth2" => oas3_oauth2(def),
+        "openidconnect" => SecurityScheme::Unsupported("OpenID Connect".to_owned()),
+        "mutualtls" => SecurityScheme::Unsupported("mutual TLS".to_owned()),
+        other => SecurityScheme::Unsupported(if other.is_empty() {
+            "unknown".to_owned()
+        } else {
+            other.to_owned()
+        }),
+    }
+}
+
+fn api_key_scheme(def: &Value) -> SecurityScheme {
+    let name = def
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let location = def.get("in").and_then(Value::as_str).unwrap_or("header");
+    match location.to_ascii_lowercase().as_str() {
+        "query" => SecurityScheme::ApiKey {
+            name,
+            location: ApiKeyLocation::Query,
+        },
+        "header" => SecurityScheme::ApiKey {
+            name,
+            location: ApiKeyLocation::Header,
+        },
+        other => SecurityScheme::Unsupported(format!("API key in {other}")),
+    }
+}
+
+fn scope_names(def: &Value) -> String {
+    def.get("scopes")
+        .and_then(Value::as_object)
+        .map(|scopes| scopes.keys().cloned().collect::<Vec<_>>().join(" "))
+        .unwrap_or_default()
+}
+
+fn oas3_oauth2(def: &Value) -> SecurityScheme {
+    let Some(flows) = def.get("flows").and_then(Value::as_object) else {
+        return SecurityScheme::Unsupported("OAuth 2.0".to_owned());
+    };
+    let text = |flow: &Value, key: &str| {
+        flow.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    for (key, grant) in [
+        ("clientCredentials", OAuth2Grant::ClientCredentials),
+        ("password", OAuth2Grant::Password),
+        ("authorizationCode", OAuth2Grant::AuthorizationCode),
+        ("implicit", OAuth2Grant::AuthorizationCode),
+    ] {
+        let Some(flow) = flows.get(key) else {
+            continue;
+        };
+        let authorization_url = if grant == OAuth2Grant::AuthorizationCode {
+            text(flow, "authorizationUrl")
+        } else {
+            String::new()
+        };
+        return SecurityScheme::OAuth2 {
+            grant,
+            authorization_url,
+            access_token_url: text(flow, "tokenUrl"),
+            refresh_token_url: text(flow, "refreshUrl"),
+            scope: scope_names(flow),
+        };
+    }
+    SecurityScheme::Unsupported("OAuth 2.0".to_owned())
+}
+
+fn parse_swagger_schemes(v: &Value) -> HashMap<String, SecurityScheme> {
+    let mut map = HashMap::new();
+    let Some(schemes) = v.get("securityDefinitions").and_then(Value::as_object) else {
+        return map;
+    };
+    for (name, def) in schemes {
+        map.insert(name.clone(), swagger_scheme(def));
+    }
+    map
+}
+
+fn swagger_scheme(def: &Value) -> SecurityScheme {
+    let kind = def
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match kind.as_str() {
+        "basic" => SecurityScheme::Basic,
+        "apikey" => api_key_scheme(def),
+        "oauth2" => {
+            let flow = def
+                .get("flow")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let authorization_url = def
+                .get("authorizationUrl")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let access_token_url = def
+                .get("tokenUrl")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let grant = match flow.as_str() {
+                "application" => OAuth2Grant::ClientCredentials,
+                "password" => OAuth2Grant::Password,
+                "accesscode" | "implicit" => OAuth2Grant::AuthorizationCode,
+                _ => return SecurityScheme::Unsupported("OAuth 2.0".to_owned()),
+            };
+            SecurityScheme::OAuth2 {
+                grant,
+                authorization_url: if grant == OAuth2Grant::AuthorizationCode {
+                    authorization_url
+                } else {
+                    String::new()
+                },
+                access_token_url,
+                refresh_token_url: String::new(),
+                scope: scope_names(def),
+            }
+        }
+        other => SecurityScheme::Unsupported(if other.is_empty() {
+            "unknown".to_owned()
+        } else {
+            other.to_owned()
+        }),
+    }
+}
+
+fn resolve_security(value: &Value, schemes: &HashMap<String, SecurityScheme>) -> SecurityChoice {
+    let Some(requirements) = value.as_array() else {
+        return SecurityChoice::None;
+    };
+    let mut unsupported = None;
+    for requirement in requirements {
+        let Some(obj) = requirement.as_object() else {
+            continue;
+        };
+        if obj.is_empty() {
+            return SecurityChoice::None;
+        }
+        for (name, scopes) in obj {
+            let Some(scheme) = schemes.get(name) else {
+                continue;
+            };
+            match scheme {
+                SecurityScheme::Unsupported(kind) => {
+                    unsupported.get_or_insert_with(|| kind.clone());
+                }
+                _ => {
+                    let scopes = scopes
+                        .as_array()
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    return SecurityChoice::Auth {
+                        scheme: scheme.clone(),
+                        scopes,
+                    };
+                }
+            }
+        }
+    }
+    unsupported.map_or(SecurityChoice::None, SecurityChoice::Unsupported)
 }
 
 #[cfg(test)]
@@ -549,5 +922,156 @@ paths:
     fn rejects_invalid_json() {
         let err = import("not json").unwrap_err();
         assert!(err.contains("JSON") || err.contains("YAML"));
+    }
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use super::*;
+
+    fn request<'a>(ic: &'a ImportedCollection, name: &str) -> &'a SavedRequest {
+        ic.requests
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing request {name}: {:?}",
+                    ic.requests.iter().map(|r| &r.name).collect::<Vec<_>>()
+                )
+            })
+    }
+
+    #[test]
+    fn oas3_security_schemes_map_to_request_and_collection_auth() {
+        let outcome = import(include_str!("../../tests/fixtures/openapi-security.json")).unwrap();
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        let ic = &outcome.collections[0];
+        assert_eq!(ic.requests.len(), 6);
+
+        let collection_auth = &ic.collection.settings.as_deref().unwrap().auth;
+        assert_eq!(collection_auth.auth_type, AuthType::Bearer);
+        assert!(collection_auth.bearer_token.is_empty());
+
+        let list = request(ic, "List products");
+        assert_eq!(list.auth_type, AuthType::Bearer);
+        assert!(list.bearer_token.is_empty());
+
+        let create = request(ic, "Create product");
+        assert_eq!(create.auth_type, AuthType::Basic);
+        assert!(create.basic_user.is_empty());
+        assert!(create.basic_pass.is_empty());
+
+        let get = request(ic, "Get product");
+        assert_eq!(get.auth_type, AuthType::ApiKey);
+        assert_eq!(get.api_key_name, "api_key");
+        assert_eq!(get.api_key_location, ApiKeyLocation::Query);
+        assert!(get.api_key_value.is_empty());
+
+        let delete = request(ic, "Delete product");
+        assert_eq!(delete.auth_type, AuthType::ApiKey);
+        assert_eq!(delete.api_key_name, "X-API-Key");
+        assert_eq!(delete.api_key_location, ApiKeyLocation::Header);
+
+        let reports = request(ic, "Reports");
+        assert_eq!(reports.auth_type, AuthType::OAuth2);
+        assert_eq!(reports.oauth2_grant, OAuth2Grant::ClientCredentials);
+        assert_eq!(
+            reports.oauth2_access_token_url,
+            "https://auth.example.com/token"
+        );
+        assert_eq!(
+            reports.oauth2_refresh_token_url,
+            "https://auth.example.com/refresh"
+        );
+        assert_eq!(reports.oauth2_scope, "read");
+        assert!(reports.oauth2_client_id.is_empty());
+
+        let public = request(ic, "Public");
+        assert_eq!(
+            public.auth_type,
+            AuthType::None,
+            "explicit empty security opts out"
+        );
+    }
+
+    #[test]
+    fn swagger2_security_definitions_map_to_auth() {
+        let spec = r#"{
+          "swagger": "2.0",
+          "info": {"title": "Legacy", "version": "1"},
+          "securityDefinitions": {
+            "basic": {"type": "basic"},
+            "headerKey": {"type": "apiKey", "in": "header", "name": "X-Key"},
+            "queryKey": {"type": "apiKey", "in": "query", "name": "key"},
+            "oauth": {
+              "type": "oauth2",
+              "flow": "accessCode",
+              "authorizationUrl": "https://auth.example/authorize",
+              "tokenUrl": "https://auth.example/token",
+              "scopes": {"read": "Read", "write": "Write"}
+            }
+          },
+          "paths": {
+            "/a": {"get": {"summary": "A", "security": [{"basic": []}]}},
+            "/b": {"get": {"summary": "B", "security": [{"headerKey": []}]}},
+            "/c": {"get": {"summary": "C", "security": [{"queryKey": []}]}},
+            "/d": {"get": {"summary": "D", "security": [{"oauth": ["write"]}]}}
+          }
+        }"#;
+        let outcome = import(spec).unwrap();
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        let ic = &outcome.collections[0];
+        assert_eq!(request(ic, "A").auth_type, AuthType::Basic);
+        let b = request(ic, "B");
+        assert_eq!(b.auth_type, AuthType::ApiKey);
+        assert_eq!(
+            (b.api_key_name.as_str(), b.api_key_location),
+            ("X-Key", ApiKeyLocation::Header)
+        );
+        let c = request(ic, "C");
+        assert_eq!(
+            (c.api_key_name.as_str(), c.api_key_location),
+            ("key", ApiKeyLocation::Query)
+        );
+        let d = request(ic, "D");
+        assert_eq!(d.auth_type, AuthType::OAuth2);
+        assert_eq!(d.oauth2_grant, OAuth2Grant::AuthorizationCode);
+        assert_eq!(d.oauth2_authorization_url, "https://auth.example/authorize");
+        assert_eq!(d.oauth2_access_token_url, "https://auth.example/token");
+        assert_eq!(d.oauth2_scope, "write");
+    }
+
+    #[test]
+    fn unsupported_security_schemes_warn_and_leave_the_request_without_auth() {
+        let spec = r#"{
+          "openapi": "3.0.3",
+          "info": {"title": "T", "version": "1"},
+          "components": {"securitySchemes": {
+            "digest": {"type": "http", "scheme": "digest"},
+            "openid": {"type": "openIdConnect", "openIdConnectUrl": "https://x.io/.well-known/openid-configuration"}
+          }},
+          "paths": {"/a": {"get": {"summary": "A", "security": [{"digest": []}]}},
+                     "/b": {"get": {"summary": "B", "security": [{"openid": []}]}}}
+        }"#;
+        let outcome = import(spec).unwrap();
+        let ic = &outcome.collections[0];
+        assert_eq!(request(ic, "A").auth_type, AuthType::None);
+        assert_eq!(request(ic, "B").auth_type, AuthType::None);
+        assert!(
+            outcome
+                .warnings
+                .iter()
+                .any(|w| w.contains("HTTP digest auth")),
+            "{:?}",
+            outcome.warnings
+        );
+        assert!(
+            outcome
+                .warnings
+                .iter()
+                .any(|w| w.contains("OpenID Connect")),
+            "{:?}",
+            outcome.warnings
+        );
     }
 }

@@ -2,5 +2,6 @@
 //! model: no I/O beyond what the caller hands in.
 
 pub mod curl;
+pub mod export;
 pub mod html;
 pub mod import;

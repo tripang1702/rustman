@@ -1,0 +1,115 @@
+{
+  "_type": "export",
+  "__export_format": 4,
+  "__export_date": "2026-01-01T00:00:00.000Z",
+  "__export_source": "insomnia.desktop.app:v2024.1.0",
+  "resources": [
+    {
+      "_id": "wrk_storefront",
+      "_type": "workspace",
+      "parentId": null,
+      "name": "Storefront",
+      "description": "",
+      "scope": "collection"
+    },
+    {
+      "_id": "env_base",
+      "_type": "environment",
+      "parentId": "wrk_storefront",
+      "name": "Base Environment",
+      "data": {
+        "base_url": "https://api.example.com",
+        "api_version": "v1",
+        "legacy": { "value": "old", "disabled": true }
+      }
+    },
+    {
+      "_id": "env_dev",
+      "_type": "environment",
+      "parentId": "wrk_storefront",
+      "name": "Development",
+      "color": "#7dd3fc",
+      "data": {
+        "token": "dev-token"
+      }
+    },
+    {
+      "_id": "fld_products",
+      "_type": "request_group",
+      "parentId": "wrk_storefront",
+      "name": "Products",
+      "description": "",
+      "environment": {
+        "page_size": "20"
+      },
+      "metaSortKey": 1
+    },
+    {
+      "_id": "req_list",
+      "_type": "request",
+      "parentId": "fld_products",
+      "name": "List products",
+      "method": "GET",
+      "url": "{{ _.base_url }}/products?page=1",
+      "parameters": [
+        { "name": "sort", "value": "name", "disabled": false },
+        { "name": "draft", "value": "true", "disabled": true }
+      ],
+      "headers": [
+        { "name": "Accept", "value": "application/json", "disabled": false },
+        { "name": "X-Debug", "value": "1", "disabled": true }
+      ],
+      "body": {},
+      "authentication": {
+        "type": "bearer",
+        "token": "{{ _.token }}"
+      },
+      "metaSortKey": 1
+    },
+    {
+      "_id": "req_create",
+      "_type": "request",
+      "parentId": "fld_products",
+      "name": "Create product",
+      "method": "POST",
+      "url": "https://api.example.com/products",
+      "parameters": [],
+      "headers": [
+        { "name": "Content-Type", "value": "application/json", "disabled": false }
+      ],
+      "body": {
+        "mimeType": "application/json",
+        "text": "{\"name\":\"Keyboard\",\"price\":99}"
+      },
+      "authentication": {
+        "type": "apikey",
+        "key": "X-Api-Key",
+        "value": "secret",
+        "in": "header"
+      },
+      "metaSortKey": 2
+    },
+    {
+      "_id": "req_update",
+      "_type": "request",
+      "parentId": "wrk_storefront",
+      "name": "Update product",
+      "method": "PUT",
+      "url": "https://api.example.com/products/42",
+      "parameters": [],
+      "headers": [],
+      "body": {
+        "mimeType": "application/x-www-form-urlencoded",
+        "params": [
+          { "name": "name", "value": "Mechanical Keyboard", "disabled": false }
+        ]
+      },
+      "authentication": {
+        "type": "basic",
+        "username": "demo",
+        "password": "demo-pass"
+      },
+      "metaSortKey": 3
+    }
+  ]
+}

@@ -56,6 +56,7 @@ reqwest = { version = "0.13", default-features = false, features = [
     "rustls",
     "rustls-native-certs",
 ] }
+roxmltree = "0.20"
 # aws-lc is the one crypto provider linked in; reqwest and tungstenite share it.
 rustls = { version = "0.23.43", default-features = false, features = ["aws_lc_rs"] }
 rusqlite = { version = "0.39", features = ["bundled"] }
