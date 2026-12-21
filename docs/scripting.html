@@ -544,7 +544,7 @@
         <tr><td>method()</td><td>() → string</td><td>The outgoing request's method, uppercase, such as <code>"GET"</code>. Sees earlier <code>set_method</code> changes; after the response, the method sent.</td></tr>
         <tr><td>request_name()</td><td>() → string</td><td>The request's name.</td></tr>
         <tr><td>tags()</td><td>() → array</td><td>The request's tags as an array of strings.</td></tr>
-        <tr><td>interpolate(text)</td><td>(string) → string</td><td>Resolves <code>{{name}}</code> placeholders and dynamic <code>{{$name}}</code> values against the variables the script can see, recursively with the same depth and cycle rules as request substitution. Unknown placeholders stay as written.</td></tr>
+        <tr><td>interpolate(text)</td><td>(string) → string</td><td>Resolves <code>{{name}}</code> placeholders and dynamic <code>{{$name}}</code> values against the variables the script can see, recursively with the same depth and cycle rules as request substitution. <code>{{$oauth2.&lt;id&gt;.access_token}}</code> resolves a saved or cached OAuth 2.0 token by its token ID. Unknown placeholders stay as written.</td></tr>
         <tr><td>test(name, condition)</td><td>(string, any) → null</td><td>A pass in the Tests tab when <code>condition</code> is truthy, a fail otherwise. Use it in post-response and test scripts.</td></tr>
         <tr><td>print(value)</td><td>(any) → null</td><td>A line in the Tests tab's Console. Lists and objects print as JSON.</td></tr>
         <tr><td>contains(haystack, needle)</td><td>(any, any) → bool</td><td>Substring test on a string, membership test on a list, key test on an object. <strong>Case-sensitive.</strong> Also written <code>haystack.contains(needle)</code>. A non-string needle is matched by its text on a string haystack, so <code>contains(body(), 404)</code> works. <code>false</code>, never an error, on a null, bool or number haystack.</td></tr>
@@ -893,7 +893,9 @@ BUILT-IN FUNCTIONS:
   request_name() -&gt; string               (the request's name)
   tags() -&gt; array                        (the request's tags)
   interpolate(text) -&gt; string            (resolves {{name}} and dynamic {{$name}}
-                                           values against visible variables;
+                                           values against visible variables,
+                                           including {{$oauth2.<id>.access_token}}
+                                           from saved/cached OAuth2 tokens;
                                            unknown placeholders stay as written)
   test(name, condition)                  (passes when condition is truthy; use in
                                            post-response and test scripts)

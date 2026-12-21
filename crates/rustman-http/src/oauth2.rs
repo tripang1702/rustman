@@ -2,7 +2,7 @@
 //! Credentials and Password grants are plain token POSTs; Authorization Code
 //! is not sent yet.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -47,6 +47,20 @@ impl TokenCache {
         if let Ok(mut map) = self.inner.lock() {
             map.remove(key);
         }
+    }
+
+    /// Fresh cached access tokens for configs with an explicit `token_id`,
+    /// keyed by that id (without the cache key's `id:` prefix).
+    pub fn named_access_tokens(&self, now_ms: i64) -> BTreeMap<String, String> {
+        let Ok(map) = self.inner.lock() else {
+            return BTreeMap::new();
+        };
+        map.iter()
+            .filter_map(|(key, token)| {
+                let id = key.strip_prefix("id:")?;
+                token_is_fresh(token, now_ms).then(|| (id.to_owned(), token.access_token.clone()))
+            })
+            .collect()
     }
 }
 
@@ -317,6 +331,21 @@ mod tests {
         cache.insert("id:b".into(), token);
         cache.clear();
         assert_eq!(cache.get("id:b"), None);
+    }
+
+    #[test]
+    fn named_access_tokens_only_include_fresh_id_keyed_tokens() {
+        let cache = TokenCache::default();
+        cache.insert("id:a".into(), oauth("tok-a", 0).token);
+        cache.insert("id:expired".into(), oauth("old", 1).token);
+        cache.insert(
+            "https://x.io/token|id|tok".into(),
+            oauth("derived", 0).token,
+        );
+        assert_eq!(
+            cache.named_access_tokens(1_000),
+            BTreeMap::from([("a".to_owned(), "tok-a".to_owned())])
+        );
     }
 
     #[tokio::test]

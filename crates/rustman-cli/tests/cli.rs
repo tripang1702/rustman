@@ -1029,6 +1029,76 @@ fn oauth2_auto_fetch_gets_a_token_before_the_request() {
 }
 
 #[test]
+fn oauth2_token_variable_uses_a_token_fetched_earlier_in_the_run() {
+    use rustman_core::domain::request::{AuthType, OAuth2Grant};
+
+    let dir = TempDir::new("cli-oauth2-variable");
+    let (base, server) = serve();
+    let (collection, mut requests) = collection();
+    let mut oauth = requests.remove(0);
+    oauth.id = "req-oauth".into();
+    oauth.name = "OAuth".into();
+    oauth.url = "{{base}}/resource".into();
+    oauth.sort_order = 0;
+    oauth.headers.clear();
+    oauth.auth_type = AuthType::OAuth2;
+    oauth.oauth2_grant = OAuth2Grant::ClientCredentials;
+    oauth.oauth2_access_token_url = "{{base}}/token".into();
+    oauth.oauth2_client_id = "cli-id".into();
+    oauth.oauth2_client_secret = "cli-secret".into();
+    oauth.oauth2_token_id = "shared".into();
+    oauth.oauth2_auto_fetch = true;
+
+    let mut use_token = SavedRequest::new_in(collection.id.clone(), "Use token".into());
+    use_token.id = "req-use".into();
+    use_token.method = HttpMethod::Get;
+    use_token.url = "{{base}}/use".into();
+    use_token.sort_order = 1;
+    use_token.headers = vec![KeyValue {
+        id: "h-auth".into(),
+        key: "Authorization".into(),
+        value: "Bearer {{$oauth2.shared.access_token}}".into(),
+        enabled: true,
+    }];
+
+    let path = dir.path().join("oauth-variable.json");
+    std::fs::write(
+        &path,
+        native_export(
+            &ImportedCollection {
+                collection,
+                requests: vec![oauth, use_token],
+                groups: Vec::new(),
+            },
+            ExportOptions {
+                include_secrets: true,
+            },
+        ),
+    )
+    .unwrap();
+
+    let output = cli(&[
+        "run",
+        &path.to_string_lossy(),
+        "--var",
+        &format!("base={base}"),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let wire = heads(&server);
+    assert_eq!(wire.len(), 3, "token POST then both requests: {wire:?}");
+    assert!(
+        wire[0].starts_with("POST /token "),
+        "the token POST comes first: {}",
+        wire[0]
+    );
+    assert!(
+        wire[2].contains("authorization: Bearer cli-token"),
+        "the second request resolves the fetched token: {}",
+        wire[2]
+    );
+}
+
+#[test]
 fn aws_sigv4_signs_requests_from_the_cli() {
     use rustman_core::domain::request::AuthType;
 

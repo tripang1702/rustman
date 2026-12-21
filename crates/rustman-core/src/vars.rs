@@ -25,6 +25,9 @@ pub enum VariableLayer {
     DotEnv(BTreeMap<String, String>),
     /// Reads `std::env` at lookup time.
     ProcessEnv,
+    /// OAuth 2.0 access tokens keyed by their configured `token_id`, read
+    /// only by the dynamic placeholder `{{$oauth2.<id>.access_token}}`.
+    OAuth2(BTreeMap<String, String>),
 }
 
 impl VariableLayer {
@@ -45,6 +48,7 @@ impl VariableLayer {
                 let name = name.strip_prefix("process.env.")?;
                 std::env::var(name).ok()
             }
+            VariableLayer::OAuth2(_) => None,
         }
     }
 
@@ -220,6 +224,42 @@ impl VariableScope {
         scope
     }
 
+    /// Merges OAuth 2.0 access tokens, keyed by their configured `token_id`,
+    /// into the lowest-precedence OAuth 2.0 layer, for
+    /// `{{$oauth2.<id>.access_token}}`. Later calls override earlier ones.
+    pub fn set_oauth2_tokens<I>(&mut self, tokens: I)
+    where
+        I: IntoIterator<Item = (String, String)>,
+    {
+        let mut map = self
+            .layers
+            .iter()
+            .find_map(|layer| match layer {
+                VariableLayer::OAuth2(tokens) => Some(tokens.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        for (id, token) in tokens {
+            let id = id.trim();
+            if !id.is_empty() && !token.is_empty() {
+                map.insert(id.to_owned(), token);
+            }
+        }
+        self.layers
+            .retain(|layer| !matches!(layer, VariableLayer::OAuth2(_)));
+        if !map.is_empty() {
+            self.layers.insert(0, VariableLayer::OAuth2(map));
+        }
+    }
+
+    /// The OAuth 2.0 access token cached for `token_id`, if any.
+    pub fn oauth2_token(&self, token_id: &str) -> Option<String> {
+        self.layers.iter().rev().find_map(|layer| match layer {
+            VariableLayer::OAuth2(tokens) => tokens.get(token_id).cloned(),
+            _ => None,
+        })
+    }
+
     /// The value of `name`, looking from the highest layer down.
     pub fn get(&self, name: &str) -> Option<String> {
         self.layers.iter().rev().find_map(|layer| layer.get(name))
@@ -318,6 +358,7 @@ impl VariableLayer {
                     add(name, value.clone(), VariableScopeKind::DotEnv, true);
                 }
             }
+            VariableLayer::OAuth2(_) => {}
             VariableLayer::Request(rows) => {
                 let mut local = std::collections::HashSet::new();
                 for row in rows.iter().filter(|v| v.enabled) {
@@ -424,6 +465,11 @@ fn resolve(text: &str, scope: &VariableScope, depth: usize) -> String {
 }
 
 fn lookup(name: &str, scope: &VariableScope, depth: usize) -> Option<String> {
+    if let Some(rest) = name.strip_prefix("$oauth2.")
+        && let Some(id) = rest.strip_suffix(".access_token")
+    {
+        return (!id.is_empty()).then(|| scope.oauth2_token(id)).flatten();
+    }
     if name.starts_with('$') {
         return dynamic::generate(name);
     }
@@ -718,6 +764,30 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn oauth2_tokens_resolve_by_id_and_unknown_placeholders_stay_literal() {
+        let mut s = scope(vec![VariableLayer::Environment(vars(&[("token", "env")]))]);
+        s.set_oauth2_tokens([
+            ("auth".to_owned(), "tok-one".to_owned()),
+            (String::new(), "ignored".to_owned()),
+        ]);
+        s.set_oauth2_tokens([("auth".to_owned(), "tok-two".to_owned())]);
+        assert_eq!(
+            substitute_in("Bearer {{$oauth2.auth.access_token}}", &s),
+            "Bearer tok-two"
+        );
+        assert_eq!(
+            substitute_in("{{$oauth2.missing.access_token}}", &s),
+            "{{$oauth2.missing.access_token}}"
+        );
+        assert_eq!(
+            substitute_in("{{$oauth2.auth.refresh_token}}", &s),
+            "{{$oauth2.auth.refresh_token}}"
+        );
+        assert_eq!(substitute_in("{{token}}", &s), "env");
+        assert_eq!(s.get("$oauth2.auth.access_token"), None);
     }
 
     #[test]

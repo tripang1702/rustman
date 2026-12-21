@@ -286,7 +286,7 @@ Precedence (highest → lowest), matching Bruno:
 7. Process env (`{{process.env.X}}`)
 8. Dynamic (`{{$guid}}`, `{{$randomEmail}}`, …)
 9. Prompt (`{{?Prompt}}`) — lowest/orthogonal; can be deferred
-10. OAuth2 (`{{$oauth2.<id>.access_token}}`) — depends on M3
+10. OAuth2 (`{{$oauth2.<id>.access_token}}`) — depends on M3 (landed: saved tokens and fresh transport-cache tokens by `token_id`)
 
 Implement a new resolver in `crates/rustman-core/src/template.rs`:
 
@@ -560,9 +560,10 @@ timeout takes the request's value or falls back to the base; the app's
 > `auto_fetch`/`auto_refresh`, manual Get Access Token/Clear Cache in the
 > request, collection and folder forms, and extra token params. Credentials
 > and cached tokens are stripped from git and shared exports. The request
-> model carries `token_id` for `{{$oauth2.<id>.access_token}}`, but that dynamic
-> variable is still to wire to the token cache. Still to do: Digest/NTLM
-> 401-challenge auth, OAuth 2.0 Authorization Code, and the `$oauth2` variable.
+> model carries `token_id` for `{{$oauth2.<id>.access_token}}`, which resolves
+> tokens saved on OAuth 2.0 auth configs in the workspace/collection and fresh
+> tokens from the transport's shared `TokenCache` (cached tokens win). Still
+> to do: Digest/NTLM 401-challenge auth and OAuth 2.0 Authorization Code.
 
 **Bruno reference:** `auth/overview.md`, `auth/oauth2-2.0/*.md`,
 `auth/aws-signature.md`, `auth/digest.md`, `auth/ntlm.md`, `auth/wsse.md`.

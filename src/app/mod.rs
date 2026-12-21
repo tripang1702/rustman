@@ -385,6 +385,43 @@ impl AppState {
         if !request_vars.is_empty() {
             scope.push(VariableLayer::Request(request_vars.to_vec()));
         }
+        let mut oauth2 = std::collections::BTreeMap::new();
+        let mut add_oauth2 = |id: &str, token: &str| {
+            let (id, token) = (id.trim(), token.trim());
+            if !id.is_empty() && !token.is_empty() {
+                oauth2.insert(id.to_owned(), token.to_owned());
+            }
+        };
+        for collection in &self.collections {
+            if let Some(settings) = &collection.settings
+                && settings.auth.auth_type == rustman_core::domain::request::AuthType::OAuth2
+            {
+                add_oauth2(
+                    &settings.auth.oauth2_token_id,
+                    &settings.auth.oauth2_access_token,
+                );
+            }
+        }
+        for group in &self.groups {
+            if let Some(auth) = &group.auth
+                && auth.auth_type == rustman_core::domain::request::AuthType::OAuth2
+            {
+                add_oauth2(&auth.oauth2_token_id, &auth.oauth2_access_token);
+            }
+        }
+        if let Some(requests) = self.requests.get(collection_id) {
+            for request in requests {
+                if request.auth_type == rustman_core::domain::request::AuthType::OAuth2 {
+                    add_oauth2(&request.oauth2_token_id, &request.oauth2_access_token);
+                }
+            }
+        }
+        drop(add_oauth2);
+        scope.set_oauth2_tokens(oauth2);
+        scope.set_oauth2_tokens(
+            self.token_cache
+                .named_access_tokens(rustman_core::time::now_millis()),
+        );
         scope
     }
 

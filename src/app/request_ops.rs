@@ -423,6 +423,66 @@ mod tests {
     }
 
     #[test]
+    fn oauth2_variables_resolve_from_saved_auth_and_cached_tokens() {
+        use crate::domain::collection::{Collection, CollectionAuth, CollectionSettings};
+        use crate::domain::request::AuthType;
+        use rustman_core::domain::model::OAuth2Token;
+        use rustman_core::vars::substitute_in;
+
+        let dir = TempDir::new("send-oauth2-variable");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        state.collections = vec![Collection {
+            description: String::new(),
+            id: "col".into(),
+            name: "Col".into(),
+            created_at: 0,
+            source: None,
+            variables: Vec::new(),
+            settings: Some(Box::new(CollectionSettings {
+                auth: CollectionAuth {
+                    auth_type: AuthType::OAuth2,
+                    oauth2_token_id: "saved".into(),
+                    oauth2_access_token: "saved-token".into(),
+                    ..CollectionAuth::default()
+                },
+                ..CollectionSettings::default()
+            })),
+            tags: Vec::new(),
+        }];
+        let request = state.tabs.active_tab().to_request();
+        let scope = state.scope_for(&request, None);
+        assert_eq!(
+            substitute_in("Bearer {{$oauth2.saved.access_token}}", &scope),
+            "Bearer saved-token"
+        );
+
+        state.token_cache.insert(
+            "id:saved".into(),
+            OAuth2Token {
+                access_token: "cached-token".into(),
+                refresh_token: String::new(),
+                expires_at: 0,
+            },
+        );
+        state.token_cache.insert(
+            "id:fetched".into(),
+            OAuth2Token {
+                access_token: "fresh-token".into(),
+                refresh_token: String::new(),
+                expires_at: 0,
+            },
+        );
+        let scope = state.scope_for(&request, None);
+        assert_eq!(
+            substitute_in(
+                "{{$oauth2.saved.access_token}} {{$oauth2.fetched.access_token}} {{$oauth2.missing.access_token}}",
+                &scope
+            ),
+            "cached-token fresh-token {{$oauth2.missing.access_token}}"
+        );
+    }
+
+    #[test]
     fn a_request_s_own_settings_override_the_app_defaults() {
         let dir = TempDir::new("send-with-request-settings");
         let mut state = crate::app::scratch_state(dir.path().to_path_buf());

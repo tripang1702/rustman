@@ -24,7 +24,7 @@ use crate::domain::environment::AppEnvironment;
 use crate::domain::group::ImportedCollection;
 use crate::domain::model::{Request, Scripts, resolve_auth_settings};
 use crate::domain::proxy::ResolvedProxy;
-use crate::domain::request::HttpMethod;
+use crate::domain::request::{AuthType, HttpMethod};
 use crate::domain::response::HttpResponse;
 use crate::run::{Clock, CollectionScripts, HttpTransport, Run, Runner, SkipReason};
 use crate::script::{FolderScripts, NextRequest, ScriptChain, ScriptHost, TestResult};
@@ -980,6 +980,8 @@ where
             scope.set_collection_var(name, value);
         }
     }
+    scope.set_oauth2_tokens(saved_oauth2_tokens(&plan.collections));
+    scope.set_oauth2_tokens(runner.oauth2_tokens());
     let settings = collection.collection.settings_or_default();
     let resolved_proxy = settings.proxy.resolve(&plan.global_proxy);
     let chain_folders = folder_chain(collection, saved.group_id.as_deref());
@@ -1041,6 +1043,46 @@ where
         next_request,
         stop_execution,
     }
+}
+
+/// OAuth 2.0 access tokens saved on auth configs in `collections`, keyed by
+/// `token_id`, for `{{$oauth2.<id>.access_token}}`.
+fn saved_oauth2_tokens(collections: &[ImportedCollection]) -> BTreeMap<String, String> {
+    fn add(out: &mut BTreeMap<String, String>, id: &str, token: &str) {
+        let (id, token) = (id.trim(), token.trim());
+        if !id.is_empty() && !token.is_empty() {
+            out.insert(id.to_owned(), token.to_owned());
+        }
+    }
+    let mut out = BTreeMap::new();
+    for collection in collections {
+        if let Some(settings) = &collection.collection.settings
+            && settings.auth.auth_type == AuthType::OAuth2
+        {
+            add(
+                &mut out,
+                &settings.auth.oauth2_token_id,
+                &settings.auth.oauth2_access_token,
+            );
+        }
+        for group in collection.all_groups() {
+            if let Some(auth) = &group.auth
+                && auth.auth_type == AuthType::OAuth2
+            {
+                add(&mut out, &auth.oauth2_token_id, &auth.oauth2_access_token);
+            }
+        }
+        for request in collection.all_requests() {
+            if request.auth_type == AuthType::OAuth2 {
+                add(
+                    &mut out,
+                    &request.oauth2_token_id,
+                    &request.oauth2_access_token,
+                );
+            }
+        }
+    }
+    out
 }
 
 /// The request a saved request sends as inside `collection`: its headers gain
@@ -1763,6 +1805,7 @@ mod tests {
         status: Arc<Mutex<VecDeque<u16>>>,
         sent: Arc<Mutex<Vec<String>>>,
         proxies: Arc<Mutex<Vec<ResolvedProxy>>>,
+        oauth2: Arc<Mutex<BTreeMap<String, String>>>,
     }
 
     impl FakeTransport {
@@ -1771,6 +1814,7 @@ mod tests {
                 status: Arc::new(Mutex::new(status.into_iter().collect())),
                 sent: Arc::new(Mutex::new(Vec::new())),
                 proxies: Arc::new(Mutex::new(Vec::new())),
+                oauth2: Arc::new(Mutex::new(BTreeMap::new())),
             }
         }
         fn status_for(&self) -> u16 {
@@ -1806,6 +1850,10 @@ mod tests {
                 redirects: Vec::new(),
             }))
         }
+
+        fn oauth2_tokens(&self) -> BTreeMap<String, String> {
+            self.oauth2.lock().unwrap().clone()
+        }
     }
 
     fn block_on<F: Future>(future: F) -> F::Output {
@@ -1823,6 +1871,56 @@ mod tests {
         r.id = id.to_owned();
         r.url = format!("https://example.test/{id}");
         r
+    }
+
+    #[test]
+    fn oauth2_variables_use_saved_tokens_and_fetched_cache_tokens_win() {
+        let mut collection = Collection::new("C".into());
+        collection.id = "c".into();
+        let mut oauth = request("oauth", "c", "OAuth");
+        oauth.auth_type = AuthType::OAuth2;
+        oauth.oauth2_token_id = "shared".into();
+        oauth.oauth2_access_token = "saved-token".into();
+        let mut other = request("other", "c", "Other");
+        other.url = "https://example.test/{{$oauth2.shared.access_token}}".into();
+        let plan = RunPlan {
+            collections: vec![ImportedCollection::from_parts(
+                collection,
+                &[],
+                &[oauth, other.clone()],
+            )],
+            requests: vec![other],
+            ..RunPlan::default()
+        };
+
+        let transport = FakeTransport::new([]);
+        let runner = Runner::new(transport.clone(), SendOptions::default());
+        block_on(run_collection(
+            &runner,
+            &FakeHost::default(),
+            &plan,
+            None,
+            &RunControl::new(),
+            |_| {},
+        ));
+        assert_eq!(transport.sent(), ["https://example.test/saved-token"]);
+
+        let transport = FakeTransport::new([]);
+        transport
+            .oauth2
+            .lock()
+            .unwrap()
+            .insert("shared".into(), "fetched-token".into());
+        let runner = Runner::new(transport.clone(), SendOptions::default());
+        block_on(run_collection(
+            &runner,
+            &FakeHost::default(),
+            &plan,
+            None,
+            &RunControl::new(),
+            |_| {},
+        ));
+        assert_eq!(transport.sent(), ["https://example.test/fetched-token"]);
     }
 
     #[test]

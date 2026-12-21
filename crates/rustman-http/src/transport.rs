@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use reqwest::Client;
@@ -147,6 +148,11 @@ impl HttpTransport for ReqwestTransport {
             }
             Err(e) => Err(TransportError::new(e.to_string())),
         }
+    }
+
+    fn oauth2_tokens(&self) -> BTreeMap<String, String> {
+        self.tokens
+            .named_access_tokens(rustman_core::time::now_millis())
     }
 }
 

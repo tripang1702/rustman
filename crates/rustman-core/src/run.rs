@@ -1,7 +1,7 @@
 //! Sending a resolved request through a transport, and what comes back.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::fmt;
 use std::string::FromUtf8Error;
@@ -122,6 +122,12 @@ pub trait HttpTransport {
         request: ResolvedRequest<'_>,
         options: &SendOptions,
     ) -> impl Future<Output = Result<Response, TransportError>> + Send;
+
+    /// Fresh OAuth 2.0 access tokens this transport has cached, keyed by
+    /// their configured `token_id`, for `{{$oauth2.<id>.access_token}}`.
+    fn oauth2_tokens(&self) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
 }
 
 /// A monotonic clock.
@@ -206,6 +212,11 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
     /// request's own timeout, redirect and encoding settings on top.
     pub fn options_for(&self, request: &Request) -> SendOptions {
         request_options(self.options.clone(), request)
+    }
+
+    /// The OAuth 2.0 tokens cached by the transport, keyed by `token_id`.
+    pub fn oauth2_tokens(&self) -> BTreeMap<String, String> {
+        self.transport.oauth2_tokens()
     }
 
     /// Runs `request` the whole way: the pre-request scripts (`global`'s,

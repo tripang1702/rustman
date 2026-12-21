@@ -762,7 +762,7 @@ fn scope_pairs(scope: &VariableScope) -> Vec<(String, String)> {
                 .filter(|v| v.enabled && !v.key.trim().is_empty())
                 .map(|v| v.key.trim().to_owned())
                 .collect(),
-            VariableLayer::ProcessEnv => Vec::new(),
+            VariableLayer::ProcessEnv | VariableLayer::OAuth2(_) => Vec::new(),
         };
         for name in names {
             if !seen.insert(name.clone()) {
