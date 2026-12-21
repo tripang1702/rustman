@@ -41,7 +41,8 @@ pub fn view<'a>(tab: &'a RequestTabState, t: &'a Tokens, open_menu: Option<MenuI
         bar.tab(
             Tab::new(label, Message::Request(RequestMsg::TabSelected(kind.clone())))
                 .active(&tab.active_request_tab == kind)
-                .count(count(tab, kind)),
+                .count(count(tab, kind))
+                .dot(body_error_dot(tab, kind, t)),
         )
     });
     match tab.active_request_tab {
@@ -62,6 +63,11 @@ fn count(tab: &RequestTabState, kind: &RequestTab) -> usize {
         RequestTab::Vars => tab.request_vars.iter().filter(|v| v.enabled && !v.key.trim().is_empty()).count(),
         _ => 0,
     }
+}
+
+/// Red dot on the Body tab while its JSON body has a syntax error.
+fn body_error_dot(tab: &RequestTabState, kind: &RequestTab, t: &Tokens) -> Option<iced::Color> {
+    (*kind == RequestTab::Body && tab.body_json_error.is_some()).then_some(t.status.error)
 }
 
 fn bulk_toggle(t: &Tokens, bulk: bool, msg: RequestMsg) -> Element<'_, Message> {
@@ -152,5 +158,15 @@ mod tests {
         assert_eq!(body_type_entries(&tab).len(), BODY_TYPES.len());
         tab.body_type = BodyType::Json;
         assert_eq!(body_type_entries(&tab).len(), BODY_TYPES.len() + 2);
+    }
+
+    #[test]
+    fn a_json_error_marks_the_body_tab() {
+        let t = crate::ui::theme::Palette::tokens();
+        let mut tab = RequestTabState::new();
+        assert_eq!(body_error_dot(&tab, &RequestTab::Body, t), None);
+        tab.body_json_error = Some("expected `:` at line 1 column 1".into());
+        assert_eq!(body_error_dot(&tab, &RequestTab::Body, t), Some(t.status.error));
+        assert_eq!(body_error_dot(&tab, &RequestTab::Params, t), None);
     }
 }

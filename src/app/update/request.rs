@@ -497,6 +497,7 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
                     "txt"
                 };
                 tab.body_editor.set_syntax(syntax);
+                tab.refresh_body_json_error();
             }
             return for_tab(&tab.id, task, RequestMsg::BodyEdited);
         }
@@ -1074,6 +1075,7 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
                 // so switching to JSON highlights an existing buffer.
                 tab.body_editor.set_syntax(body_syntax(&tab.body_type));
                 tab.modified = true;
+                tab.refresh_body_json_error();
             }
         }
         RequestMsg::FormFieldAdded => {
@@ -2816,6 +2818,7 @@ fn apply_parsed_command(
     } else {
         None
     };
+    tab.refresh_body_json_error();
     if let Some(focus) = focus {
         tab.active_request_tab = focus;
     }
@@ -3113,6 +3116,63 @@ mod format_race_tests {
         let _ = handle(&mut state, RequestMsg::Undo);
         let _ = crate::app::update::update(&mut state, formatted(3));
         assert_eq!(state.tabs.active_tab().body_editor.content(), "{\"old\":1}", "an undo");
+    }
+}
+
+#[cfg(test)]
+mod json_validation_tests {
+    use super::*;
+    use crate::domain::request::BodyType;
+    use crate::message::RequestMsg;
+    use crate::test_support::TempDir;
+
+    #[test]
+    fn json_body_errors_follow_edits_and_type_changes() {
+        let dir = TempDir::new("json-validation");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let tab = state.tabs.active_tab_mut();
+        tab.body_type = BodyType::Json;
+        tab.reset_body_editor("{\"aku\": \"test\",\n  sds : 32\n}");
+        let error = tab.body_json_error.as_deref().expect("an unquoted key is an error");
+        assert!(error.contains("key must be a string"), "{error}");
+        assert!(error.contains("line 2"), "{error}");
+
+        let tab = state.tabs.active_tab_mut();
+        tab.reset_body_editor("{\"aku\": \"test\"}");
+        assert_eq!(tab.body_json_error, None);
+
+        let tab = state.tabs.active_tab_mut();
+        tab.reset_body_editor("{oops");
+        assert!(tab.body_json_error.is_some());
+        let _ = handle(&mut state, RequestMsg::BodyTypeChanged(BodyType::Text));
+        assert_eq!(state.tabs.active_tab().body_json_error, None);
+        let _ = handle(&mut state, RequestMsg::BodyTypeChanged(BodyType::Json));
+        assert!(state.tabs.active_tab().body_json_error.is_some());
+
+        let _ = handle(
+            &mut state,
+            RequestMsg::BodyEdited(iced_code_editor::Message::Paste("{\"ok\": true}".into())),
+        );
+        // The paste lands after the old text, so the buffer is still invalid...
+        assert!(state.tabs.active_tab().body_json_error.is_some());
+        let _ = handle(
+            &mut state,
+            RequestMsg::BodyEdited(iced_code_editor::Message::SelectAll),
+        );
+        let _ = handle(
+            &mut state,
+            RequestMsg::BodyEdited(iced_code_editor::Message::Paste("{\"ok\": true}".into())),
+        );
+        assert_eq!(state.tabs.active_tab().body_json_error, None);
+    }
+
+    #[test]
+    fn loading_a_saved_invalid_json_body_shows_the_error() {
+        let mut saved = crate::domain::collection::SavedRequest::new_in("c".into(), "r".into());
+        saved.body_type = BodyType::Json;
+        saved.body = "{oops".into();
+        let tab = RequestTabState::from_saved(&saved);
+        assert!(tab.body_json_error.is_some());
     }
 }
 

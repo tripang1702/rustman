@@ -159,6 +159,10 @@ pub struct RequestTabState {
     pub params: Vec<KeyValue>,
     pub body_type: BodyType,
     pub body_editor: CodeEditor,
+    /// The JSON syntax error in `body_editor`, refreshed whenever the body
+    /// text or type changes while `body_type` is `Json`. `None` for valid
+    /// JSON, an empty body, or any other body type.
+    pub body_json_error: Option<String>,
     /// GraphQL variables pane. Holds JSON text; only sent when `body_type` is
     /// `GraphQL` (the query lives in `body_editor`).
     pub graphql_variables_editor: CodeEditor,
@@ -550,6 +554,7 @@ impl RequestTabState {
             params: Vec::new(),
             body_type: BodyType::None,
             body_editor: make_code_editor(text.body, text.body_syntax),
+            body_json_error: None,
             graphql_variables_editor: make_code_editor(text.graphql_variables, "json"),
             form_fields: Vec::new(),
             form_viewers: std::collections::HashMap::new(),
@@ -709,6 +714,7 @@ impl RequestTabState {
             request_vars: replace(&mut self.request_vars, s.request_vars),
         };
         self.url_editor = text_editor::Content::with_text(&self.url);
+        self.refresh_body_json_error();
         replaced
     }
 
@@ -925,6 +931,17 @@ impl RequestTabState {
         let mut ed = make_code_editor(text, syntax);
         ed.set_indent_style(indent);
         self.body_editor = ed;
+        self.refresh_body_json_error();
+    }
+
+    /// Re-check the JSON body after its text or type changed, keeping
+    /// `body_json_error` in step for the validator shown under the editor.
+    pub fn refresh_body_json_error(&mut self) {
+        self.body_json_error = if self.body_type == BodyType::Json {
+            rustman_core::text::json_error(&self.body_editor.content())
+        } else {
+            None
+        };
     }
 
     /// Replace the whole body as one undoable step: through the editor's edit
@@ -952,8 +969,11 @@ impl RequestTabState {
         let _ = self
             .body_editor
             .update(&iced_code_editor::Message::SelectAll);
-        self.body_editor
-            .update(&iced_code_editor::Message::Paste(text))
+        let task = self
+            .body_editor
+            .update(&iced_code_editor::Message::Paste(text));
+        self.refresh_body_json_error();
+        task
     }
 
     /// Re-applies the current palette to **every** code editor this tab owns.
@@ -986,7 +1006,7 @@ impl RequestTabState {
 
     pub fn from_saved(req: &SavedRequest) -> Self {
         let (url, params) = crate::domain::request::reconcile_url_params(&req.url, &req.params);
-        Self {
+        let mut tab = Self {
             title: req.name.clone(),
             method: req.method.clone(),
             headers: req.headers.clone(),
@@ -1024,7 +1044,9 @@ impl RequestTabState {
                 pre_request_script: &req.pre_request_script,
                 test_script: &req.test_script,
             })
-        }
+        };
+        tab.refresh_body_json_error();
+        tab
     }
 
     /// Shows `req` as saved in place of the request this tab edits. The tab
@@ -1068,7 +1090,7 @@ impl RequestTabState {
     pub fn from_snapshot(snap: TabSnapshot) -> Self {
         let (url, params) = crate::domain::request::reconcile_url_params(&snap.url, &snap.params);
         let body_syntax = body_syntax_for(&snap.body_type, &snap.body);
-        Self {
+        let mut tab = Self {
             id: snap.id,
             title: snap.title,
             method: snap.method,
@@ -1110,7 +1132,9 @@ impl RequestTabState {
                 pre_request_script: &snap.pre_request_script,
                 test_script: &snap.test_script,
             })
-        }
+        };
+        tab.refresh_body_json_error();
+        tab
     }
 }
 

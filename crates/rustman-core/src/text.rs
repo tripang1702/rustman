@@ -18,6 +18,17 @@ pub fn is_json_document(text: &str) -> bool {
         && serde_json::from_str::<serde::de::IgnoredAny>(trimmed).is_ok()
 }
 
+/// The JSON syntax error in `text` ("expected `:` at line 3 column 7"), or
+/// `None` when it parses. An empty or whitespace-only body is not an error.
+pub fn json_error(text: &str) -> Option<String> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    serde_json::from_str::<serde::de::IgnoredAny>(text)
+        .err()
+        .map(|err| err.to_string())
+}
+
 /// `text` re-indented as JSON, or `None` when it isn't JSON.
 pub fn pretty_json(text: &str, use_tabs: bool) -> Option<String> {
     let value = serde_json::from_str::<serde_json::Value>(text).ok()?;
@@ -89,6 +100,18 @@ mod tests {
         assert!(!is_json_document("{oops"));
         assert!(!is_json_document("\"just a string\""));
         assert!(!is_json_document("42"));
+    }
+
+    #[test]
+    fn json_errors_name_the_line_and_column() {
+        assert_eq!(json_error("{\"a\": 1}"), None);
+        assert_eq!(json_error(""), None);
+        assert_eq!(json_error("  \n "), None);
+        let err = json_error("{\n  \"a\": 1,\n  sds: 32\n}").expect("key is unquoted");
+        assert!(err.contains("key must be a string"), "{err}");
+        assert!(err.contains("line 3"), "{err}");
+        assert!(json_error("{\"a\": 1,}").is_some(), "trailing comma");
+        assert!(json_error("42").is_none(), "scalars parse as JSON too");
     }
 
     #[test]
