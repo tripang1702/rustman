@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 
 use super::environment::EnvVariable;
+use super::proxy::{ProxyEndpoint, ResolvedProxy};
 use super::request::{
     ApiKeyLocation, AuthType, BodyType, FormField, HttpMethod, KeyValue, OAuth2Grant,
     TokenPlacement,
@@ -354,6 +355,25 @@ pub enum ProxyMode {
     Inherit,
     Custom,
     Off,
+}
+
+impl CollectionProxy {
+    /// This collection's proxy, with `Inherit` taking the app-wide one.
+    pub fn resolve(&self, inherited: &ResolvedProxy) -> ResolvedProxy {
+        match self.mode {
+            ProxyMode::Inherit => inherited.clone(),
+            ProxyMode::Off => ResolvedProxy::Off,
+            ProxyMode::Custom => ResolvedProxy::Custom(ProxyEndpoint {
+                protocol: self.protocol.clone(),
+                hostname: self.hostname.clone(),
+                port: self.port.clone(),
+                username: self.username.clone(),
+                password: self.password.clone(),
+                auth_enabled: self.auth_enabled,
+                bypass_proxy: self.bypass_proxy.clone(),
+            }),
+        }
+    }
 }
 
 impl std::fmt::Display for ProxyMode {
@@ -1189,7 +1209,10 @@ impl SavedRequest {
 
 #[cfg(test)]
 mod tests {
-    use super::{KeyValue, is_valid_collection_id, merge_collection_headers};
+    use super::{
+        CollectionProxy, KeyValue, ProxyMode, is_valid_collection_id, merge_collection_headers,
+    };
+    use crate::domain::proxy::ResolvedProxy;
 
     fn row(key: &str, value: &str, enabled: bool) -> KeyValue {
         KeyValue {
@@ -1229,6 +1252,48 @@ mod tests {
                 ("X-Off", "collection"),
                 ("X-New", "added"),
             ]
+        );
+    }
+
+    #[test]
+    fn collection_proxy_modes_inherit_override_or_disable() {
+        let inherited = ResolvedProxy::Custom(crate::domain::proxy::ProxyEndpoint {
+            protocol: "http".into(),
+            hostname: "global.proxy".into(),
+            port: "8080".into(),
+            username: String::new(),
+            password: String::new(),
+            auth_enabled: false,
+            bypass_proxy: String::new(),
+        });
+        let inherit = CollectionProxy::default();
+        assert_eq!(inherit.resolve(&inherited), inherited);
+        let off = CollectionProxy {
+            mode: ProxyMode::Off,
+            ..CollectionProxy::default()
+        };
+        assert_eq!(off.resolve(&inherited), ResolvedProxy::Off);
+        let custom = CollectionProxy {
+            mode: ProxyMode::Custom,
+            protocol: "socks5".into(),
+            hostname: "local.proxy".into(),
+            port: "1080".into(),
+            username: "u".into(),
+            password: "p".into(),
+            auth_enabled: true,
+            bypass_proxy: "localhost".into(),
+        };
+        assert_eq!(
+            custom.resolve(&inherited),
+            ResolvedProxy::Custom(crate::domain::proxy::ProxyEndpoint {
+                protocol: "socks5".into(),
+                hostname: "local.proxy".into(),
+                port: "1080".into(),
+                username: "u".into(),
+                password: "p".into(),
+                auth_enabled: true,
+                bypass_proxy: "localhost".into(),
+            })
         );
     }
 

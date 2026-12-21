@@ -7,17 +7,34 @@ use rustman_core::domain::response::Redirect;
 use rustman_core::run::{HttpTransport, Response, SendOptions, TransportError};
 use tokio::sync::mpsc;
 
+use crate::client::ClientPool;
 use crate::error::SendError;
 use crate::oauth2::{TokenCache, ensure_oauth2_token};
 use crate::request::Built;
 use crate::sse::SseEvent;
 use crate::{redirect, request, response, sse};
 
-/// [`HttpTransport`] over a reqwest [`Client`], whose cookie store, pool and
-/// TLS settings every request shares.
+#[derive(Debug, Clone)]
+enum Clients {
+    Fixed(Client),
+    Pooled(ClientPool),
+}
+
+impl Clients {
+    fn client_for(&self, options: &SendOptions) -> Result<Client, String> {
+        match self {
+            Self::Fixed(client) => Ok(client.clone()),
+            Self::Pooled(pool) => pool.client_for(&options.proxy),
+        }
+    }
+}
+
+/// [`HttpTransport`] over reqwest [`Client`]s, whose cookie stores, pools and
+/// TLS settings every request shares. A fixed client serves every request; a
+/// pooled transport picks a client per [`SendOptions::proxy`].
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
-    client: Client,
+    clients: Clients,
     tokens: TokenCache,
     /// Fixed Unix time for `SigV4` signing, for deterministic tests; `None`
     /// uses the system clock.
@@ -44,7 +61,17 @@ pub struct SseStream {
 impl ReqwestTransport {
     pub fn new(client: Client) -> Self {
         Self {
-            client,
+            clients: Clients::Fixed(client),
+            tokens: TokenCache::default(),
+            signing_time: None,
+        }
+    }
+
+    /// A transport that picks its client from `pool` according to each
+    /// request's effective proxy.
+    pub fn pooled(pool: ClientPool) -> Self {
+        Self {
+            clients: Clients::Pooled(pool),
             tokens: TokenCache::default(),
             signing_time: None,
         }
@@ -54,7 +81,16 @@ impl ReqwestTransport {
     /// outlive a single send.
     pub fn with_token_cache(client: Client, tokens: TokenCache) -> Self {
         Self {
-            client,
+            clients: Clients::Fixed(client),
+            tokens,
+            signing_time: None,
+        }
+    }
+
+    /// A pooled transport sharing `tokens` with the app.
+    pub fn with_pool_and_token_cache(pool: ClientPool, tokens: TokenCache) -> Self {
+        Self {
+            clients: Clients::Pooled(pool),
             tokens,
             signing_time: None,
         }
@@ -64,7 +100,7 @@ impl ReqwestTransport {
     /// the system clock. For deterministic tests.
     pub fn with_signing_time(client: Client, unix_seconds: u64) -> Self {
         Self {
-            client,
+            clients: Clients::Fixed(client),
             tokens: TokenCache::default(),
             signing_time: Some(unix_seconds),
         }
@@ -84,15 +120,13 @@ impl ReqwestTransport {
         request: ResolvedRequest<'_>,
         options: &SendOptions,
     ) -> Result<OpenedResponse, TransportError> {
-        exchange(
-            &self.client,
-            request,
-            options,
-            &self.tokens,
-            self.signing_time,
-        )
-        .await
-        .map_err(|e| TransportError::new(e.to_string()))
+        let client = self
+            .clients
+            .client_for(options)
+            .map_err(|e| TransportError::new(format!("Couldn't set up the HTTP client: {e}")))?;
+        exchange(&client, request, options, &self.tokens, self.signing_time)
+            .await
+            .map_err(|e| TransportError::new(e.to_string()))
     }
 }
 
@@ -102,15 +136,11 @@ impl HttpTransport for ReqwestTransport {
         request: ResolvedRequest<'_>,
         options: &SendOptions,
     ) -> Result<Response, TransportError> {
-        match exchange(
-            &self.client,
-            request,
-            options,
-            &self.tokens,
-            self.signing_time,
-        )
-        .await
-        {
+        let client = self
+            .clients
+            .client_for(options)
+            .map_err(|e| TransportError::new(format!("Couldn't set up the HTTP client: {e}")))?;
+        match exchange(&client, request, options, &self.tokens, self.signing_time).await {
             Ok(OpenedResponse::Response(response)) => Ok(response),
             Ok(OpenedResponse::EventStream(_)) => {
                 Err(TransportError::new(SendError::EventStream.to_string()))

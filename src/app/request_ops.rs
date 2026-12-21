@@ -152,8 +152,9 @@ pub(crate) fn send_request(state: &mut AppState) -> Task<Message> {
     }
     let active_env = state.active_env().cloned();
     let scope = state.scope_for(&model, active_env.as_ref());
-    let client = match state.http() {
-        Ok(client) => client.clone(),
+    let proxy = state.proxy_for_collection(Some(model.collection_id.as_str()));
+    let client = match state.http_for(&proxy) {
+        Ok(client) => client,
         Err(e) => {
             fail_before_sending(state, format!("Couldn't set up the HTTP client: {e}"));
             return Task::none();
@@ -168,7 +169,8 @@ pub(crate) fn send_request(state: &mut AppState) -> Task<Message> {
     let sse_slot: SseReceiverSlot = tab.sse.receiver_slot();
 
     let tab_id = tab.id.clone();
-    let options = options_for(state.request_timeout(), &model);
+    let mut options = options_for(state.request_timeout(), &model);
+    options.proxy = proxy;
     let transport = ReqwestTransport::with_token_cache(client, state.token_cache.clone());
 
     Task::perform(

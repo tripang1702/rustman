@@ -79,6 +79,11 @@ pub struct AppSession {
     /// sessions that predate the setting get the new quiet behavior too.
     #[serde(default)]
     pub auto_check_updates: bool,
+    /// App-wide proxy configuration (Settings → Network & TLS). Omitted when
+    /// it is the default System mode so older fixtures and sessions stay
+    /// unchanged.
+    #[serde(default, skip_serializing_if = "crate::domain::proxy::ProxySettings::is_default")]
+    pub proxy_settings: crate::domain::proxy::ProxySettings,
 }
 
 fn default_timeout_ms() -> u64 {
@@ -138,6 +143,32 @@ mod tests {
         assert!(session.horizontal_layout);
         assert_eq!(session.default_timeout_ms, 1234);
         assert_eq!(session.sidebar_panel, "History");
+    }
+
+    #[test]
+    fn proxy_settings_are_omitted_at_default_and_round_trip_when_custom() {
+        let default_json = serde_json::to_value(AppSession::default()).unwrap();
+        assert!(
+            default_json.get("proxy_settings").is_none(),
+            "the default System mode keeps old sessions and goldens unchanged"
+        );
+
+        let custom = AppSession {
+            proxy_settings: crate::domain::proxy::ProxySettings {
+                mode: crate::domain::proxy::GlobalProxyMode::Custom,
+                protocol: "socks5".into(),
+                hostname: "proxy.internal".into(),
+                port: "1080".into(),
+                username: "ada".into(),
+                password: "secret".into(),
+                auth_enabled: true,
+                bypass_proxy: "*.internal".into(),
+            },
+            ..AppSession::default()
+        };
+        let json = serde_json::to_string(&custom).unwrap();
+        let restored: AppSession = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.proxy_settings, custom.proxy_settings);
     }
 
     #[test]

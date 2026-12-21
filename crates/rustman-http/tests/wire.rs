@@ -8,13 +8,14 @@ use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose};
 use rustman_core::domain::collection::SavedRequest;
+use rustman_core::domain::proxy::{ProxyEndpoint, ResolvedProxy};
 use rustman_core::domain::request::{
     ApiKeyLocation, AuthType, BodyType, FormField, FormFieldType, HttpMethod, KeyValue,
     OAuth2Grant, TokenPlacement,
 };
 use rustman_core::domain::response::{HttpResponse, Redirect};
 use rustman_core::run::{Runner, SendOptions};
-use rustman_http::{ReqwestTransport, TlsOptions, build_client_with};
+use rustman_http::{ClientPool, ReqwestTransport, TlsOptions, build_client_with};
 
 struct Captured {
     head: String,
@@ -578,6 +579,22 @@ async fn loopback_skips_the_environment_s_proxy_and_other_hosts_use_it() {
         server.join().unwrap();
         let response = send(&get("http://proxied.invalid/remote".to_owned())).await;
         assert_eq!(response.body, "via proxy", "{:?}", response.error);
+        let pool = ClientPool::new(TlsOptions::default());
+        let transport = ReqwestTransport::pooled(pool);
+        let options = SendOptions {
+            proxy: ResolvedProxy::Off,
+            ..fast_options()
+        };
+        let response = HttpResponse::from(
+            Runner::new(transport, options)
+                .execute(get("http://proxied.invalid/remote".to_owned()).resolve(None))
+                .await,
+        );
+        assert!(
+            response.error.is_some(),
+            "Off must ignore HTTP_PROXY, not return the proxy's body: {:?}",
+            response.body
+        );
         return;
     }
     let (proxy, proxied) = serve_once(ok_saying("via proxy"));
@@ -615,6 +632,94 @@ async fn loopback_skips_the_environment_s_proxy_and_other_hosts_use_it() {
         proxied.join().unwrap().target(),
         "http://proxied.invalid/remote"
     );
+}
+
+fn proxy_endpoint(url: &str) -> ProxyEndpoint {
+    let host_port = url.strip_prefix("http://").unwrap();
+    let (hostname, port) = host_port.rsplit_once(':').unwrap();
+    ProxyEndpoint {
+        protocol: "http".into(),
+        hostname: hostname.into(),
+        port: port.into(),
+        username: "ada".into(),
+        password: "secret".into(),
+        auth_enabled: true,
+        bypass_proxy: String::new(),
+    }
+}
+
+fn get(url: String) -> SavedRequest {
+    let mut req = post(url, BodyType::None);
+    req.method = HttpMethod::Get;
+    req
+}
+
+#[tokio::test]
+async fn custom_proxy_sends_absolute_requests_with_auth_and_bypasses_loopback() {
+    let (proxy, proxied) = serve_once(ok_saying("via proxy"));
+    let endpoint = proxy_endpoint(&proxy);
+    let pool = ClientPool::new(TlsOptions::default());
+    let options = SendOptions {
+        timeout: Duration::from_secs(5),
+        proxy: ResolvedProxy::Custom(endpoint.clone()),
+        ..SendOptions::default()
+    };
+    let runner = Runner::new(ReqwestTransport::pooled(pool), options);
+    let response = HttpResponse::from(
+        runner
+            .execute(get("http://upstream.invalid/remote?q=1".to_owned()).resolve(None))
+            .await,
+    );
+    assert_eq!(response.body, "via proxy", "{:?}", response.error);
+    let captured = proxied.join().unwrap();
+    assert_eq!(
+        captured.target(),
+        "http://upstream.invalid/remote?q=1",
+        "{}",
+        captured.head
+    );
+    let expected = format!("Basic {}", general_purpose::STANDARD.encode("ada:secret"));
+    assert_eq!(captured.header("proxy-authorization"), [expected.as_str()]);
+
+    // Loopback always goes direct, even when a custom proxy is configured.
+    let (direct, direct_server) = serve_once(ok_saying("direct"));
+    let unreachable_proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut bypass_endpoint = endpoint;
+    bypass_endpoint.port = unreachable_proxy.local_addr().unwrap().port().to_string();
+    let options = SendOptions {
+        timeout: Duration::from_secs(5),
+        proxy: ResolvedProxy::Custom(bypass_endpoint),
+        ..SendOptions::default()
+    };
+    let runner = Runner::new(
+        ReqwestTransport::pooled(ClientPool::new(TlsOptions::default())),
+        options,
+    );
+    let response = HttpResponse::from(runner.execute(get(direct).resolve(None)).await);
+    assert_eq!(response.body, "direct", "{:?}", response.error);
+    direct_server.join().unwrap();
+    drop(unreachable_proxy);
+}
+
+#[tokio::test]
+async fn an_invalid_custom_proxy_fails_before_sending() {
+    let mut endpoint = proxy_endpoint("http://127.0.0.1:8080");
+    endpoint.hostname.clear();
+    let options = SendOptions {
+        proxy: ResolvedProxy::Custom(endpoint),
+        ..fast_options()
+    };
+    let runner = Runner::new(
+        ReqwestTransport::pooled(ClientPool::new(TlsOptions::default())),
+        options,
+    );
+    let response = HttpResponse::from(
+        runner
+            .execute(get("http://upstream.invalid/remote".to_owned()).resolve(None))
+            .await,
+    );
+    let error = response.error.expect("invalid proxy must fail");
+    assert!(error.contains("proxy hostname is empty"), "{error}");
 }
 
 // ── OAuth 2.0 and AWS SigV4 ──────────────────────────────────────────────────

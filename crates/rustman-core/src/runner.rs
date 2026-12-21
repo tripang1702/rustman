@@ -23,6 +23,7 @@ use crate::domain::collection::{SavedRequest, merge_collection_headers};
 use crate::domain::environment::AppEnvironment;
 use crate::domain::group::ImportedCollection;
 use crate::domain::model::{Request, Scripts, resolve_auth_settings};
+use crate::domain::proxy::ResolvedProxy;
 use crate::domain::request::HttpMethod;
 use crate::domain::response::HttpResponse;
 use crate::run::{Clock, CollectionScripts, HttpTransport, Run, Runner};
@@ -72,6 +73,9 @@ pub struct RunPlan {
     pub tags: Vec<String>,
     /// Skip requests whose effective tags include any of these.
     pub exclude_tags: Vec<String>,
+    /// The app-wide proxy collections inherit. A collection with `Inherit`
+    /// uses this; `Custom` and `Off` override it.
+    pub global_proxy: ResolvedProxy,
 }
 
 impl Default for RunPlan {
@@ -89,6 +93,7 @@ impl Default for RunPlan {
             concurrency: 1,
             tags: Vec::new(),
             exclude_tags: Vec::new(),
+            global_proxy: ResolvedProxy::System,
         }
     }
 }
@@ -818,6 +823,7 @@ where
         runtime,
     );
     let settings = collection.collection.settings_or_default();
+    let resolved_proxy = settings.proxy.resolve(&plan.global_proxy);
     let run = runner
         .run_with_collection_in(
             host,
@@ -826,6 +832,7 @@ where
                 pre_request: &settings.scripts.pre_request,
                 post_response: &settings.scripts.post_response,
                 tests: &settings.tests,
+                proxy: Some(&resolved_proxy),
             },
             request,
             &scope,
@@ -1489,9 +1496,10 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use super::*;
-    use crate::domain::collection::Collection;
+    use crate::domain::collection::{Collection, CollectionProxy, CollectionSettings, ProxyMode};
     use crate::domain::group::ImportedGroup;
     use crate::domain::headers::Headers;
+    use crate::domain::proxy::ProxyEndpoint;
     use crate::domain::resolved::ResolvedRequest;
     use crate::run::{BodySize, SendOptions, TransportError};
     use crate::script::{Effect, ScriptError, ScriptInput};
@@ -1529,6 +1537,7 @@ mod tests {
     struct FakeTransport {
         status: Arc<Mutex<VecDeque<u16>>>,
         sent: Arc<Mutex<Vec<String>>>,
+        proxies: Arc<Mutex<Vec<ResolvedProxy>>>,
     }
 
     impl FakeTransport {
@@ -1536,6 +1545,7 @@ mod tests {
             Self {
                 status: Arc::new(Mutex::new(status.into_iter().collect())),
                 sent: Arc::new(Mutex::new(Vec::new())),
+                proxies: Arc::new(Mutex::new(Vec::new())),
             }
         }
         fn status_for(&self) -> u16 {
@@ -1544,15 +1554,19 @@ mod tests {
         fn sent(&self) -> Vec<String> {
             self.sent.lock().unwrap().clone()
         }
+        fn proxies(&self) -> Vec<ResolvedProxy> {
+            self.proxies.lock().unwrap().clone()
+        }
     }
 
     impl HttpTransport for FakeTransport {
         fn send(
             &self,
             request: ResolvedRequest<'_>,
-            _: &SendOptions,
+            options: &SendOptions,
         ) -> impl Future<Output = Result<crate::run::Response, TransportError>> + Send {
             self.sent.lock().unwrap().push(request.full_url());
+            self.proxies.lock().unwrap().push(options.proxy.clone());
             let status = self.status_for();
             ready(Ok(crate::run::Response {
                 status,
@@ -1872,6 +1886,91 @@ mod tests {
         let html = report_html(&report);
         assert!(html.contains("A &amp; &lt;B&gt;"), "{html}");
         assert!(html.contains("HTTP 500"), "{html}");
+    }
+
+    #[test]
+    fn collection_proxy_modes_resolve_against_the_global_proxy() {
+        fn endpoint(hostname: &str) -> ProxyEndpoint {
+            ProxyEndpoint {
+                protocol: "http".into(),
+                hostname: hostname.into(),
+                port: "8080".into(),
+                username: String::new(),
+                password: String::new(),
+                auth_enabled: false,
+                bypass_proxy: String::new(),
+            }
+        }
+        let global = ResolvedProxy::Custom(endpoint("global.proxy"));
+        let make = |id: &str, name: &str, proxy: Option<CollectionProxy>| {
+            let mut collection = Collection::new(name.into());
+            collection.id = id.into();
+            if let Some(proxy) = proxy {
+                collection.settings = Some(Box::new(CollectionSettings {
+                    proxy,
+                    ..CollectionSettings::default()
+                }));
+            }
+            let req = request(id, id, name);
+            (
+                ImportedCollection::from_parts(collection, &[], std::slice::from_ref(&req)),
+                req,
+            )
+        };
+        let (inherit, req_inherit) = make("inherit", "Inherit", None);
+        let (off, req_off) = make(
+            "off",
+            "Off",
+            Some(CollectionProxy {
+                mode: ProxyMode::Off,
+                ..CollectionProxy::default()
+            }),
+        );
+        let (custom, req_custom) = make(
+            "custom",
+            "Custom",
+            Some(CollectionProxy {
+                mode: ProxyMode::Custom,
+                hostname: "local.proxy".into(),
+                port: "3128".into(),
+                ..CollectionProxy::default()
+            }),
+        );
+        let plan = RunPlan {
+            collections: vec![inherit, off, custom],
+            requests: vec![req_inherit, req_off, req_custom],
+            global_proxy: global.clone(),
+            ..RunPlan::default()
+        };
+        let transport = FakeTransport::new([]);
+        let runner = Runner::new(transport.clone(), SendOptions::default());
+        let host = FakeHost::default();
+        let control = RunControl::new();
+        let report = block_on(run_collection(
+            &runner,
+            &host,
+            &plan,
+            None,
+            &control,
+            |_| {},
+        ));
+        assert_eq!(report.failed(), 0);
+        assert_eq!(
+            transport.proxies(),
+            [
+                global,
+                ResolvedProxy::Off,
+                ResolvedProxy::Custom(ProxyEndpoint {
+                    protocol: "http".into(),
+                    hostname: "local.proxy".into(),
+                    port: "3128".into(),
+                    username: String::new(),
+                    password: String::new(),
+                    auth_enabled: false,
+                    bypass_proxy: String::new(),
+                }),
+            ]
+        );
     }
 
     #[test]

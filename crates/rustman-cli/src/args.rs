@@ -44,7 +44,10 @@ Variables that scripts set carry over to the requests after them. Data rows
 become runtime variables for an iteration (--var wins over a data row); a
 data file with no --iteration-count runs one iteration per row. Requests
 that ask for an event stream (Accept: text/event-stream) are skipped, since
-a stream has no end to wait for. A request fails when no response came back,
+a stream has no end to wait for. A collection's proxy setting applies to its
+requests; a collection saved in the app inherits the app's global proxy,
+while a collection file starts from the environment proxy (System). PAC
+scripts are not supported. A request fails when no response came back,
 its status is 400 or more, or a test failed. Exit status: 0 when no request
 failed, 1 when one did, 2 when nothing could be run.";
 

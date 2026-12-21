@@ -9,8 +9,8 @@ use std::thread;
 use std::time::Duration;
 
 use rustman_core::domain::collection::{
-    Collection, CollectionSettings, ExampleResponse, ResponseExample, SavedRequest,
-    SavedRequestSnapshot,
+    Collection, CollectionProxy, CollectionSettings, ExampleResponse, ProxyMode, ResponseExample,
+    SavedRequest, SavedRequestSnapshot,
 };
 use rustman_core::domain::environment::{AppEnvironment, EnvVariable};
 use rustman_core::domain::group::{Group, ImportedCollection};
@@ -740,6 +740,161 @@ fn a_saved_collection_runs_the_app_s_global_scripts() {
     assert_eq!(
         report["requests"][0]["tests"],
         serde_json::json!([{ "name": "global", "passed": true }])
+    );
+}
+
+#[test]
+fn a_saved_collection_uses_the_app_s_saved_proxy() {
+    let dir = TempDir::new("cli-proxy");
+    saved_workspace(dir.path(), "http://upstream.invalid");
+    let (proxy, proxied) = serve();
+    let (host, port) = proxy
+        .strip_prefix("http://")
+        .unwrap()
+        .rsplit_once(':')
+        .unwrap();
+    let mut store = SqliteStore::open(dir.path()).unwrap();
+    store
+        .save_session(&serde_json::json!({
+            "proxy_settings": {
+                "mode": "custom",
+                "protocol": "http",
+                "hostname": host,
+                "port": port,
+                "username": "ada",
+                "password": "secret",
+                "auth_enabled": true,
+                "bypass_proxy": ""
+            }
+        }))
+        .unwrap();
+    drop(store);
+    let data_dir = dir.path().to_string_lossy().into_owned();
+
+    let output = cli(&[
+        "run",
+        "Shop",
+        "--data-dir",
+        &data_dir,
+        "--env",
+        "Staging",
+        "--request",
+        "Healthy",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let wire = heads(&proxied);
+    assert_eq!(wire.len(), 1, "{wire:?}");
+    assert!(
+        wire[0].starts_with("GET http://upstream.invalid/ok "),
+        "{wire:?}"
+    );
+    let auth = wire[0].lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("proxy-authorization")
+            .then(|| value.trim())
+    });
+    assert_eq!(auth, Some("Basic YWRhOnNlY3JldA=="), "{wire:?}");
+}
+
+#[test]
+fn a_collection_proxy_overrides_the_saved_global_proxy() {
+    let dir = TempDir::new("cli-collection-proxy");
+    saved_workspace(dir.path(), "http://upstream.invalid");
+    let (proxy, proxied) = serve();
+    let (host, port) = proxy
+        .strip_prefix("http://")
+        .unwrap()
+        .rsplit_once(':')
+        .unwrap();
+    let mut store = SqliteStore::open(dir.path()).unwrap();
+    store
+        .save_session(&serde_json::json!({ "proxy_settings": { "mode": "off" } }))
+        .unwrap();
+    let (mut collection, _) = collection();
+    collection.settings = Some(Box::new(CollectionSettings {
+        proxy: CollectionProxy {
+            mode: ProxyMode::Custom,
+            hostname: host.into(),
+            port: port.into(),
+            ..CollectionProxy::default()
+        },
+        ..CollectionSettings::default()
+    }));
+    store.apply(&[Change::PutCollection(collection)]).unwrap();
+    drop(store);
+    let data_dir = dir.path().to_string_lossy().into_owned();
+
+    let output = cli(&[
+        "run",
+        "Shop",
+        "--data-dir",
+        &data_dir,
+        "--env",
+        "Staging",
+        "--request",
+        "Healthy",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let wire = heads(&proxied);
+    assert_eq!(wire.len(), 1, "{wire:?}");
+    assert!(
+        wire[0].starts_with("GET http://upstream.invalid/ok "),
+        "{wire:?}"
+    );
+}
+
+#[test]
+fn a_collection_can_turn_off_the_saved_global_proxy() {
+    let dir = TempDir::new("cli-proxy-off");
+    saved_workspace(dir.path(), "http://upstream.invalid");
+    let (proxy, proxied) = serve();
+    let (host, port) = proxy
+        .strip_prefix("http://")
+        .unwrap()
+        .rsplit_once(':')
+        .unwrap();
+    let mut store = SqliteStore::open(dir.path()).unwrap();
+    store
+        .save_session(&serde_json::json!({
+            "proxy_settings": {
+                "mode": "custom",
+                "protocol": "http",
+                "hostname": host,
+                "port": port,
+                "auth_enabled": false,
+                "bypass_proxy": ""
+            }
+        }))
+        .unwrap();
+    let (mut collection, _) = collection();
+    collection.settings = Some(Box::new(CollectionSettings {
+        proxy: CollectionProxy {
+            mode: ProxyMode::Off,
+            ..CollectionProxy::default()
+        },
+        ..CollectionSettings::default()
+    }));
+    store.apply(&[Change::PutCollection(collection)]).unwrap();
+    drop(store);
+    let data_dir = dir.path().to_string_lossy().into_owned();
+
+    let output = cli(&[
+        "run",
+        "Shop",
+        "--data-dir",
+        &data_dir,
+        "--env",
+        "Staging",
+        "--request",
+        "Healthy",
+    ]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        heads(&proxied).is_empty(),
+        "turning the collection proxy off must not fall back to the global proxy"
     );
 }
 

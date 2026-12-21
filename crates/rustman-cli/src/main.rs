@@ -18,7 +18,7 @@ use rustman_core::runner::{
     run_collection,
 };
 use rustman_core::script::{Effect, ScriptError, ScriptHost, ScriptInput};
-use rustman_http::{ReqwestTransport, TlsOptions, try_build_client};
+use rustman_http::{ClientPool, ReqwestTransport, TlsOptions};
 use rustman_script::Engine;
 
 use crate::args::{Command, DocsOptions, RunOptions, USAGE};
@@ -139,6 +139,7 @@ fn run(options: &RunOptions) -> Result<usize, String> {
         concurrency,
         tags: options.tags.clone(),
         exclude_tags: options.exclude_tags.clone(),
+        global_proxy: loaded.global_proxy,
     };
     if (!options.tags.is_empty() || !options.exclude_tags.is_empty())
         && plan.selected_requests().is_empty()
@@ -146,15 +147,12 @@ fn run(options: &RunOptions) -> Result<usize, String> {
         return Err("no requests match the tag filters".to_owned());
     }
 
-    let client = try_build_client(TlsOptions {
-        accept_invalid_certs: options.insecure,
-        ..TlsOptions::default()
-    })?;
+    let pool = client_pool(&plan, options.insecure)?;
     let base = SendOptions {
         timeout: options.timeout,
         ..SendOptions::default()
     };
-    let runner = Runner::new(ReqwestTransport::new(client), base);
+    let runner = Runner::new(ReqwestTransport::pooled(pool), base);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -204,6 +202,36 @@ fn run(options: &RunOptions) -> Result<usize, String> {
         write_report(path, &report_html(&report))?;
     }
     Ok(report.failed())
+}
+
+/// Builds the client pool and validates every proxy a request will use up
+/// front, so a bad configuration fails the run clearly instead of failing
+/// each request.
+fn client_pool(plan: &RunPlan, insecure: bool) -> Result<ClientPool, String> {
+    let pool = ClientPool::new(TlsOptions {
+        accept_invalid_certs: insecure,
+        ..TlsOptions::default()
+    });
+    let mut validated = Vec::new();
+    for saved in plan.selected_requests() {
+        let Some(collection) = plan
+            .collections
+            .iter()
+            .find(|c| c.collection.id == saved.collection_id)
+        else {
+            continue;
+        };
+        let proxy = collection
+            .collection
+            .settings_or_default()
+            .proxy
+            .resolve(&plan.global_proxy);
+        if !validated.contains(&proxy) {
+            pool.client_for(&proxy)?;
+            validated.push(proxy);
+        }
+    }
+    Ok(pool)
 }
 
 /// Writes standalone HTML documentation for a collection file or a saved

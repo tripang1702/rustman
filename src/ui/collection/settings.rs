@@ -533,7 +533,7 @@ fn proxy<'a>(page: &'a CollectionPageState, t: &'a Tokens) -> Element<'a, Messag
         fields,
         note(
             t,
-            "Saved with the collection. Collection-level proxy settings aren't applied by the current HTTP transport yet.",
+            "Saved with the collection and applied to its requests, runner runs and source refreshes. Loopback hosts always connect directly.",
         ),
     ]
     .into()

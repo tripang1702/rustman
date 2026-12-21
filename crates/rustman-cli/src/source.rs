@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use rustman_core::domain::environment::{AppEnvironment, EnvVariable};
 use rustman_core::domain::group::ImportedCollection;
 use rustman_core::domain::model::Scripts;
+use rustman_core::domain::proxy::{ProxySettings, ResolvedProxy};
 use rustman_core::store::{SessionStore, Workspace, WorkspaceStore};
 
 use rustman_formats::import::{ImportOutcome, import_collection};
@@ -32,6 +33,9 @@ pub(crate) struct Loaded {
     pub(crate) global_variables: std::collections::BTreeMap<String, String>,
     /// The saved workspace's environments, for `--env`'s parent chain.
     pub(crate) all_envs: Vec<AppEnvironment>,
+    /// The app's global proxy for saved collections, or `System` for a
+    /// standalone collection file.
+    pub(crate) global_proxy: ResolvedProxy,
 }
 
 pub(crate) fn load(options: &RunOptions) -> Result<Loaded, String> {
@@ -45,11 +49,20 @@ pub(crate) fn load(options: &RunOptions) -> Result<Loaded, String> {
     };
     let workspace = saved.as_ref().map(|(ws, _)| ws);
     let (outcome, global) = match &saved {
-        Some((ws, global)) if !from_file => (
+        Some((ws, session)) if !from_file => (
             vec![saved_collection(ws, &options.source)?].into(),
-            global.clone(),
+            session.global.clone(),
         ),
         _ => (imported(file)?, Scripts::default()),
+    };
+    let global_proxy = if from_file {
+        ResolvedProxy::System
+    } else {
+        saved
+            .as_ref()
+            .map_or(ResolvedProxy::System, |(_, session)| {
+                session.proxy.resolve()
+            })
     };
     let mut env = match (&options.env, workspace) {
         (Some(name), Some(ws)) => saved_env(ws, name)?,
@@ -104,6 +117,7 @@ pub(crate) fn load(options: &RunOptions) -> Result<Loaded, String> {
         dotenv,
         global_variables,
         all_envs,
+        global_proxy,
     })
 }
 
@@ -155,16 +169,24 @@ fn resolve_data_dir(chosen: Option<&Path>) -> PathBuf {
     )
 }
 
-/// The app's saved workspace and global scripts. A directory without the
+/// The session settings the CLI honours: the global scripts and global proxy.
+#[derive(Default)]
+struct SavedSettings {
+    global: Scripts,
+    proxy: ProxySettings,
+}
+
+/// The app's saved workspace and session settings. A directory without the
 /// app's database is an error rather than a new, empty one.
-fn saved_data(data_dir: &Path) -> Result<(Workspace, Scripts), String> {
-    /// The session fields that hold the global scripts.
+fn saved_data(data_dir: &Path) -> Result<(Workspace, SavedSettings), String> {
     #[derive(Deserialize)]
     struct Session {
         #[serde(default)]
         global_pre_request_script: String,
         #[serde(default)]
         global_test_script: String,
+        #[serde(default)]
+        proxy_settings: ProxySettings,
     }
     if !data_dir.join("rustman.db").is_file() {
         return Err(format!(
@@ -174,18 +196,21 @@ fn saved_data(data_dir: &Path) -> Result<(Workspace, Scripts), String> {
     }
     let store = SqliteStore::open(data_dir).map_err(|e| e.to_string())?;
     let workspace = store.load_workspace().map_err(|e| e.to_string())?;
-    let global = match store.load_session::<Session>() {
-        Ok(Some(session)) => Scripts {
-            pre_request: session.global_pre_request_script,
-            test: session.global_test_script,
+    let settings = match store.load_session::<Session>() {
+        Ok(Some(session)) => SavedSettings {
+            global: Scripts {
+                pre_request: session.global_pre_request_script,
+                test: session.global_test_script,
+            },
+            proxy: session.proxy_settings,
         },
-        Ok(None) => Scripts::default(),
+        Ok(None) => SavedSettings::default(),
         Err(e) => {
-            eprintln!("rustman-cli: running without the app's global scripts: {e}");
-            Scripts::default()
+            eprintln!("rustman-cli: running without the app's saved session settings: {e}");
+            SavedSettings::default()
         }
     };
-    Ok((workspace, global))
+    Ok((workspace, settings))
 }
 
 fn saved_collection(ws: &Workspace, name: &str) -> Result<ImportedCollection, String> {

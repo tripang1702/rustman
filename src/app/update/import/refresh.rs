@@ -33,14 +33,15 @@ fn asked(state: &mut AppState, id: String) -> Task<Message> {
     let what = Fetch::again(source);
     let mut jobs = JobManager::default();
     let (generation, cancel) = jobs.start(JobKind::Request);
+    let task = super::fetch_source(state, what, Some(&id), cancel, move |outcome| {
+        Message::Import(ImportMsg::Refresh(RefreshMsg::Fetched { generation, outcome }))
+    });
     state.refresh = Some(SourceRefresh {
         collection_id: id,
         phase: RefreshPhase::Fetching,
         jobs,
     });
-    super::fetch_source(state, what, cancel, move |outcome| {
-        Message::Import(ImportMsg::Refresh(RefreshMsg::Fetched { generation, outcome }))
-    })
+    task
 }
 
 fn fetched(state: &mut AppState, generation: u64, outcome: Result<Fetched, String>) {

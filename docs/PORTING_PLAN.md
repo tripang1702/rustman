@@ -1103,6 +1103,28 @@ work.
 
 ## 12. Milestone 9 — Proxy UI and network settings
 
+> **Status (Dec 2026, done without PAC):** Settings → Network & TLS has a
+> global proxy mode **Off / System / Custom**, with protocol (HTTP, HTTPS,
+> SOCKS4, SOCKS5), hostname, port, optional username/password and bypass list.
+> It persists additively as `AppSession.proxy_settings` (omitted in the
+> default System mode, so older sessions and goldens stay unchanged) and
+> round-trips through the session. Each collection's Inherit / Custom / Off
+> setting resolves against the global proxy in the app, shared collection
+> runner and CLI; collection proxy passwords are stripped from git commits and
+> secrets-off exports and are restored locally on git reads. `rustman-http` pools one
+> client per resolved proxy (`ClientPool`): Off calls `no_proxy()`, System
+> reads `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY`, and Custom builds a
+> reqwest proxy (`socks` feature enabled) with optional Basic auth and bypass
+> entries; loopback hosts always connect directly, invalid custom settings
+> fail with a clear error instead of silently going direct, and SOCKS4 with
+> auth is rejected. The app applies the effective proxy to single sends,
+> collection runs, source refresh (collection override) and URL import
+> (global), and OAuth 2.0 token fetches. `rustman-cli` uses the saved global
+> proxy for saved collections and System for collection files, validates every
+> effective proxy up front, and applies collection overrides. **PAC**
+> (`FindProxyForURL` scripts) is not supported and remains deferred: it needs
+> a JS evaluator.
+
 **Bruno reference:** `get-started/configure/proxy-config.md`.
 
 ### 12.1 Current state

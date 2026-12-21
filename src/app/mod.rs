@@ -1,4 +1,3 @@
-use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -98,7 +97,8 @@ pub struct AppState {
     pub environments: Vec<AppEnvironment>,
     /// Workspace-wide variables, the lowest file scope (below collection).
     pub global_variables: std::collections::BTreeMap<String, String>,
-    pub http_client: OnceCell<reqwest::Client>,
+    /// One HTTP client per resolved proxy, built lazily and reused.
+    pub http_pool: crate::services::http::ClientPool,
     /// OAuth 2.0 tokens fetched in this run, shared by the request, collection
     /// and folder auth forms and by every send's transport.
     pub token_cache: crate::services::http::TokenCache,
@@ -198,6 +198,9 @@ pub struct AppState {
     /// (self-signed certs, HTTP/2-hostile servers, TLS-version pinning).
     /// See `services::http::TlsOptions` and issue #40.
     pub tls_options: crate::services::http::TlsOptions,
+    /// App-wide proxy configuration (Settings → Network & TLS). Collections
+    /// can inherit it or override it.
+    pub proxy_settings: crate::domain::proxy::ProxySettings,
 
     /// The session has changes not yet handed to the store.
     pub session_dirty: bool,
@@ -402,27 +405,46 @@ impl AppState {
         crate::services::storage::open(&self.data_dir).expect("the database opens")
     }
 
-    /// Lazily build the HTTP client on first use so that TLS cert loading does
-    /// not block the initial render.
-    ///
-    /// The client is cached because it owns the connection pool. It is built
-    /// from `tls_options`, so any change there must call
-    /// `invalidate_http_client` — otherwise a new setting would silently have
-    /// no effect until restart. Fails when TLS can't be set up at all, as
-    /// with a broken system certificate store.
-    pub(crate) fn http(&self) -> Result<&reqwest::Client, String> {
-        if let Some(client) = self.http_client.get() {
-            return Ok(client);
-        }
-        let client = crate::services::http::build_client_with(self.tls_options)?;
-        Ok(self.http_client.get_or_init(|| client))
+    /// The proxy every request uses unless its collection overrides it.
+    pub(crate) fn global_proxy(&self) -> crate::domain::proxy::ResolvedProxy {
+        self.proxy_settings.resolve()
     }
 
-    /// Drops the cached HTTP client so the next request picks up new
-    /// `tls_options`. Also clears the pool, which is intended: connections
-    /// negotiated under the old TLS settings must not be reused.
+    /// The effective proxy for a request in `collection_id`: the app-wide
+    /// setting, with the collection's Inherit/Custom/Off on top.
+    pub(crate) fn proxy_for_collection(
+        &self,
+        collection_id: Option<&str>,
+    ) -> crate::domain::proxy::ResolvedProxy {
+        let global = self.global_proxy();
+        match collection_id.and_then(|id| self.collections.iter().find(|c| c.id == id)) {
+            Some(collection) => collection.settings_or_default().proxy.resolve(&global),
+            None => global,
+        }
+    }
+
+    /// Lazily build the HTTP client for `proxy` on first use so TLS cert
+    /// loading does not block the initial render.
+    ///
+    /// Clients are cached in the pool because each owns its connection pool.
+    /// They are built from `tls_options` and the proxy mode, so any change
+    /// there must call `invalidate_http_client` — otherwise a new setting
+    /// would silently have no effect until restart. Fails when TLS can't be
+    /// set up at all (as with a broken system certificate store) or the proxy
+    /// configuration is invalid.
+    pub(crate) fn http_for(
+        &self,
+        proxy: &crate::domain::proxy::ResolvedProxy,
+    ) -> Result<reqwest::Client, String> {
+        self.http_pool.client_for(proxy)
+    }
+
+    /// Drops every cached HTTP client so the next request picks up new
+    /// `tls_options` or proxy settings. Also clears the connection pools,
+    /// which is intended: connections negotiated under the old settings must
+    /// not be reused.
     pub(crate) fn invalidate_http_client(&mut self) {
-        self.http_client = OnceCell::new();
+        self.http_pool = crate::services::http::ClientPool::new(self.tls_options);
     }
 
     /// Whether a code editor that's *currently on screen* has keyboard

@@ -14,7 +14,10 @@ mod sse;
 mod transport;
 pub mod websocket;
 
-pub use client::{TlsOptions, TlsPin, build_client_with, try_build_client};
+pub use client::{
+    ClientPool, TlsOptions, TlsPin, build_client_with, build_client_with_proxy, try_build_client,
+    try_build_client_with_proxy,
+};
 pub use oauth2::{TokenCache, ensure_oauth2_token, fetch_oauth2_token, token_is_fresh, token_key};
 pub use rustman_core::jwt::{make_jwt, make_jwt_at};
 pub use sse::{SseEvent, SseParser};

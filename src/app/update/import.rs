@@ -129,11 +129,13 @@ fn add(state: &mut AppState, outcome: ImportOutcome) {
 fn fetch_source(
     state: &AppState,
     what: Fetch,
+    collection_id: Option<&str>,
     cancel: CancellationToken,
     done: impl FnOnce(Result<Fetched, String>) -> Message + Send + 'static,
 ) -> Task<Message> {
-    let client = match state.http() {
-        Ok(client) => client.clone(),
+    let proxy = state.proxy_for_collection(collection_id);
+    let client = match state.http_for(&proxy) {
+        Ok(client) => client,
         Err(e) => return Task::done(done(Err(format!("Couldn't set up the HTTP client: {e}")))),
     };
     let transport = ReqwestTransport::new(client);
@@ -141,6 +143,7 @@ fn fetch_source(
     let options = SendOptions {
         timeout: state.request_timeout(),
         body_limit: crate::consts::IMPORT_FILE_LIMIT,
+        proxy,
         ..SendOptions::default()
     };
     Task::perform(

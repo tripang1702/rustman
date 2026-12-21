@@ -46,8 +46,29 @@ pub(crate) fn fetch_task(
     target: OAuth2TokenTarget,
 ) -> Task<Message> {
     let key = token_key(&auth);
-    let client = match state.http() {
-        Ok(client) => client.clone(),
+    let proxy = match &target {
+        OAuth2TokenTarget::Request(tab_id) => {
+            let collection_id = state
+                .tabs
+                .tabs
+                .iter()
+                .find(|tab| &tab.id == tab_id)
+                .and_then(|tab| {
+                    tab.saved_as
+                        .as_ref()
+                        .map(|(collection, _)| collection.clone())
+                        .or_else(|| tab.scope_collection_id.clone())
+                });
+            state.proxy_for_collection(collection_id.as_deref())
+        }
+        OAuth2TokenTarget::Collection(id) => state.proxy_for_collection(Some(id)),
+        OAuth2TokenTarget::Folder(group_id) => {
+            let collection_id = collection_of_group(state, group_id);
+            state.proxy_for_collection(collection_id.as_deref())
+        }
+    };
+    let client = match state.http_for(&proxy) {
+        Ok(client) => client,
         Err(error) => {
             return Task::done(Message::App(AppMsg::OAuth2TokenFetched {
                 target,

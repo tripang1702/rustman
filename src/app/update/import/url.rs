@@ -38,7 +38,7 @@ fn submit(state: &mut AppState) -> Task<Message> {
     form.fetching = true;
     form.error = None;
     let (generation, cancel) = form.jobs.start(JobKind::Request);
-    super::fetch_source(state, what, cancel, move |outcome| {
+    super::fetch_source(state, what, None, cancel, move |outcome| {
         Message::Import(ImportMsg::Url(UrlMsg::Fetched { generation, outcome }))
     })
 }

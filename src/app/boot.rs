@@ -173,7 +173,9 @@ pub(crate) fn load(data_dir: PathBuf) -> AppState {
         history,
         environments,
         global_variables,
-        http_client: std::cell::OnceCell::new(),
+        http_pool: crate::services::http::ClientPool::new(
+            crate::services::http::TlsOptions::default(),
+        ),
         token_cache: crate::services::http::TokenCache::default(),
         store,
         _data_lock: data_lock,
@@ -235,6 +237,7 @@ pub(crate) fn load(data_dir: PathBuf) -> AppState {
         global_pre_request_editor: iced::widget::text_editor::Content::new(),
         global_test_editor: iced::widget::text_editor::Content::new(),
         tls_options: crate::services::http::TlsOptions::default(),
+        proxy_settings: crate::domain::proxy::ProxySettings::default(),
         session_dirty: false,
         session_changed_at: std::time::Instant::now(),
         keyboard_modifiers: iced::keyboard::Modifiers::default(),

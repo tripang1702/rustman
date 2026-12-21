@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use crate::domain::environment::AppEnvironment;
 use crate::domain::headers::Headers;
 use crate::domain::model::{Request, Scripts};
+use crate::domain::proxy::ResolvedProxy;
 use crate::domain::resolved::ResolvedRequest;
 use crate::domain::response::{HttpResponse, Redirect};
 use crate::script::{
@@ -22,7 +23,7 @@ use crate::vars::VariableScope;
 pub const DEFAULT_MAX_REDIRECTS: usize = 10;
 
 /// How a request is sent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendOptions {
     /// For the whole exchange, from connecting to the body's last byte.
     pub timeout: Duration,
@@ -37,6 +38,9 @@ pub struct SendOptions {
     pub max_redirects: usize,
     /// Percent-encode the URL before sending (Bruno's `encodeUrl`).
     pub encode_url: bool,
+    /// Which proxy this request goes through, after collection and global
+    /// settings have been resolved.
+    pub proxy: ResolvedProxy,
 }
 
 impl Default for SendOptions {
@@ -47,6 +51,7 @@ impl Default for SendOptions {
             follow_redirects: true,
             max_redirects: DEFAULT_MAX_REDIRECTS,
             encode_url: false,
+            proxy: ResolvedProxy::System,
         }
     }
 }
@@ -178,7 +183,7 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
 
     /// Sends `request` with this runner's options.
     pub async fn execute(&self, request: ResolvedRequest<'_>) -> Execution {
-        self.execute_with(request, self.options).await
+        self.execute_with(request, self.options.clone()).await
     }
 
     /// Sends `request` with `options` instead of this runner's own: the
@@ -200,7 +205,7 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
     /// The options `request` is sent with: this runner's defaults, with the
     /// request's own timeout, redirect and encoding settings on top.
     pub fn options_for(&self, request: &Request) -> SendOptions {
-        request_options(self.options, request)
+        request_options(self.options.clone(), request)
     }
 
     /// Runs `request` the whole way: the pre-request scripts (`global`'s,
@@ -287,7 +292,10 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
                 skipped: true,
             };
         }
-        let options = self.options_for(&request);
+        let mut options = self.options_for(&request);
+        if let Some(proxy) = collection.proxy {
+            options.proxy = proxy.clone();
+        }
         let sent = request.resolve_in(&with_env(scope, env.as_deref()));
         let response = HttpResponse::from(self.execute_with(sent, options).await);
         let tests = run_tests_with_collection_in(
@@ -313,12 +321,14 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
     }
 }
 
-/// The collection-level scripts a request runs around it.
+/// The collection-level scripts a request runs around it, and the proxy it
+/// resolves to when the collection overrides the app-wide setting.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CollectionScripts<'a> {
     pub pre_request: &'a str,
     pub post_response: &'a str,
     pub tests: &'a str,
+    pub proxy: Option<&'a ResolvedProxy>,
 }
 
 /// A request run with its scripts.
@@ -433,7 +443,7 @@ mod tests {
             _: ResolvedRequest<'_>,
             options: &SendOptions,
         ) -> impl Future<Output = Result<Response, TransportError>> + Send {
-            self.seen.lock().unwrap().push(*options);
+            self.seen.lock().unwrap().push(options.clone());
             ready(Ok(Response {
                 status: 200,
                 reason: "OK".to_owned(),
@@ -476,6 +486,29 @@ mod tests {
     }
 
     #[test]
+    fn a_collection_proxy_overrides_the_runner_s_proxy() {
+        let spy = OptionsSpy {
+            seen: Mutex::new(Vec::new()),
+        };
+        let runner = Runner::new(spy, SendOptions::default());
+        let proxy = ResolvedProxy::Off;
+        let mut request: Request = SavedRequest::new_in("c".into(), "r".into()).into();
+        request.url = "x.io/a".into();
+        block_on(runner.run_with_collection_in(
+            &FakeHost::default(),
+            &Scripts::default(),
+            CollectionScripts {
+                proxy: Some(&proxy),
+                ..CollectionScripts::default()
+            },
+            request,
+            &VariableScope::empty(),
+            None,
+        ));
+        assert_eq!(runner.transport.seen.lock().unwrap()[0].proxy, proxy);
+    }
+
+    #[test]
     fn a_run_without_request_settings_uses_the_runner_s() {
         let spy = OptionsSpy {
             seen: Mutex::new(Vec::new()),
@@ -484,7 +517,7 @@ mod tests {
             timeout: Duration::from_secs(45),
             ..SendOptions::default()
         };
-        let runner = Runner::new(spy, base);
+        let runner = Runner::new(spy, base.clone());
         let mut request: Request = SavedRequest::new_in("c".into(), "r".into()).into();
         request.url = "x.io/a".into();
         block_on(runner.run(&FakeHost::default(), &Scripts::default(), request, None));
@@ -705,7 +738,7 @@ mod tests {
         let base = SendOptions::default();
         let mut request = Request::from(SavedRequest::new_in("c".into(), "r".into()));
         assert_eq!(
-            request_options(base, &request),
+            request_options(base.clone(), &request),
             base,
             "nothing set: defaults"
         );
@@ -715,7 +748,7 @@ mod tests {
         request.max_redirects = Some(2);
         request.encode_url = Some(true);
         assert_eq!(
-            request_options(base, &request),
+            request_options(base.clone(), &request),
             SendOptions {
                 timeout: Duration::from_millis(5_000),
                 follow_redirects: false,
@@ -734,12 +767,12 @@ mod tests {
         };
         let mut request = Request::from(SavedRequest::new_in("c".into(), "r".into()));
         assert_eq!(
-            request_options(base, &request).timeout,
+            request_options(base.clone(), &request).timeout,
             Duration::from_secs(45)
         );
         request.timeout_ms = Some(1_500);
         assert_eq!(
-            request_options(base, &request).timeout,
+            request_options(base.clone(), &request).timeout,
             Duration::from_millis(1_500)
         );
     }

@@ -345,6 +345,11 @@ fn start_run(state: &mut AppState) -> Task<Message> {
         pre_request: state.global_pre_request_editor.text(),
         test: state.global_test_editor.text(),
     };
+    let global_proxy = state.proxy_settings.resolve();
+    let effective_proxy = collection.settings_or_default().proxy.resolve(&global_proxy);
+    if let Err(error) = state.http_for(&effective_proxy) {
+        return fail(state, format!("Couldn't set up the HTTP client: {error}"));
+    }
     let plan = RunPlan {
         collections: vec![imported],
         requests,
@@ -358,6 +363,7 @@ fn start_run(state: &mut AppState) -> Task<Message> {
         concurrency,
         tags: parse_tag_list(&state.runner.tags),
         exclude_tags: parse_tag_list(&state.runner.exclude_tags),
+        global_proxy,
     };
     let matched = plan.selected_requests().len();
     if matched == 0 {
@@ -365,12 +371,7 @@ fn start_run(state: &mut AppState) -> Task<Message> {
     }
     let planned_total = matched * plan.iterations();
 
-    let client = match state.http() {
-        Ok(client) => client.clone(),
-        Err(error) => {
-            return fail(state, format!("Couldn't set up the HTTP client: {error}"));
-        }
-    };
+    let pool = state.http_pool.clone();
     let timeout = state.request_timeout();
     let token_cache = state.token_cache.clone();
 
@@ -383,7 +384,7 @@ fn start_run(state: &mut AppState) -> Task<Message> {
     let mut env = env;
     Task::perform(
         async move {
-            let transport = ReqwestTransport::with_token_cache(client, token_cache);
+            let transport = ReqwestTransport::with_pool_and_token_cache(pool, token_cache);
             let runner = Runner::new(
                 transport,
                 SendOptions {
