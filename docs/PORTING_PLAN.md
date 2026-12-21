@@ -825,6 +825,24 @@ being run.
   the WebSocket subscription).
 - CLI/runner: skip SSE requests during collection runs (Bruno does the same).
 
+**Status: done (Dec 2026).** `Headers::is_event_stream` /
+`accepts_event_stream` in `rustman-core` detect response `Content-Type` and
+explicit request `Accept` (ignoring parameters/case, excluding `q=0` and
+wildcards). `ReqwestTransport::open` returns an open `SseStream` for event
+stream responses; `SseParser` handles incremental UTF-8/chunked `data`,
+`event` and `id` fields (CR/LF/CRLF, BOM, comments), and `sse::stream`
+forwards parsed events over `mpsc` until EOF, read error, or receiver drop.
+The timeout covers the handshake and redirects but does not cut off the open
+stream; `HttpTransport::send` refuses event streams instead of hanging. The
+app renders the headers immediately, keeps Send as Cancel/Esc while the
+stream is active, appends events live to Response Body and the paged viewer
+(search included), shows read errors inline, and stops on EOF/error/abort;
+SSE state is transient and ignored by session snapshots. Collection runs
+skip requests whose effective headers (including collection headers) accept
+`text/event-stream` before sending (pre-request scripts still run so they
+can shape `Accept`), reporting them as skipped rather than failed. Test
+scripts do not run for skipped requests.
+
 ### 8.2 gRPC
 
 **Bruno reference:** `send-requests/grpc/*.md`.

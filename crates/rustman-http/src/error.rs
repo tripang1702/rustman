@@ -35,6 +35,16 @@ pub(crate) enum SendError {
         "Refused a redirect from HTTPS to plain HTTP, which would expose the request's headers, auth or body"
     )]
     InsecureRedirect,
+    #[error("Request timed out: operation timed out")]
+    Timeout,
+    #[error("Response is an event stream (SSE), which can't be read in a collection run")]
+    EventStream,
+}
+
+/// The user-facing message for a reqwest error: its category and deepest
+/// cause, without reqwest's URL-echoing wrapper.
+pub(crate) fn describe(e: &reqwest::Error) -> String {
+    format!("{}: {}", category(e), root_cause(e))
 }
 
 fn category(e: &reqwest::Error) -> &'static str {

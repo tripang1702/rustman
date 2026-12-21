@@ -7,6 +7,7 @@ pub enum Message {
     Request(RequestMsg),
     Response(ResponseMsg),
     WebSocket(WsMsg),
+    Sse(SseMsg),
     Palette(PaletteMsg),
     SaveDialog(SaveDialogMsg),
     Git(GitMsg),
@@ -680,6 +681,29 @@ pub enum WsMsg {
     },
 }
 
+// ── Server-Sent Events ────────────────────────────────────────────────────────
+
+/// Events from a tab's live SSE response stream. Each carries the tab it
+/// belongs to and the request generation that opened it, so a stream from a
+/// background tab or an earlier send never touches another response.
+#[derive(Debug, Clone)]
+pub enum SseMsg {
+    Event {
+        tab_id: String,
+        generation: u64,
+        event: crate::services::http::SseEvent,
+    },
+    Error {
+        tab_id: String,
+        generation: u64,
+        error: String,
+    },
+    Closed {
+        tab_id: String,
+        generation: u64,
+    },
+}
+
 // ── Git panel ─────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
@@ -928,6 +952,13 @@ pub enum AppMsg {
     HttpResponse {
         generation: u64,
         result: Box<HttpResult>,
+    },
+    /// Headers of a `text/event-stream` response arrived; events follow over
+    /// `Message::Sse`.
+    SseOpened {
+        generation: u64,
+        tab_id: String,
+        response: Box<crate::domain::response::HttpResponse>,
     },
     /// Open a URL or a folder in the system's default app.
     OpenUrl(String),

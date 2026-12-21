@@ -19,6 +19,9 @@ pub(crate) struct Outcome {
     pub(crate) error: Option<String>,
     pub(crate) tests: Vec<TestOutcome>,
     pub(crate) passed: bool,
+    /// The request was not sent: collection runs skip SSE requests.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) skipped: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -32,6 +35,7 @@ impl Outcome {
     /// is 400 or more, or one of its tests failed. The URL's credentials are
     /// masked.
     pub(crate) fn new(name: &str, run: Run) -> Self {
+        let skipped = run.skipped;
         let response = run.response.unwrap_or_default();
         let error = response.error.or(run.pre_request.error).or(run.tests.error);
         let tests: Vec<TestOutcome> = run
@@ -50,9 +54,11 @@ impl Outcome {
             status: response.status,
             duration_ms: response.duration_ms,
             size: response.body_size,
-            passed: error.is_none() && response.status < 400 && tests.iter().all(|t| t.passed),
+            passed: skipped
+                || (error.is_none() && response.status < 400 && tests.iter().all(|t| t.passed)),
             error,
             tests,
+            skipped,
         }
     }
 }
@@ -60,6 +66,13 @@ impl Outcome {
 /// `STATUS  TIME  SIZE  METHOD NAME`, the error after it if any, then a line
 /// per failed test.
 pub(crate) fn line(out: &mut impl Write, outcome: &Outcome) -> io::Result<()> {
+    if outcome.skipped {
+        return writeln!(
+            out,
+            "{:<6} {:>8}  {:>9}  {} {}  skipped (SSE)",
+            "SKIP", "-", "-", outcome.method, outcome.name
+        );
+    }
     let (status, time, size) = if outcome.status == 0 {
         ("ERR".to_owned(), "-".to_owned(), "-".to_owned())
     } else {
@@ -86,12 +99,21 @@ pub(crate) fn line(out: &mut impl Write, outcome: &Outcome) -> io::Result<()> {
 
 pub(crate) fn summary(out: &mut impl Write, outcomes: &[Outcome]) -> io::Result<()> {
     let failed = failures(outcomes);
+    let skipped = skipped(outcomes);
     let noun = if outcomes.len() == 1 {
         "request"
     } else {
         "requests"
     };
-    writeln!(out, "\n{} {noun}, {failed} failed", outcomes.len())
+    if skipped == 0 {
+        writeln!(out, "\n{} {noun}, {failed} failed", outcomes.len())
+    } else {
+        writeln!(
+            out,
+            "\n{} {noun}, {skipped} skipped, {failed} failed",
+            outcomes.len()
+        )
+    }
 }
 
 pub(crate) fn json(out: &mut impl Write, outcomes: &[Outcome]) -> io::Result<()> {
@@ -100,11 +122,13 @@ pub(crate) fn json(out: &mut impl Write, outcomes: &[Outcome]) -> io::Result<()>
         requests: &'a [Outcome],
         total: usize,
         failed: usize,
+        skipped: usize,
     }
     let report = Report {
         requests: outcomes,
         total: outcomes.len(),
         failed: failures(outcomes),
+        skipped: skipped(outcomes),
     };
     serde_json::to_writer_pretty(&mut *out, &report)?;
     writeln!(out)
@@ -112,6 +136,10 @@ pub(crate) fn json(out: &mut impl Write, outcomes: &[Outcome]) -> io::Result<()>
 
 pub(crate) fn failures(outcomes: &[Outcome]) -> usize {
     outcomes.iter().filter(|o| !o.passed).count()
+}
+
+pub(crate) fn skipped(outcomes: &[Outcome]) -> usize {
+    outcomes.iter().filter(|o| o.skipped).count()
 }
 
 #[cfg(test)]
@@ -145,6 +173,7 @@ mod tests {
                     .collect(),
                 ..ScriptsOutcome::default()
             },
+            skipped: false,
         };
         Outcome::new("List items", run)
     }
@@ -185,5 +214,31 @@ mod tests {
             printed(|out| summary(out, &outcomes)),
             "\n5 requests, 3 failed\n"
         );
+    }
+
+    #[test]
+    fn skipped_requests_print_skip_lines_and_do_not_fail_the_run() {
+        let mut skipped_outcome = outcome(0, None, &[]);
+        skipped_outcome.skipped = true;
+        skipped_outcome.passed = true;
+        let outcomes = [skipped_outcome, outcome(200, None, &[])];
+        assert_eq!(failures(&outcomes), 0);
+        assert_eq!(skipped(&outcomes), 1);
+        assert_eq!(
+            printed(|out| line(out, &outcomes[0])),
+            "SKIP          -          -  GET List items  skipped (SSE)\n"
+        );
+        assert_eq!(
+            printed(|out| summary(out, &outcomes)),
+            "\n2 requests, 1 skipped, 0 failed\n"
+        );
+        let json = printed(|out| json(out, &outcomes));
+        let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            (report["total"].as_u64(), report["skipped"].as_u64()),
+            (Some(2), Some(1))
+        );
+        assert_eq!(report["requests"][0]["skipped"], true);
+        assert!(report["requests"][1].get("skipped").is_none());
     }
 }

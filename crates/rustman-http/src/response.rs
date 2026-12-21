@@ -42,16 +42,19 @@ impl Encoding {
     }
 }
 
+/// The response headers as received, duplicates kept.
+pub(crate) fn headers(map: &HeaderMap) -> Headers {
+    map.iter()
+        .map(|(name, value)| (name.as_str(), String::from_utf8_lossy(value.as_bytes())))
+        .collect()
+}
+
 /// Reads the response, decoding the body and keeping at most `limit` bytes of
 /// it. Reading stops just past the limit, so a small body that decodes to
 /// gigabytes is never held whole. The headers are kept as received.
 pub(crate) async fn read(response: reqwest::Response, limit: usize) -> Result<Response, SendError> {
     let status = response.status();
-    let headers: Headers = response
-        .headers()
-        .iter()
-        .map(|(name, value)| (name.as_str(), String::from_utf8_lossy(value.as_bytes())))
-        .collect();
+    let headers = headers(response.headers());
     let (mut body, size) = match Encoding::of(response.headers()) {
         None => read_plain(response, limit).await?,
         Some(encoding) => read_decoded(response, encoding, limit).await?,

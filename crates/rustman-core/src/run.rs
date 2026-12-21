@@ -235,8 +235,10 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
             scope,
             env.as_deref_mut(),
         );
-        let sent = request.resolve_in(&with_env(scope, env.as_deref()));
-        let url = sent.full_url();
+        let (url, accepts_events) = {
+            let sent = request.resolve_in(&with_env(scope, env.as_deref()));
+            (sent.full_url(), sent.headers.accepts_event_stream())
+        };
         if pre_request.error.is_some() {
             return Run {
                 request,
@@ -244,9 +246,21 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
                 pre_request,
                 response: None,
                 tests: ScriptsOutcome::default(),
+                skipped: false,
+            };
+        }
+        if accepts_events {
+            return Run {
+                request,
+                url,
+                pre_request,
+                response: None,
+                tests: ScriptsOutcome::default(),
+                skipped: true,
             };
         }
         let options = self.options_for(&request);
+        let sent = request.resolve_in(&with_env(scope, env.as_deref()));
         let response = HttpResponse::from(self.execute_with(sent, options).await);
         let tests = run_tests_in(host, &global.test, &request, &response, scope, env);
         Run {
@@ -255,6 +269,7 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
             pre_request,
             response: Some(response),
             tests,
+            skipped: false,
         }
     }
 }
@@ -271,6 +286,9 @@ pub struct Run {
     /// `None` when a pre-request script failed, so nothing was sent.
     pub response: Option<HttpResponse>,
     pub tests: ScriptsOutcome,
+    /// The request accepts `text/event-stream`, so it was skipped instead of
+    /// sent: an SSE response stays open and has no end to wait for.
+    pub skipped: bool,
 }
 
 impl From<Execution> for HttpResponse {
@@ -711,10 +729,87 @@ mod tests {
 
         assert!(runner.transport.sent.borrow().is_empty());
         assert!(run.response.is_none());
+        assert!(!run.skipped);
         assert_eq!(
             run.pre_request.error.as_deref(),
             Some("Pre-request script error: line 1: boom")
         );
         assert_eq!(run.tests, ScriptsOutcome::default());
+    }
+
+    #[test]
+    fn event_stream_requests_are_skipped_without_sending() {
+        let runner = scripted_runner();
+        let host = FakeHost {
+            effects: vec![(
+                "own test",
+                vec![Effect::Test {
+                    name: "never".into(),
+                    passed: false,
+                }],
+            )],
+            ..FakeHost::default()
+        };
+        let mut request: Request = SavedRequest::new_in("c".into(), "r".into()).into();
+        request.url = "x.io/events".into();
+        request.headers = vec![crate::domain::request::KeyValue {
+            id: "h".into(),
+            key: "Accept".into(),
+            value: "application/json, text/event-stream".into(),
+            enabled: true,
+        }];
+        request.scripts.test = "own test".into();
+
+        let run = block_on(runner.run(&host, &Scripts::default(), request, None));
+
+        assert!(run.skipped);
+        assert!(run.response.is_none());
+        assert!(
+            run.tests.tests.is_empty(),
+            "tests don't run without a response"
+        );
+        assert!(runner.transport.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_pre_request_script_that_asks_for_an_event_stream_is_skipped_too() {
+        let runner = scripted_runner();
+        let host = FakeHost {
+            effects: vec![("pre", vec![set_header("Accept", "text/event-stream")])],
+            ..FakeHost::default()
+        };
+        let mut request: Request = SavedRequest::new_in("c".into(), "r".into()).into();
+        request.url = "x.io/events".into();
+        request.scripts.pre_request = "pre".into();
+
+        let run = block_on(runner.run(&host, &Scripts::default(), request, None));
+
+        assert!(run.skipped);
+        assert!(runner.transport.sent.borrow().is_empty());
+        assert!(
+            run.pre_request
+                .headers
+                .iter()
+                .any(|(name, value)| { name == "Accept" && value == "text/event-stream" })
+        );
+    }
+
+    #[test]
+    fn an_accept_header_without_event_stream_still_sends() {
+        let runner = scripted_runner();
+        let mut request: Request = SavedRequest::new_in("c".into(), "r".into()).into();
+        request.url = "x.io/a".into();
+        request.headers = vec![crate::domain::request::KeyValue {
+            id: "h".into(),
+            key: "Accept".into(),
+            value: "text/event-stream; q=0, application/json".into(),
+            enabled: true,
+        }];
+
+        let run = block_on(runner.run(&FakeHost::default(), &Scripts::default(), request, None));
+
+        assert!(!run.skipped);
+        assert!(run.response.is_some());
+        assert_eq!(*runner.transport.sent.borrow(), ["https://x.io/a"]);
     }
 }

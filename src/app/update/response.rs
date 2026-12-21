@@ -208,7 +208,7 @@ pub(super) fn handle(state: &mut AppState, msg: ResponseMsg) -> Task<Message> {
         }
         ResponseMsg::SearchOpen => {
             let tab = state.tabs.active_tab_mut();
-            if tab.is_loading || tab.response.as_ref().is_none_or(|r| r.error.is_some()) {
+            if tab.response.as_ref().is_none_or(|r| r.error.is_some()) {
                 return Task::none();
             }
             tab.active_response_tab = ResponseTab::Body;

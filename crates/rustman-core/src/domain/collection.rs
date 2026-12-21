@@ -51,6 +51,27 @@ pub struct CollectionSettings {
     pub request_settings: CollectionRequestSettings,
 }
 
+/// Adds the enabled headers from `collection` that `headers` doesn't already
+/// set, case-insensitively. A request's own enabled header wins over the
+/// collection's.
+pub fn merge_collection_headers(headers: &mut Vec<KeyValue>, collection: &[KeyValue]) {
+    for header in collection {
+        let key = header.key.trim();
+        let already_sent = headers
+            .iter()
+            .any(|h| h.enabled && h.key.eq_ignore_ascii_case(key));
+        if !header.enabled || key.is_empty() || already_sent {
+            continue;
+        }
+        headers.push(KeyValue {
+            id: uuid::Uuid::new_v4().to_string(),
+            key: key.to_owned(),
+            value: header.value.clone(),
+            enabled: true,
+        });
+    }
+}
+
 impl CollectionSettings {
     /// Whether nothing has been configured, so the field can be omitted.
     pub fn is_empty(&self) -> bool {
@@ -706,7 +727,48 @@ impl SavedRequest {
 
 #[cfg(test)]
 mod tests {
-    use super::is_valid_collection_id;
+    use super::{KeyValue, is_valid_collection_id, merge_collection_headers};
+
+    fn row(key: &str, value: &str, enabled: bool) -> KeyValue {
+        KeyValue {
+            id: key.to_owned(),
+            key: key.to_owned(),
+            value: value.to_owned(),
+            enabled,
+        }
+    }
+
+    #[test]
+    fn collection_headers_fill_in_missing_names_and_the_request_wins() {
+        let mut headers = vec![
+            row("Accept", "application/json", true),
+            row("X-Off", "request", false),
+            row("X-Col", "request", false),
+        ];
+        let collection = [
+            row("accept", "text/event-stream", true),
+            row("X-Col", "collection", true),
+            row("X-Off", "collection", true),
+            row("", "blank", true),
+            row("X-Disabled", "dropped", false),
+            row("X-New", "added", true),
+        ];
+        merge_collection_headers(&mut headers, &collection);
+        let kept: Vec<(&str, &str)> = headers
+            .iter()
+            .filter(|h| h.enabled && !h.key.is_empty())
+            .map(|h| (h.key.as_str(), h.value.as_str()))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("Accept", "application/json"),
+                ("X-Col", "collection"),
+                ("X-Off", "collection"),
+                ("X-New", "added"),
+            ]
+        );
+    }
 
     #[test]
     fn collection_ids_are_safe_file_names() {

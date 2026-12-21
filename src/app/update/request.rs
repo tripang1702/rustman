@@ -1310,6 +1310,7 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
         }
         RequestMsg::Abort => {
             tab.jobs.cancel(JobKind::Request);
+            tab.sse.stop();
             tab.is_loading = false;
         }
         RequestMsg::CommentToggle => return toggle_comments(tab),

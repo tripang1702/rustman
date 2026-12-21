@@ -130,15 +130,17 @@ fn run(options: &RunOptions) -> Result<usize, String> {
             .iter()
             .find(|c| c.collection.id == saved.collection_id)
             .expect("request came from one of loaded.collections");
-        // Inherited auth resolves request, nearest folder first, then the
-        // collection — the same chain the app resolves on send.
+        // Collection headers and inherited auth resolve the same way the app
+        // resolves them on send: request headers win, and auth walks from the
+        // request through the nearest folder to the collection.
+        let settings = collection.collection.settings_or_default();
+        rustman_core::domain::collection::merge_collection_headers(
+            &mut request.headers,
+            &settings.headers,
+        );
         let chain = collection.folder_auth_chain(saved);
         let folder_refs: Vec<&_> = chain.iter().collect();
-        let collection_auth = collection
-            .collection
-            .settings_or_default()
-            .auth
-            .to_auth_settings();
+        let collection_auth = settings.auth.to_auth_settings();
         request.auth = rustman_core::domain::model::resolve_auth_settings(
             &request.auth,
             &folder_refs,

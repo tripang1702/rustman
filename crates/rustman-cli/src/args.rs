@@ -23,10 +23,11 @@ Options:
   -h, --help         Print this help
   -V, --version      Print the version
 
-Variables that scripts set carry over to the requests after them. A request
-fails when no response came back, its status is 400 or more, or a test
-failed. Exit status: 0 when no request failed, 1 when one did, 2 when
-nothing could be run.";
+Variables that scripts set carry over to the requests after them. Requests
+that ask for an event stream (Accept: text/event-stream) are skipped, since
+a stream has no end to wait for. A request fails when no response came back,
+its status is 400 or more, or a test failed. Exit status: 0 when no request
+failed, 1 when one did, 2 when nothing could be run.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Command {

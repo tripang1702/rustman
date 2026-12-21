@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
-use rustman_core::domain::collection::{Collection, SavedRequest};
+use rustman_core::domain::collection::{Collection, CollectionSettings, SavedRequest};
 use rustman_core::domain::environment::{AppEnvironment, EnvVariable};
 use rustman_core::domain::group::ImportedCollection;
 use rustman_core::domain::request::{HttpMethod, KeyValue};
@@ -372,6 +372,98 @@ fn every_saved_scope_resolves_and_the_nearest_layer_wins() {
         lower.contains("x-over: cli\r\n"),
         "--var is the runtime override: {wire}"
     );
+}
+
+#[test]
+fn event_stream_requests_are_skipped_and_never_sent() {
+    let dir = TempDir::new("cli-sse");
+    let (collection, _) = collection();
+    let mut events = request(&collection, "Events", "/events", 0);
+    events.headers.push(header("Accept", "text/event-stream"));
+    let healthy = request(&collection, "Healthy", "/ok", 1);
+    let path = dir.path().join("sse.json");
+    let file = ImportedCollection {
+        collection,
+        requests: vec![events, healthy],
+        groups: Vec::new(),
+    };
+    std::fs::write(&path, native_export(&file, ExportOptions::default())).unwrap();
+    let (base, server) = serve();
+
+    let output = cli(&[
+        "run",
+        &path.to_string_lossy(),
+        "--var",
+        &format!("base={base}"),
+    ]);
+
+    let heads = heads(&server);
+    assert_eq!(heads.len(), 1, "the SSE request never reached the server");
+    assert!(heads[0].starts_with("GET /ok "), "{heads:?}");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let printed = stdout(&output);
+    assert!(
+        printed.lines().any(|l| l.starts_with("SKIP")
+            && l.contains("GET Events")
+            && l.contains("skipped (SSE)")),
+        "{printed}"
+    );
+    assert!(printed.contains("GET Healthy"), "{printed}");
+    assert!(
+        printed.ends_with("2 requests, 1 skipped, 0 failed\n"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn a_collection_event_stream_accept_header_skips_unless_the_request_overrides_it() {
+    let dir = TempDir::new("cli-sse-collection");
+    let (mut collection, _) = collection();
+    collection.settings = Some(Box::new(CollectionSettings {
+        headers: vec![header("Accept", "text/event-stream")],
+        ..CollectionSettings::default()
+    }));
+    let inherited = request(&collection, "Events", "/events", 0);
+    let mut json = request(&collection, "Json", "/ok", 1);
+    json.headers.push(header("accept", "application/json"));
+    let path = dir.path().join("sse-collection.json");
+    let file = ImportedCollection {
+        collection,
+        requests: vec![inherited, json],
+        groups: Vec::new(),
+    };
+    std::fs::write(&path, native_export(&file, ExportOptions::default())).unwrap();
+    let (base, server) = serve();
+
+    let output = cli(&[
+        "run",
+        &path.to_string_lossy(),
+        "--json",
+        "--var",
+        &format!("base={base}"),
+    ]);
+
+    let heads = heads(&server);
+    assert_eq!(heads.len(), 1);
+    assert!(
+        heads[0]
+            .to_ascii_lowercase()
+            .contains("accept: application/json"),
+        "{heads:?}"
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        (
+            report["total"].as_u64(),
+            report["skipped"].as_u64(),
+            report["failed"].as_u64()
+        ),
+        (Some(2), Some(1), Some(0))
+    );
+    assert_eq!(report["requests"][0]["skipped"], true);
+    assert_eq!(report["requests"][1]["skipped"], serde_json::Value::Null);
+    assert_eq!(report["requests"][1]["status"], 200);
 }
 
 #[test]

@@ -72,6 +72,26 @@ fn nothing_left_to_write(state: &AppState) -> bool {
 
 pub(super) fn handle(state: &mut AppState, msg: AppMsg) -> Task<Message> {
     match msg {
+        AppMsg::SseOpened {
+            generation,
+            tab_id,
+            response,
+        } => {
+            let timeout_ms = u64::try_from(state.request_timeout().as_millis()).unwrap_or(u64::MAX);
+            let Some(tab) = state.tabs.get_mut(&tab_id) else {
+                return Task::none();
+            };
+            if !tab.jobs.is_current(JobKind::Request, generation)
+                || tab.sse.generation != generation
+            {
+                return Task::none();
+            }
+            tab.jobs.cancel(JobKind::Parse);
+            tab.sse.active = true;
+            tab.is_loading = true;
+            tab.start_sse_response(*response, timeout_ms);
+            return Task::none();
+        }
         AppMsg::HttpResponse { generation, result } => {
             let HttpResult { tab_id, env_id, request, response } = *result;
             let timeout_ms = u64::try_from(state.request_timeout().as_millis()).unwrap_or(u64::MAX);
@@ -81,6 +101,7 @@ pub(super) fn handle(state: &mut AppState, msg: AppMsg) -> Task<Message> {
             if !tab.jobs.is_current(JobKind::Request, generation) {
                 return Task::none();
             }
+            tab.sse.stop();
             tab.is_loading = false;
             tab.viewer_processing = true;
             let (status, duration_ms) = (response.status, response.duration_ms);

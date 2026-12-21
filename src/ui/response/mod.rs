@@ -18,7 +18,7 @@ pub mod tests;
 
 /// The whole pane: response tabs only once there is a response to show.
 pub fn pane<'a>(tab: &'a RequestTabState, t: &'a Tokens) -> Element<'a, Message> {
-    if tab.is_loading {
+    if tab.is_loading && tab.response.is_none() {
         return states::loading(tab, t);
     }
     if tab.response.is_none() {

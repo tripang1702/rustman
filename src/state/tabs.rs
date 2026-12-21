@@ -25,6 +25,59 @@ pub struct WsState {
     pub outgoing_tx: Option<mpsc::Sender<String>>,
 }
 
+pub type SseReceiver = mpsc::Receiver<Result<crate::services::http::SseEvent, String>>;
+pub type SseReceiverSlot = std::sync::Arc<std::sync::Mutex<Option<SseReceiver>>>;
+
+fn new_sse_slot() -> SseReceiverSlot {
+    std::sync::Arc::new(std::sync::Mutex::new(None))
+}
+
+/// State for an SSE response streaming into the tab's Response Body. The
+/// send task parks the event receiver in `receiver` when the headers arrive;
+/// the subscription takes it over. Transient: never part of the session.
+#[derive(Debug)]
+pub struct SseState {
+    pub active: bool,
+    /// The `JobKind::Request` generation the open stream belongs to, so late
+    /// messages from a replaced or cancelled stream are ignored.
+    pub generation: u64,
+    receiver: SseReceiverSlot,
+}
+
+impl Default for SseState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            generation: 0,
+            receiver: new_sse_slot(),
+        }
+    }
+}
+
+impl SseState {
+    /// A new send starts: stop any previous stream and give this generation
+    /// an empty receiver slot. The send task fills it if the response is an
+    /// event stream.
+    pub fn begin(&mut self, generation: u64) {
+        self.active = false;
+        self.generation = generation;
+        self.receiver = new_sse_slot();
+    }
+
+    pub fn receiver_slot(&self) -> SseReceiverSlot {
+        self.receiver.clone()
+    }
+
+    /// Stop the stream, dropping a receiver the subscription hasn't taken
+    /// yet (the subscription itself unsubscribes once `active` is false).
+    pub fn stop(&mut self) {
+        self.active = false;
+        if let Ok(mut slot) = self.receiver.lock() {
+            *slot = None;
+        }
+    }
+}
+
 /// Messages a WebSocket feed keeps, the oldest dropped first. Each keeps at
 /// most [`PREVIEW_BYTES`] of its text, so a busy socket stays under a few
 /// megabytes.
@@ -276,6 +329,7 @@ pub struct RequestTabState {
     /// performed on it.
     pub console_editor: text_editor::Content,
     pub ws: WsState,
+    pub sse: SseState,
     pub saved_as: Option<(String, String)>,
     pub jobs: JobManager,
     pub undo: Vec<EditSnapshot>,
@@ -720,6 +774,7 @@ impl RequestTabState {
             active_request_tab: crate::message::RequestTab::Params,
             active_response_tab: crate::message::ResponseTab::Body,
             ws: WsState::default(),
+            sse: SseState::default(),
             response: None,
             response_view: None,
             sent: None,
@@ -1023,6 +1078,89 @@ impl RequestTabState {
         self.console_editor = text_editor::Content::with_text(&super::console::shown_text(&self.script_logs));
     }
 
+    /// Show the headers of an SSE response; its body will arrive as events
+    /// appended through [`Self::append_sse_text`].
+    pub fn start_sse_response(&mut self, resp: HttpResponse, timeout_ms: u64) {
+        self.set_response(resp, timeout_ms);
+        self.set_viewer_content(String::new(), false);
+        self.html_fallback_text = None;
+        self.viewer_processing = false;
+        self.response_preview = ResponsePreview::None;
+    }
+
+    /// Append streamed SSE text to the response body and the viewer without
+    /// rebuilding the whole viewer. A reader on the last page follows the
+    /// tail; one reading an earlier page stays there.
+    pub fn append_sse_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(resp) = self.response.as_mut() {
+            resp.body.push_str(text);
+            resp.body_size = resp.body.len();
+        }
+        let was_on_last = self.viewer_page + 1 >= self.viewer_page_count();
+        let old_page = self.viewer_page;
+        let old_span = self.viewer_page_span();
+        self.viewer_full.push_str(text);
+        self.extend_viewer_pages();
+        let last_page = self.viewer_page_count() - 1;
+        let page = if was_on_last {
+            last_page
+        } else {
+            old_page.min(last_page)
+        };
+        let new_span = self.page_span(page);
+        if page != old_page || new_span != old_span {
+            self.show_viewer_page(page);
+        } else if self.viewer_page_count() > 1 {
+            self.response_truncated_bytes = Some(self.viewer_full.len());
+        }
+        self.viewer_search.content_changed(&self.viewer_full);
+        let elapsed = self
+            .sent
+            .as_ref()
+            .map_or_else(Default::default, |s| s.started.elapsed());
+        if let Some(resp) = self.response.as_ref() {
+            self.response_view = Some(ResponseView::of(resp, self.sent.as_ref(), elapsed, 0));
+        }
+    }
+
+    /// Extend `viewer_page_starts` after text was appended to `viewer_full`.
+    /// Earlier page boundaries don't move; only the last page can grow and
+    /// new pages can follow it.
+    fn extend_viewer_pages(&mut self) {
+        if self.viewer_page_starts.is_empty() {
+            self.viewer_page_starts.push(0);
+        }
+        let mut start = *self
+            .viewer_page_starts
+            .last()
+            .expect("viewer page starts is non-empty");
+        loop {
+            let end = page_end(&self.viewer_full, start);
+            if end >= self.viewer_full.len() {
+                break;
+            }
+            self.viewer_page_starts.push(end);
+            start = end;
+        }
+    }
+
+    fn page_span(&self, page: usize) -> (usize, usize) {
+        let start = self
+            .viewer_page_starts
+            .get(page)
+            .copied()
+            .unwrap_or(0);
+        let end = self
+            .viewer_page_starts
+            .get(page + 1)
+            .copied()
+            .unwrap_or(self.viewer_full.len());
+        (start, end.min(self.viewer_full.len()))
+    }
+
     pub fn set_viewer_content(&mut self, text: String, is_json: bool) {
         // Very large bodies must not go into the editor verbatim.
         //
@@ -1050,17 +1188,7 @@ impl RequestTabState {
     /// Byte range of the page the editor is currently showing, for "showing
     /// A of B" notes. Always within `viewer_full`.
     pub fn viewer_page_span(&self) -> (usize, usize) {
-        let start = self
-            .viewer_page_starts
-            .get(self.viewer_page)
-            .copied()
-            .unwrap_or(0);
-        let end = self
-            .viewer_page_starts
-            .get(self.viewer_page + 1)
-            .copied()
-            .unwrap_or(self.viewer_full.len());
-        (start, end.min(self.viewer_full.len()))
+        self.page_span(self.viewer_page)
     }
 
     /// Show page `page` (clamped) in the editor.
@@ -1326,6 +1454,7 @@ impl RequestTabState {
         self.script_logs = old.script_logs;
         self.console_editor = old.console_editor;
         self.ws = old.ws;
+        self.sse = old.sse;
         self.jobs = old.jobs;
         self.jobs.cancel(JobKind::Format);
         self.show_basic_pass = old.show_basic_pass;
@@ -2414,6 +2543,79 @@ mod start_tests {
         let req: SavedRequest = RequestTabState::new().to_request().into();
         tabs.open_request(&req);
         assert!(!tabs.shows_start());
+    }
+}
+
+#[cfg(test)]
+mod sse_state_tests {
+    use super::*;
+
+    #[test]
+    fn a_live_stream_survives_reloading_its_saved_request() {
+        let mut tab = RequestTabState::new();
+        let (generation, _) = tab.jobs.start(JobKind::Request);
+        tab.sse.begin(generation);
+        tab.sse.active = true;
+        tab.is_loading = true;
+        let (sender, receiver) = tokio::sync::mpsc::channel(1);
+        *tab.sse.receiver_slot().lock().unwrap() = Some(receiver);
+
+        let mut saved = SavedRequest::new_in("c".into(), "r".into());
+        saved.url = "https://x.io/events".into();
+        tab.reload_saved(&saved);
+
+        assert!(tab.sse.active);
+        assert_eq!(tab.sse.generation, generation);
+        assert!(tab.is_loading);
+        assert_eq!(tab.url, "https://x.io/events");
+        assert!(
+            tab.sse.receiver_slot().lock().unwrap().take().is_some(),
+            "the parked event receiver stays for the subscription"
+        );
+        drop(sender);
+    }
+
+    #[test]
+    fn appending_events_updates_the_body_and_follows_the_tail_page() {
+        let mut tab = RequestTabState::new();
+        tab.start_sse_response(
+            HttpResponse {
+                status: 200,
+                status_text: "OK".into(),
+                ..Default::default()
+            },
+            30_000,
+        );
+        tab.append_sse_text("data: one\n\n");
+        let response = tab.response.as_ref().unwrap();
+        assert_eq!(response.body, "data: one\n\n");
+        assert_eq!(response.body_size, response.body.len());
+        assert_eq!(tab.viewer_full, response.body);
+        assert_eq!(tab.response_editor.content(), response.body);
+        assert_eq!(tab.response_view.as_ref().unwrap().size.as_deref(), Some("11 B"));
+        assert_eq!(tab.response_truncated_bytes, None);
+
+        let long = "x".repeat(VIEWER_PAGE_BYTES + 10);
+        tab.append_sse_text(&long);
+        assert!(tab.viewer_page_count() > 1);
+        assert_eq!(tab.viewer_page, tab.viewer_page_count() - 1, "follows the tail");
+        assert_eq!(tab.response_truncated_bytes, Some(tab.viewer_full.len()));
+        assert!(tab.response_editor.content().len() <= VIEWER_PAGE_BYTES);
+        assert_eq!(
+            tab.response.as_ref().unwrap().body_size,
+            tab.response.as_ref().unwrap().body.len()
+        );
+
+        tab.show_viewer_page(0);
+        let first_page = tab.response_editor.content();
+        tab.append_sse_text("data: late\n\n");
+        assert_eq!(tab.viewer_page, 0, "an earlier page stays put");
+        assert_eq!(tab.response_editor.content(), first_page);
+        assert_eq!(tab.response_truncated_bytes, Some(tab.viewer_full.len()));
+        assert_eq!(
+            tab.response.as_ref().unwrap().body_size,
+            tab.response.as_ref().unwrap().body.len()
+        );
     }
 }
 

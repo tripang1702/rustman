@@ -3,8 +3,9 @@ use iced::event::{self, Event};
 use iced::{Subscription, keyboard, window};
 
 use crate::{
-    message::{Message, PaletteMsg, RequestMsg, ResponseMsg, WsMsg},
+    message::{Message, PaletteMsg, RequestMsg, ResponseMsg, SseMsg, WsMsg},
     services::websocket,
+    state::tabs::SseReceiverSlot,
 };
 
 use super::AppState;
@@ -45,6 +46,23 @@ pub(crate) fn subscription(state: &AppState) -> Subscription<Message> {
         })
         .collect();
 
+    let sse_subs: Vec<_> = state
+        .tabs
+        .tabs
+        .iter()
+        .filter(|t| t.sse.active)
+        .map(|t| {
+            Subscription::run_with(
+                SseConn {
+                    tab_id: t.id.clone(),
+                    generation: t.sse.generation,
+                    receiver: t.sse.receiver_slot(),
+                },
+                sse_stream,
+            )
+        })
+        .collect();
+
     // Modifier changes are rare (a Shift press, not every key), and knowing
     // Shift is what lets a click extend a text selection — see
     // `update::shift_click_extends_selection`.
@@ -80,8 +98,10 @@ pub(crate) fn subscription(state: &AppState) -> Subscription<Message> {
         all.push(event::listen_with(tree_drag_events));
     }
     // Only the loading pane's "1.2 s" counter needs rebuilding: its progress
-    // bar animates itself, and a background tab's request shows nothing.
-    if state.tabs.active_tab().is_loading {
+    // bar animates itself, a background tab's request shows nothing, and an
+    // open SSE stream already shows its response.
+    let active = state.tabs.active_tab();
+    if active.is_loading && active.response.is_none() {
         all.push(
             iced::time::every(std::time::Duration::from_millis(100))
                 .map(|_| Message::App(crate::message::AppMsg::SpinnerTick)),
@@ -92,6 +112,7 @@ pub(crate) fn subscription(state: &AppState) -> Subscription<Message> {
             .map(|(_, size)| Message::Window(crate::message::WindowMsg::Resized(size))),
     );
     all.extend(ws_subs);
+    all.extend(sse_subs);
     Subscription::batch(all)
 }
 
@@ -149,6 +170,67 @@ fn ws_stream(conn: &WsConn) -> impl iced::futures::Stream<Item = Message> + use<
                     let _ = output.send(Message::WebSocket(WsMsg::Error { tab_id, error: e })).await;
                 }
             }
+        },
+    )
+}
+
+/// Identity + inputs for a tab's live SSE stream. `Hash` drives subscription
+/// identity, keyed by the tab and request generation rather than the receiver
+/// slot, so a new send always starts a fresh subscription.
+struct SseConn {
+    tab_id: String,
+    generation: u64,
+    receiver: SseReceiverSlot,
+}
+
+impl std::hash::Hash for SseConn {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.tab_id.hash(state);
+        self.generation.hash(state);
+    }
+}
+
+fn sse_stream(conn: &SseConn) -> impl iced::futures::Stream<Item = Message> + use<> {
+    let tab_id = conn.tab_id.clone();
+    let generation = conn.generation;
+    let receiver = conn.receiver.clone();
+    iced::stream::channel(
+        64,
+        move |mut output: iced::futures::channel::mpsc::Sender<Message>| async move {
+            let Some(mut events) = receiver.lock().ok().and_then(|mut slot| slot.take()) else {
+                let _ = output
+                    .send(Message::Sse(SseMsg::Closed { tab_id, generation }))
+                    .await;
+                return;
+            };
+            loop {
+                match events.recv().await {
+                    Some(Ok(event)) => {
+                        let message = Message::Sse(SseMsg::Event {
+                            tab_id: tab_id.clone(),
+                            generation,
+                            event,
+                        });
+                        if output.send(message).await.is_err() {
+                            return;
+                        }
+                    }
+                    Some(Err(error)) => {
+                        let _ = output
+                            .send(Message::Sse(SseMsg::Error {
+                                tab_id,
+                                generation,
+                                error,
+                            }))
+                            .await;
+                        return;
+                    }
+                    None => break,
+                }
+            }
+            let _ = output
+                .send(Message::Sse(SseMsg::Closed { tab_id, generation }))
+                .await;
         },
     )
 }
@@ -376,6 +458,123 @@ mod tests {
         assert_eq!(subscription(&state).units(), idle, "a background tab's request redraws nothing");
         state.tabs.active_tab_mut().is_loading = true;
         assert_eq!(subscription(&state).units(), idle + 1);
+        state.tabs.active_tab_mut().response = Some(Default::default());
+        assert_eq!(
+            subscription(&state).units(),
+            idle,
+            "a response shown while loading replaces the spinner"
+        );
+        state.tabs.active_tab_mut().sse.active = true;
+        assert_eq!(
+            subscription(&state).units(),
+            idle + 1,
+            "the live SSE stream subscribes in place of the spinner"
+        );
+    }
+
+    type SseSender = tokio::sync::mpsc::Sender<Result<crate::services::http::SseEvent, String>>;
+
+    fn sse_events(tab_id: &str, generation: u64) -> (SseConn, SseSender, tokio::runtime::Runtime) {
+        use crate::state::tabs::SseState;
+        let slot = SseState::default().receiver_slot();
+        let (sender, receiver) = tokio::sync::mpsc::channel(4);
+        *slot.lock().unwrap() = Some(receiver);
+        (
+            SseConn {
+                tab_id: tab_id.to_owned(),
+                generation,
+                receiver: slot,
+            },
+            sender,
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a test runtime"),
+        )
+    }
+
+    #[test]
+    fn the_sse_stream_forwards_events_then_reports_eof() {
+        use futures_util::StreamExt;
+
+        let (conn, sender, runtime) = sse_events("tab", 3);
+        let messages = runtime.block_on(async {
+            sender
+                .send(Ok(crate::services::http::SseEvent {
+                    event: Some("tick".into()),
+                    id: Some("1".into()),
+                    data: "hi".into(),
+                }))
+                .await
+                .unwrap();
+            drop(sender);
+            crate::app::subscription::sse_stream(&conn).collect::<Vec<_>>().await
+        });
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert!(matches!(
+            &messages[0],
+            Message::Sse(SseMsg::Event { tab_id, generation: 3, event })
+                if tab_id == "tab" && event.data == "hi"
+        ));
+        assert!(matches!(
+            &messages[1],
+            Message::Sse(SseMsg::Closed { tab_id, generation: 3 }) if tab_id == "tab"
+        ));
+    }
+
+    #[test]
+    fn the_sse_stream_reports_a_read_error_without_a_trailing_close() {
+        use futures_util::StreamExt;
+
+        let (conn, sender, runtime) = sse_events("tab", 4);
+        let messages = runtime.block_on(async {
+            sender.send(Err("Connection failed: reset".into())).await.unwrap();
+            drop(sender);
+            crate::app::subscription::sse_stream(&conn).collect::<Vec<_>>().await
+        });
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(matches!(
+            &messages[0],
+            Message::Sse(SseMsg::Error { tab_id, generation: 4, error })
+                if tab_id == "tab" && error == "Connection failed: reset"
+        ));
+    }
+
+    #[test]
+    fn an_empty_sse_slot_closes_immediately_and_identity_ignores_the_slot() {
+        use futures_util::StreamExt;
+        use std::hash::{Hash, Hasher};
+
+        use crate::state::tabs::SseState;
+
+        let empty = SseConn {
+            tab_id: "tab".into(),
+            generation: 5,
+            receiver: SseState::default().receiver_slot(),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a test runtime");
+        let messages = runtime.block_on(async {
+            crate::app::subscription::sse_stream(&empty).collect::<Vec<_>>().await
+        });
+        assert!(matches!(
+            messages.as_slice(),
+            [Message::Sse(SseMsg::Closed { tab_id, generation: 5 })] if tab_id == "tab"
+        ));
+
+        let hash = |conn: &SseConn| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            conn.hash(&mut hasher);
+            hasher.finish()
+        };
+        let other_slot = SseConn {
+            tab_id: "tab".into(),
+            generation: 5,
+            receiver: SseState::default().receiver_slot(),
+        };
+        assert_eq!(hash(&empty), hash(&other_slot), "a fresh receiver slot is the same subscription");
     }
 
     #[test]

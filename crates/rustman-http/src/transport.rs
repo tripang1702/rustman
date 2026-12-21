@@ -1,14 +1,17 @@
 use std::time::Instant;
 
 use reqwest::Client;
+use rustman_core::domain::headers::Headers;
 use rustman_core::domain::resolved::ResolvedRequest;
 use rustman_core::domain::response::Redirect;
 use rustman_core::run::{HttpTransport, Response, SendOptions, TransportError};
+use tokio::sync::mpsc;
 
 use crate::error::SendError;
 use crate::oauth2::{TokenCache, ensure_oauth2_token};
 use crate::request::Built;
-use crate::{redirect, request, response};
+use crate::sse::SseEvent;
+use crate::{redirect, request, response, sse};
 
 /// [`HttpTransport`] over a reqwest [`Client`], whose cookie store, pool and
 /// TLS settings every request shares.
@@ -19,6 +22,23 @@ pub struct ReqwestTransport {
     /// Fixed Unix time for `SigV4` signing, for deterministic tests; `None`
     /// uses the system clock.
     signing_time: Option<u64>,
+}
+
+/// What [`ReqwestTransport::open`] got back: a fully read response, or an
+/// event stream whose headers arrived and whose events keep coming.
+pub enum OpenedResponse {
+    Response(Response),
+    EventStream(SseStream),
+}
+
+/// An open `text/event-stream` response. Its headers are complete; its body
+/// is read as events on `events`, which ends at EOF or after one `Err`.
+pub struct SseStream {
+    pub status: u16,
+    pub reason: String,
+    pub headers: Headers,
+    pub redirects: Vec<Redirect>,
+    pub events: mpsc::Receiver<Result<SseEvent, String>>,
 }
 
 impl ReqwestTransport {
@@ -54,14 +74,16 @@ impl ReqwestTransport {
     pub fn token_cache(&self) -> TokenCache {
         self.tokens.clone()
     }
-}
 
-impl HttpTransport for ReqwestTransport {
-    async fn send(
+    /// Like [`HttpTransport::send`], but a `text/event-stream` response keeps
+    /// its body open and is returned as an [`OpenedResponse::EventStream`].
+    /// The timeout covers the handshake, redirects and a normal body read,
+    /// but ends once the stream's headers arrive.
+    pub async fn open(
         &self,
         request: ResolvedRequest<'_>,
         options: &SendOptions,
-    ) -> Result<Response, TransportError> {
+    ) -> Result<OpenedResponse, TransportError> {
         exchange(
             &self.client,
             request,
@@ -74,15 +96,41 @@ impl HttpTransport for ReqwestTransport {
     }
 }
 
+impl HttpTransport for ReqwestTransport {
+    async fn send(
+        &self,
+        request: ResolvedRequest<'_>,
+        options: &SendOptions,
+    ) -> Result<Response, TransportError> {
+        match exchange(
+            &self.client,
+            request,
+            options,
+            &self.tokens,
+            self.signing_time,
+        )
+        .await
+        {
+            Ok(OpenedResponse::Response(response)) => Ok(response),
+            Ok(OpenedResponse::EventStream(_)) => {
+                Err(TransportError::new(SendError::EventStream.to_string()))
+            }
+            Err(e) => Err(TransportError::new(e.to_string())),
+        }
+    }
+}
+
 /// Sends `request`, following redirects by hand (see [`redirect::follow`]),
-/// all within one timeout.
+/// all within one timeout. A response whose `Content-Type` is
+/// `text/event-stream` is handed off as an open stream before its body is
+/// read, so the timeout doesn't cut the stream off.
 async fn exchange(
     client: &Client,
     mut request: ResolvedRequest<'_>,
     options: &SendOptions,
     tokens: &TokenCache,
     signing_time: Option<u64>,
-) -> Result<Response, SendError> {
+) -> Result<OpenedResponse, SendError> {
     let deadline = Instant::now() + options.timeout;
     ensure_oauth2_token(
         client,
@@ -101,15 +149,34 @@ async fn exchange(
         // A streamed body (a multipart upload) can't be sent twice, so its
         // redirect is returned rather than followed.
         let again = next.try_clone();
-        *next.timeout_mut() = Some(deadline.saturating_duration_since(Instant::now()));
-        let response = client.execute(next).await.map_err(SendError::Transport)?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let response = tokio::time::timeout(remaining, client.execute(next))
+            .await
+            .map_err(|_| SendError::Timeout)?
+            .map_err(SendError::Transport)?;
         let followed = again
             .zip(redirect::target(&response))
             .filter(|_| options.follow_redirects);
         let Some((again, to)) = followed else {
-            let mut out = response::read(response, options.body_limit).await?;
+            let status = response.status();
+            let reason = status.canonical_reason().unwrap_or_default().to_owned();
+            let headers = response::headers(response.headers());
+            if headers.is_event_stream() {
+                return Ok(OpenedResponse::EventStream(SseStream {
+                    status: status.as_u16(),
+                    reason,
+                    headers,
+                    redirects,
+                    events: sse::stream(response),
+                }));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let mut out =
+                tokio::time::timeout(remaining, response::read(response, options.body_limit))
+                    .await
+                    .map_err(|_| SendError::Timeout)??;
             out.redirects = redirects;
-            return Ok(out);
+            return Ok(OpenedResponse::Response(out));
         };
         if redirects.len() >= options.max_redirects {
             return Err(SendError::TooManyRedirects(options.max_redirects));

@@ -14,6 +14,7 @@ mod response;
 mod save_dialog;
 mod settings;
 mod sidebar;
+mod sse;
 #[cfg(feature = "self-update")]
 mod updater;
 mod window;
@@ -77,6 +78,7 @@ pub(crate) fn marks_session_dirty(message: &Message) -> bool {
                 | crate::message::AppMsg::WindowCloseRequested(_)
                 | crate::message::AppMsg::Noop
                 | crate::message::AppMsg::SpinnerTick
+                | crate::message::AppMsg::SseOpened { .. }
                 | crate::message::AppMsg::MenuToggled(_)
                 | crate::message::AppMsg::MenuDismissed
                 | crate::message::AppMsg::VariableRevealToggled(_)
@@ -152,10 +154,11 @@ pub(crate) fn marks_session_dirty(message: &Message) -> bool {
                 | crate::message::ResponseMsg::ViewerPageNext
                 | crate::message::ResponseMsg::ConsoleEdited(_)
         )
-        // Sockets and their feeds are not part of the session. The palette
-        // only changes something once a pick is confirmed.
+        // Sockets, SSE streams and their feeds are not part of the session.
+        // The palette only changes something once a pick is confirmed.
         | Message::Collection(_)
         | Message::WebSocket(_)
+        | Message::Sse(_)
         | Message::Palette(
             crate::message::PaletteMsg::Open
                 | crate::message::PaletteMsg::Close
@@ -191,6 +194,7 @@ fn dispatch(state: &mut AppState, message: Message) -> Task<Message> {
         Message::Request(msg) => request::handle(state, msg),
         Message::Response(msg) => response::handle(state, msg),
         Message::WebSocket(msg) => ws::handle(state, msg),
+        Message::Sse(msg) => sse::handle(state, msg),
         Message::Palette(msg) => palette::handle(state, msg),
         Message::SaveDialog(msg) => save_dialog::handle(state, msg),
         Message::Git(msg) => git::handle(state, msg),
@@ -409,6 +413,12 @@ mod dirty_tests {
         }
         let frame = WsMsg::TextFrame { tab_id: "t".into(), text: "hi".into() };
         assert!(!marks_session_dirty(&Message::WebSocket(frame)));
+        let event = crate::message::SseMsg::Event {
+            tab_id: "t".into(),
+            generation: 1,
+            event: crate::services::http::SseEvent::default(),
+        };
+        assert!(!marks_session_dirty(&Message::Sse(event)));
 
         // Picking a palette entry can open a tab or switch the theme.
         assert!(marks_session_dirty(&Message::Palette(PaletteMsg::Confirm)));

@@ -4,17 +4,17 @@ use iced::Task;
 use rustman_core::domain::collection::CollectionSettings;
 use rustman_core::domain::group::folder_auth_chain;
 use rustman_core::domain::model::{resolve_auth_settings, Request};
-use rustman_core::run::{Runner, SendOptions, request_options};
+use rustman_core::run::{BodySize, Execution, Response, SendOptions, request_options};
 use rustman_core::script::prepare_with_collection_in;
 use rustman_core::store::{Change, WorkspaceStore};
 
 use crate::{
-    domain::collection::SavedRequest,
+    domain::{collection::SavedRequest, response::HttpResponse},
     jobs::JobKind,
     message::{AppMsg, FormatTarget, Message},
-    services::http::{HttpResult, ReqwestTransport},
+    services::http::{HttpResult, OpenedResponse, ReqwestTransport},
     services::format,
-    state::tabs::RequestTabState,
+    state::tabs::{SseReceiverSlot, RequestTabState},
 };
 
 
@@ -52,16 +52,52 @@ pub(crate) fn format_body(
 fn fail_before_sending(state: &mut AppState, error: String) {
     let tab = state.tabs.active_tab_mut();
     tab.jobs.cancel(JobKind::Request);
+    tab.sse.stop();
     tab.is_loading = false;
-    tab.response = Some(crate::domain::response::HttpResponse {
+    tab.response = Some(HttpResponse {
         error: Some(error),
         ..Default::default()
     });
 }
 
-/// Sends the active tab the way [`Runner::run`] does, split where the app
-/// has to touch its state: the pre-request scripts run here, the send runs
-/// as a task, and the test scripts run when its result arrives.
+/// What the background send produced: a complete response, an open SSE
+/// stream, or nothing when it was cancelled before either arrived.
+enum SendOutcome {
+    Cancelled,
+    Response(HttpResult),
+    EventStream {
+        tab_id: String,
+        generation: u64,
+        response: HttpResponse,
+    },
+}
+
+/// The headers of an SSE response as a normal `HttpResponse`, with an empty
+/// body for the streamed events to fill in.
+fn sse_metadata(
+    status: u16,
+    reason: String,
+    headers: rustman_core::domain::headers::Headers,
+    redirects: Vec<rustman_core::domain::response::Redirect>,
+    duration: Duration,
+) -> HttpResponse {
+    let mut response = HttpResponse::from(Execution {
+        duration,
+        outcome: Ok(Response {
+            status,
+            reason,
+            headers,
+            body: Vec::new(),
+            truncated: false,
+            size: BodySize::default(),
+            redirects,
+        }),
+    });
+    // The body has not been read from the wire as one block.
+    response.wire_size = None;
+    response
+}
+
 /// Applies the collection's headers and inherited auth to `request`.
 /// Enabled request headers win case-insensitively over collection headers.
 /// Auth resolves request, then nearest folder first, then collection.
@@ -70,28 +106,19 @@ pub(crate) fn apply_collection_request(
     settings: &CollectionSettings,
     groups: &[crate::domain::group::Group],
 ) {
-    for header in &settings.headers {
-        let key = header.key.trim();
-        let already_sent = request
-            .headers
-            .iter()
-            .any(|h| h.enabled && h.key.eq_ignore_ascii_case(key));
-        if !header.enabled || key.is_empty() || already_sent {
-            continue;
-        }
-        request.headers.push(rustman_core::domain::request::KeyValue {
-            id: uuid::Uuid::new_v4().to_string(),
-            key: header.key.trim().to_owned(),
-            value: header.value.clone(),
-            enabled: true,
-        });
-    }
+    rustman_core::domain::collection::merge_collection_headers(
+        &mut request.headers,
+        &settings.headers,
+    );
     let chain = folder_auth_chain(groups, request.group_id.as_ref().map(|g| g.as_str()));
     let folder_refs: Vec<&_> = chain.iter().collect();
     let collection = settings.auth.to_auth_settings();
     request.auth = resolve_auth_settings(&request.auth, &folder_refs, Some(&collection));
 }
 
+/// Sends the active tab the way [`Runner::run`] does, split where the app
+/// has to touch its state: the pre-request scripts run here, the send runs
+/// as a task, and the test scripts run when its result arrives.
 pub(crate) fn send_request(state: &mut AppState) -> Task<Message> {
     let global_script = state.global_pre_request_editor.text();
     let mut model = state.tabs.active_tab().to_request();
@@ -137,25 +164,78 @@ pub(crate) fn send_request(state: &mut AppState) -> Task<Message> {
     tab.is_loading = true;
     tab.response = None;
     let (generation, cancel) = tab.jobs.start(JobKind::Request);
+    tab.sse.begin(generation);
+    let sse_slot: SseReceiverSlot = tab.sse.receiver_slot();
 
     let tab_id = tab.id.clone();
     let options = options_for(state.request_timeout(), &model);
     let transport = ReqwestTransport::with_token_cache(client, state.token_cache.clone());
-    let runner = Runner::new(transport, options);
 
     Task::perform(
         async move {
-            tokio::select! {
+            let start = std::time::Instant::now();
+            let opened = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => None,
-                execution = runner.execute(model.resolve_in(&scope)) => {
-                    Some(HttpResult { tab_id, env_id, request: model, response: execution.into() })
+                opened = transport.open(model.resolve_in(&scope), &options) => Some(opened),
+            };
+            let Some(opened) = opened else {
+                return SendOutcome::Cancelled;
+            };
+            let duration = start.elapsed();
+            match opened {
+                Ok(OpenedResponse::Response(response)) => SendOutcome::Response(HttpResult {
+                    tab_id,
+                    env_id,
+                    request: model,
+                    response: HttpResponse::from(Execution {
+                        duration,
+                        outcome: Ok(response),
+                    }),
+                }),
+                Ok(OpenedResponse::EventStream(stream)) => {
+                    let crate::services::http::SseStream {
+                        status,
+                        reason,
+                        headers,
+                        redirects,
+                        events,
+                    } = stream;
+                    if let Ok(mut slot) = sse_slot.lock() {
+                        *slot = Some(events);
+                    }
+                    SendOutcome::EventStream {
+                        tab_id,
+                        generation,
+                        response: sse_metadata(status, reason, headers, redirects, duration),
+                    }
                 }
+                Err(error) => SendOutcome::Response(HttpResult {
+                    tab_id,
+                    env_id,
+                    request: model,
+                    response: HttpResponse::from(Execution {
+                        duration,
+                        outcome: Err(error),
+                    }),
+                }),
             }
         },
         move |outcome| match outcome {
-            Some(result) => Message::App(AppMsg::HttpResponse { generation, result: Box::new(result) }),
-            None => Message::App(AppMsg::Noop),
+            SendOutcome::Response(result) => Message::App(AppMsg::HttpResponse {
+                generation,
+                result: Box::new(result),
+            }),
+            SendOutcome::EventStream {
+                tab_id,
+                generation,
+                response,
+            } => Message::App(AppMsg::SseOpened {
+                generation,
+                tab_id,
+                response: Box::new(response),
+            }),
+            SendOutcome::Cancelled => Message::App(AppMsg::Noop),
         },
     )
 }
@@ -692,4 +772,153 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_event_stream_response_opens_live_and_appends_events_until_eof() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        use futures_util::StreamExt;
+
+        use crate::message::{AppMsg, Message, SseMsg};
+        use crate::services::http::SseEvent;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local port");
+        let url = format!("http://{}", listener.local_addr().expect("local address"));
+        let (send_second, wait_second) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("a client connects");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(30)))
+                .expect("set a read timeout");
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = stream.read(&mut buf).expect("read the request");
+                assert!(n > 0, "client closed before sending the request");
+                raw.extend_from_slice(&buf[..n]);
+            }
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+            stream.write_all(b"data: one\n\n").unwrap();
+            stream.flush().unwrap();
+            wait_second.recv().expect("the first event is read before the second is written");
+            stream
+                .write_all(b"event: tick\nid: 2\ndata: two\n\n")
+                .unwrap();
+            stream.flush().unwrap();
+            String::from_utf8_lossy(&raw).into_owned()
+        });
+
+        let dir = TempDir::new("send-sse");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        state.tabs.active_tab_mut().url = url;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a test runtime");
+        runtime.block_on(async {
+            let task = send_request(&mut state);
+            let actions: Vec<_> = iced_runtime::task::into_stream(task)
+                .expect("the send task has a stream")
+                .collect()
+                .await;
+            let mut opened = false;
+            for action in actions {
+                let iced_runtime::Action::Output(message) = action else {
+                    continue;
+                };
+                opened |= matches!(message, Message::App(AppMsg::SseOpened { .. }));
+                let next = crate::app::update::update(&mut state, message);
+                assert!(
+                    iced_runtime::task::into_stream(next).is_none(),
+                    "opening an SSE response needs no follow-up task"
+                );
+            }
+            assert!(opened, "the send reported the event-stream handshake");
+
+            let tab = state.tabs.active_tab();
+            assert!(tab.sse.active, "the stream waits for its subscription");
+            assert!(tab.is_loading, "Send stays Cancel while the stream is open");
+            let response = tab.response.as_ref().expect("headers show before events");
+            assert_eq!((response.status, response.status_text.as_str()), (200, "OK"));
+            assert_eq!(
+                response.headers.get("content-type").map(String::as_str),
+                Some("text/event-stream; charset=utf-8")
+            );
+            assert_eq!(response.error, None);
+            assert_eq!(response.body, "");
+            let tab_id = tab.id.clone();
+            let generation = tab.sse.generation;
+            let slot = tab.sse.receiver_slot();
+
+            let mut events = slot
+                .lock()
+                .unwrap()
+                .take()
+                .expect("the send parked the event receiver");
+            let first = tokio::time::timeout(Duration::from_secs(5), events.recv())
+                .await
+                .expect("first event arrives")
+                .expect("the stream stays open")
+                .expect("no read error");
+            assert_eq!(first.data, "one");
+            let _ = crate::app::update::update(
+                &mut state,
+                Message::Sse(SseMsg::Event {
+                    tab_id: tab_id.clone(),
+                    generation,
+                    event: first,
+                }),
+            );
+            send_second.send(()).expect("server still waiting");
+
+            let second = tokio::time::timeout(Duration::from_secs(5), events.recv())
+                .await
+                .expect("second event arrives")
+                .expect("the stream stays open")
+                .expect("no read error");
+            assert_eq!(
+                second,
+                SseEvent {
+                    event: Some("tick".into()),
+                    id: Some("2".into()),
+                    data: "two".into(),
+                }
+            );
+            let _ = crate::app::update::update(
+                &mut state,
+                Message::Sse(SseMsg::Event {
+                    tab_id: tab_id.clone(),
+                    generation,
+                    event: second,
+                }),
+            );
+            assert!(
+                tokio::time::timeout(Duration::from_secs(5), events.recv())
+                    .await
+                    .expect("EOF arrives")
+                    .is_none(),
+                "the channel closes at EOF"
+            );
+            let _ = crate::app::update::update(
+                &mut state,
+                Message::Sse(SseMsg::Closed { tab_id, generation }),
+            );
+
+            let tab = state.tabs.active_tab();
+            assert!(!tab.sse.active && !tab.is_loading, "EOF ends the stream");
+            let response = tab.response.as_ref().unwrap();
+            assert_eq!(
+                response.body,
+                "data: one\n\nevent: tick\nid: 2\ndata: two\n\n"
+            );
+            assert_eq!(response.body_size, response.body.len());
+            assert_eq!(tab.viewer_full, response.body);
+        });
+        server.join().expect("server thread");
+    }
 }
