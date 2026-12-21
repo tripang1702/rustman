@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::app::AppState;
-use crate::app::request_ops::{format_body, send_request};
+use crate::app::request_ops::{apply_collection_request, format_body, send_request};
 use crate::consts::{IMPORT_FILE_LIMIT, PASTE_GUARD_LEN, URL_GUARD_LEN};
 use crate::domain::request::{BodyType, sync_params_from_url, sync_url_from_params};
 use crate::jobs::JobKind;
@@ -30,7 +30,8 @@ fn parse_ms(text: &str) -> Option<u64> {
 
 /// The active tab as a cURL command. `{{variables}}` are filled from the
 /// active environment, so the command runs as copied, unless the user
-/// asked to keep them.
+/// asked to keep them. Inherited auth and collection headers are applied
+/// the same way they are when the request is sent.
 fn export_curl(state: &AppState) -> Result<String, String> {
     use rustman_core::vars::VariableScope;
     let tab = state.tabs.active_tab();
@@ -39,7 +40,19 @@ fn export_curl(state: &AppState) -> Result<String, String> {
     } else {
         state.scope_for_tab(tab, state.active_env())
     };
-    curl::export(&tab.to_request().resolve_in(&scope))
+    let mut request = tab.to_request();
+    if let Some(collection) = state
+        .collections
+        .iter()
+        .find(|c| c.id == request.collection_id.as_str())
+    {
+        apply_collection_request(
+            &mut request,
+            &collection.settings_or_default(),
+            &state.groups,
+        );
+    }
+    curl::export(&request.resolve_in(&scope))
 }
 
 /// Sends the active tab unless its URL is empty, and records what went out
@@ -1672,6 +1685,96 @@ mod curl_export_tests {
         let cmd = export(&tab);
         assert_eq!(cmd.to_ascii_lowercase().matches("content-type").count(), 1, "{cmd}");
         assert!(cmd.contains("application/vnd.api+json"), "{cmd}");
+    }
+
+    fn state_with_collection(
+        settings: crate::domain::collection::CollectionSettings,
+    ) -> (crate::test_support::TempDir, AppState) {
+        use crate::domain::collection::Collection;
+        let dir = crate::test_support::TempDir::new("curl-export-collection");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        state.collections = vec![Collection {
+            id: "col".into(),
+            name: "Col".into(),
+            created_at: 0,
+            source: None,
+            variables: Vec::new(),
+            settings: Some(Box::new(settings)),
+        }];
+        (dir, state)
+    }
+
+    #[test]
+    fn inherited_collection_auth_is_exported() {
+        use crate::domain::collection::{CollectionAuth, CollectionSettings};
+        let mut settings = CollectionSettings::default();
+        settings.auth = CollectionAuth {
+            auth_type: AuthType::Bearer,
+            bearer_token: "collection-token".into(),
+            ..CollectionAuth::default()
+        };
+        let (_dir, mut state) = state_with_collection(settings);
+        let tab = state.tabs.active_tab_mut();
+        tab.set_url("https://x.io".into());
+        tab.saved_as = Some(("col".into(), "req".into()));
+        tab.auth_type = AuthType::Inherit;
+
+        let cmd = export_curl(&state).unwrap();
+        assert!(
+            cmd.contains("--header 'Authorization: Bearer collection-token'"),
+            "{cmd}"
+        );
+    }
+
+    #[test]
+    fn inherited_folder_auth_is_exported_over_collection_auth() {
+        use crate::domain::collection::{CollectionAuth, CollectionSettings};
+        use crate::domain::group::Group;
+        let mut settings = CollectionSettings::default();
+        settings.auth = CollectionAuth {
+            auth_type: AuthType::Bearer,
+            bearer_token: "collection-token".into(),
+            ..CollectionAuth::default()
+        };
+        let (_dir, mut state) = state_with_collection(settings);
+        let mut folder = Group::new("col".into(), true, "Folder".into(), 0);
+        folder.id = "folder".into();
+        folder.auth = Some(CollectionAuth {
+            auth_type: AuthType::Basic,
+            basic_user: "u".into(),
+            basic_pass: "p".into(),
+            ..CollectionAuth::default()
+        });
+        state.groups = vec![folder];
+        let tab = state.tabs.active_tab_mut();
+        tab.set_url("https://x.io".into());
+        tab.saved_as = Some(("col".into(), "req".into()));
+        tab.saved_group_id = Some("folder".into());
+        tab.auth_type = AuthType::Inherit;
+
+        let cmd = export_curl(&state).unwrap();
+        assert!(cmd.contains("--user u:p"), "{cmd}");
+        assert!(!cmd.contains("collection-token"), "{cmd}");
+    }
+
+    #[test]
+    fn inherited_auth_keeps_variables_when_asked() {
+        use crate::domain::collection::{CollectionAuth, CollectionSettings};
+        let mut settings = CollectionSettings::default();
+        settings.auth = CollectionAuth {
+            auth_type: AuthType::Bearer,
+            bearer_token: "{{token}}".into(),
+            ..CollectionAuth::default()
+        };
+        let (_dir, mut state) = state_with_collection(settings);
+        state.chrome.curl_keep_variables = true;
+        let tab = state.tabs.active_tab_mut();
+        tab.set_url("https://x.io".into());
+        tab.saved_as = Some(("col".into(), "req".into()));
+        tab.auth_type = AuthType::Inherit;
+
+        let cmd = export_curl(&state).unwrap();
+        assert!(cmd.contains("--header 'Authorization: Bearer {{token}}'"), "{cmd}");
     }
 
     #[test]
