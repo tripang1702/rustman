@@ -296,6 +296,15 @@ pub fn strip_collection_secrets(collection: &mut ImportedCollection) {
     collection.groups.iter_mut().for_each(strip_group_secrets);
 }
 
+/// Clears the local folder a collection was imported from. Git files and
+/// exports keep the source metadata but never a path that only exists on one
+/// machine.
+pub fn strip_collection_local_source(collection: &mut ImportedCollection) {
+    if let Some(source) = &mut collection.collection.source {
+        source.local_folder = None;
+    }
+}
+
 /// Blanks the credentials a folder's inherited auth holds, like
 /// [`strip_collection_settings_secrets`] does for a collection's.
 pub fn strip_group_auth_secrets(auth: &mut CollectionAuth) {
@@ -668,6 +677,7 @@ mod tests {
                 row("X-Empty", "{{}}", true),
             ],
             operations: Default::default(),
+            local_folder: None,
         });
 
         strip_collection_secrets(&mut collection);

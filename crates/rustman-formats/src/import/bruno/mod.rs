@@ -11,7 +11,7 @@ mod opencollection;
 #[cfg(test)]
 mod tests;
 
-pub use fs::import_bruno_dir;
+pub use fs::{bruno_dir_format, find_bruno_projects, import_bruno_dir, is_bruno_project};
 
 use super::ImportOutcome;
 use super::registry::Confidence;

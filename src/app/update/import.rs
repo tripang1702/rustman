@@ -2,6 +2,8 @@ mod clash;
 mod merge;
 mod refresh;
 #[cfg(test)]
+mod bruno_tests;
+#[cfg(test)]
 mod source_tests;
 mod url;
 
@@ -289,11 +291,11 @@ fn pick_bruno_folder() -> Task<Message> {
     Task::perform(
         async {
             let folder = rfd::AsyncFileDialog::new()
-                .set_title("Import Bruno project folder")
+                .set_title("Import a Bruno project folder, or a folder holding several")
                 .pick_folder()
                 .await?;
             let path = folder.path().to_path_buf();
-            let outcome = tokio::task::spawn_blocking(move || crate::services::import::import_bruno_dir(&path))
+            let outcome = tokio::task::spawn_blocking(move || crate::services::source::import_bruno_folder(&path))
                 .await
                 .unwrap_or_else(|e| Err(format!("Bruno import task failed: {e}")));
             Some(outcome)

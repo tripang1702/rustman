@@ -171,19 +171,24 @@ fn overview<'a>(
     .spacing(SPACE_MD);
 
     let source: Element<'a, Message> = match &collection.source {
-        Some(src) => column![
-            info_row(t, "Source", &src.format),
-            info_row(t, "URL", &src.url),
-            info_row(
-                t,
-                "Last fetched",
-                chrono::DateTime::from_timestamp_millis(src.fetched_at)
-                    .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
-                    .unwrap_or_else(|| "Unknown".to_owned()),
-            ),
-        ]
-        .spacing(SPACE_MD)
-        .into(),
+        Some(src) => {
+            let folder = src.local_folder.as_deref();
+            let (location_label, location) = match folder {
+                Some(folder) => ("Folder", folder.to_owned()),
+                None => ("URL", src.url.clone()),
+            };
+            let last_label = if folder.is_some() { "Last synced" } else { "Last fetched" };
+            let last = chrono::DateTime::from_timestamp_millis(src.fetched_at)
+                .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
+                .unwrap_or_else(|| "Unknown".to_owned());
+            column![
+                info_row(t, "Source", &src.format),
+                info_row(t, location_label, location),
+                info_row(t, last_label, last),
+            ]
+            .spacing(SPACE_MD)
+            .into()
+        }
         None => column![info_row(t, "Location", "Local workspace")].spacing(SPACE_MD).into(),
     };
 

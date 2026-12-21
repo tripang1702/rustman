@@ -2,7 +2,7 @@
 //! only "remote" state is a ref written by hand or a URL never contacted.
 
 use git2::Repository;
-use rustman_core::domain::collection::SavedRequest;
+use rustman_core::domain::collection::{CollectionSource, SavedRequest};
 use rustman_core::domain::group::ImportedCollection;
 use rustman_git::vcs::*;
 use rustman_testkit::{
@@ -466,6 +466,47 @@ fn collection_settings_secrets_stay_out_of_git_and_keep_local_values() {
     assert_eq!(merged.proxy.password, "proxy-pw");
     assert_eq!(merged.proxy.username, "teammate");
     assert_eq!(merged.client_certificates[0].passphrase, "cert-pw");
+}
+
+#[test]
+fn a_local_folder_source_stays_local_and_comes_back_from_the_database() {
+    let dir = repo("vcs-local-source");
+    let mut local = sample_collection();
+    local.collection.source = Some(CollectionSource {
+        url: String::new(),
+        format: "Bruno collection".into(),
+        fetched_at: 1,
+        etag: None,
+        last_modified: None,
+        headers: Vec::new(),
+        operations: Default::default(),
+        local_folder: Some("/Users/someone/bruno/Shop".into()),
+    });
+    write_working_tree(dir.path(), std::slice::from_ref(&local), "", "").unwrap();
+    let file = std::fs::read_to_string(dir.path().join(format!("{COLLECTION_ID}.json"))).unwrap();
+    assert!(
+        !file.contains("/Users/someone/bruno/Shop"),
+        "the local path stays out of git: {file}"
+    );
+    let mut pulled = load_collections_from(dir.path())
+        .unwrap()
+        .collections
+        .remove(0);
+    assert_eq!(
+        pulled.collection.source.as_ref().unwrap().local_folder,
+        None
+    );
+    keep_local_collection_secrets(&mut pulled, &local.collection);
+    assert_eq!(
+        pulled
+            .collection
+            .source
+            .as_ref()
+            .unwrap()
+            .local_folder
+            .as_deref(),
+        Some("/Users/someone/bruno/Shop")
+    );
 }
 
 #[test]

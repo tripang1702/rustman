@@ -348,6 +348,7 @@ mod tests {
             last_modified: None,
             headers: Vec::new(),
             operations: operations.iter().map(|(id, op)| ((*id).to_owned(), (*op).to_owned())).collect(),
+            local_folder: None,
         }
     }
 

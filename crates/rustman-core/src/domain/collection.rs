@@ -563,11 +563,11 @@ impl HttpVersionMode {
     }
 }
 
-/// The document a collection was imported from, and what the last fetch of
-/// it returned.
+/// The document or folder a collection was imported from, and what the last
+/// fetch of it returned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CollectionSource {
-    /// As typed, `{{variables}}` unexpanded.
+    /// As typed, `{{variables}}` unexpanded. Empty for a local folder source.
     pub url: String,
     /// The format the document was read as, e.g. "OpenAPI spec".
     pub format: String,
@@ -584,6 +584,10 @@ pub struct CollectionSource {
     /// The OpenAPI `operationId` each request was made from, by request id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub operations: BTreeMap<String, String>,
+    /// The local folder a Bruno project was imported from. Kept in the local
+    /// database only; git files and exports omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_folder: Option<String>,
 }
 
 impl CollectionSource {

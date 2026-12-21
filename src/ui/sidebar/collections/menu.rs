@@ -191,7 +191,7 @@ pub fn new_menu(t: &'static Tokens) -> Element<'static, Message> {
         .shortcut(shortcut("I"))
         .into(),
         Item::new(
-            "Import Bruno folder…",
+            "Import Bruno folder or projects…",
             Message::Import(ImportMsg::ImportCollectionFolder),
         )
         .icon(icons::folder())
@@ -228,7 +228,7 @@ fn new_folder(parent_id: String, parent_is_collection: bool) -> Entry<'static, M
 }
 
 /// Fetches the collection's source again; for collections imported from a
-/// URL.
+/// URL or local folder.
 pub fn refresh_message(collection_id: String) -> Message {
     Message::Import(ImportMsg::Refresh(RefreshMsg::Asked(collection_id)))
 }

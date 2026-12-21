@@ -44,8 +44,17 @@ fn keep_variable_secrets(theirs: &mut [EnvVariable], mine: &[EnvVariable]) {
 
 /// The collection-settings counterpart of [`keep_local_secrets`]: local
 /// auth, proxy and certificate secrets stay here while every other settings
-/// change follows the incoming collection.
+/// change follows the incoming collection. The local folder path of a
+/// folder-imported source stays too, since git files and exports omit it.
 pub fn keep_local_collection_secrets(incoming: &mut ImportedCollection, local: &Collection) {
+    if let Some(mine) = &local.source
+        && let Some(local_folder) = &mine.local_folder
+    {
+        match &mut incoming.collection.source {
+            Some(theirs) => theirs.local_folder = Some(local_folder.clone()),
+            None => incoming.collection.source = Some(mine.clone()),
+        }
+    }
     keep_variable_secrets(&mut incoming.collection.variables, &local.variables);
     let (Some(theirs), Some(mine)) = (
         incoming.collection.settings.as_deref_mut(),

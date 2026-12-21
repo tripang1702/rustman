@@ -501,7 +501,7 @@ pub(super) fn import_dialog(state: &AppState) -> Element<'_, Message> {
                 t,
                 icons::folder(),
                 "Import Bruno folder…",
-                "A Bruno project directory (.bru or OpenCollection YAML)",
+                "A Bruno project directory, or a parent folder of projects (.bru or OpenCollection YAML)",
                 None,
                 Message::Import(ImportMsg::ImportCollectionFolder),
             ),

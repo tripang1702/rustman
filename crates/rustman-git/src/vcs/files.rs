@@ -269,6 +269,7 @@ pub fn write_working_tree(
         current.insert(id);
         let mut stripped = imported.clone();
         rustman_core::secrets::strip_collection_secrets(&mut stripped);
+        rustman_core::secrets::strip_collection_local_source(&mut stripped);
         let file = CollectionFileRef {
             collection: &stripped.collection,
             requests: &stripped.requests,

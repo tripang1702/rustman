@@ -10,9 +10,9 @@ use crate::app::AppState;
 use crate::domain::collection::Collection;
 use crate::domain::group::ImportedCollection;
 use crate::jobs::{JobKind, JobManager};
-use crate::message::{ImportMsg, Message, RefreshMsg};
+use crate::message::{AppMsg, ImportMsg, Message, RefreshMsg};
 use crate::services::import::ImportOutcome;
-use crate::services::source::{Fetch, Fetched};
+use crate::services::source::{self, Fetch, Fetched};
 use crate::state::source::{RefreshPhase, SourceRefresh};
 
 pub(super) fn handle(state: &mut AppState, msg: RefreshMsg) -> Task<Message> {
@@ -27,15 +27,34 @@ pub(super) fn handle(state: &mut AppState, msg: RefreshMsg) -> Task<Message> {
 
 fn asked(state: &mut AppState, id: String) -> Task<Message> {
     state.sidebar.context_menu = None;
-    let Some(source) = state.collections.iter().find(|c| c.id == id).and_then(|c| c.source.as_ref()) else {
+    let Some(source) = state.collections.iter().find(|c| c.id == id).and_then(|c| c.source.clone()) else {
         return Task::none();
     };
-    let what = Fetch::again(source);
     let mut jobs = JobManager::default();
     let (generation, cancel) = jobs.start(JobKind::Request);
-    let task = super::fetch_source(state, what, Some(&id), cancel, move |outcome| {
-        Message::Import(ImportMsg::Refresh(RefreshMsg::Fetched { generation, outcome }))
-    });
+    let task = match source.local_folder.clone() {
+        Some(folder) => Task::perform(
+            async move {
+                let read = tokio::task::spawn_blocking(move || source::read_bruno_folder(&folder));
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => None,
+                    joined = read => Some(joined.unwrap_or_else(|e| Err(format!("Reading the folder failed: {e}")))),
+                }
+            },
+            move |outcome| {
+                outcome.map_or(Message::App(AppMsg::Noop), |outcome| {
+                    Message::Import(ImportMsg::Refresh(RefreshMsg::Fetched { generation, outcome }))
+                })
+            },
+        ),
+        None => {
+            let what = Fetch::again(&source);
+            super::fetch_source(state, what, Some(&id), cancel, move |outcome| {
+                Message::Import(ImportMsg::Refresh(RefreshMsg::Fetched { generation, outcome }))
+            })
+        }
+    };
     state.refresh = Some(SourceRefresh {
         collection_id: id,
         phase: RefreshPhase::Fetching,
@@ -91,11 +110,13 @@ fn pick(local: &ImportedCollection, mut found: Vec<ImportedCollection>) -> Resul
 }
 
 /// Saves the validators of a document that came back unchanged without a
-/// `304`, so the next refresh can ask with them.
+/// `304`, so the next refresh can ask with them, and the time a local folder
+/// was last synced.
 fn remember(state: &mut AppState, fetched: Collection) {
     let validators = |c: &Collection| c.source.as_ref().map(|s| (s.etag.clone(), s.last_modified.clone()));
+    let local = fetched.source.as_ref().is_some_and(|s| s.local_folder.is_some());
     let Some(existing) = state.collections.iter_mut().find(|c| c.id == fetched.id) else { return };
-    if validators(existing) == validators(&fetched) {
+    if !local && validators(existing) == validators(&fetched) {
         return;
     }
     existing.source = fetched.source;

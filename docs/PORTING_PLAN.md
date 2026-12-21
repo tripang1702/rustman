@@ -1040,7 +1040,11 @@ Extend `args.rs` and `USAGE`:
 > empty credentials and warnings for unsupported schemes. The export module
 > writes HAR 1.2, OpenAPI 3.0 and OpenCollection YAML, wired into the export
 > dialog with `ExportOptions` secret handling. Legacy `.bru` files stay
-> deferred as planned.
+> deferred as planned. The Bruno folder importer also accepts a parent folder
+> of projects, importing every project found in one batch; each collection
+> records its folder as source and can be refreshed from disk through the
+> same merge/preview flow as URL sources, with the local path kept out of git
+> files and exports.
 
 **Bruno reference:** `converters/*.md`, `opencollection-yaml/*.md`,
 `open-api/*.md`.

@@ -86,6 +86,7 @@ fn a_collection_source_is_stored_set_and_cleared_with_the_collection() {
             true,
         )],
         operations: [("req-get".to_owned(), "listProducts".to_owned())].into(),
+        local_folder: None,
     };
     collection.source = Some(source.clone());
     store

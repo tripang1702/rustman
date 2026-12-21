@@ -12,7 +12,7 @@ use crate::domain::request::HttpMethod;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowKind {
-    /// `refreshable` when it was imported from a URL.
+    /// `refreshable` when it was imported from a URL or local folder.
     Collection { expanded: bool, refreshable: bool },
     Folder { expanded: bool },
     Request { collection_id: String, method: HttpMethod },

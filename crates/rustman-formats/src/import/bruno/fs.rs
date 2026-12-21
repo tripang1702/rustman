@@ -15,6 +15,94 @@ const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
 /// Allowed text file extensions for Bruno projects.
 const ALLOWED_EXTENSIONS: &[&str] = &["bru", "json", "yml", "yaml"];
 
+/// The format of a Bruno project root, or `None` when `dir` has neither a
+/// `bruno.json` nor an `opencollection.yml`/`.yaml` manifest.
+pub fn bruno_dir_format(dir: &Path) -> Option<&'static str> {
+    if dir.join("bruno.json").is_file() {
+        Some("Bruno collection")
+    } else if dir.join("opencollection.yml").is_file() || dir.join("opencollection.yaml").is_file()
+    {
+        Some("OpenCollection YAML")
+    } else {
+        None
+    }
+}
+
+/// Whether `dir` itself is a Bruno project root.
+pub fn is_bruno_project(dir: &Path) -> bool {
+    bruno_dir_format(dir).is_some()
+}
+
+/// Every Bruno project root at or under `dir`, sorted by path. When `dir` is
+/// itself a project, only it is returned. Other folders are searched
+/// recursively, skipping symlinks, hidden folders, `.git` and `node_modules`;
+/// a project root's own subfolders are not searched for nested projects.
+pub fn find_bruno_projects(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    if !dir.is_dir() {
+        return Err(format!("Not a directory: {}", dir.display()));
+    }
+    if is_bruno_project(dir) {
+        return Ok(vec![dir.to_path_buf()]);
+    }
+
+    let mut projects = Vec::new();
+    let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
+    if let Ok(canon) = fs::canonicalize(dir) {
+        visited_dirs.insert(canon);
+    }
+    let mut stack: Vec<(PathBuf, usize)> = vec![(dir.to_path_buf(), 0)];
+
+    while let Some((current_dir, depth)) = stack.pop() {
+        if depth >= MAX_FOLDER_DEPTH {
+            continue;
+        }
+        let entries = match fs::read_dir(&current_dir) {
+            Ok(entries) => entries,
+            Err(e) if current_dir == dir => {
+                return Err(format!(
+                    "Failed to read directory {}: {e}",
+                    current_dir.display()
+                ));
+            }
+            Err(_) => continue,
+        };
+
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for entry in entries.filter_map(Result::ok) {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() || !ft.is_dir() {
+                continue;
+            }
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            if name.starts_with('.') || is_ignored_path(name, &[]) {
+                continue;
+            }
+            let path = entry.path();
+            if let Ok(canon) = fs::canonicalize(&path)
+                && !visited_dirs.insert(canon)
+            {
+                continue;
+            }
+            dirs.push(path);
+        }
+        dirs.sort();
+        for path in dirs.into_iter().rev() {
+            if is_bruno_project(&path) {
+                projects.push(path);
+            } else {
+                stack.push((path, depth + 1));
+            }
+        }
+    }
+    projects.sort();
+    Ok(projects)
+}
+
 /// Walks a Bruno project directory on disk and imports it as a Rustman
 /// collection.
 ///

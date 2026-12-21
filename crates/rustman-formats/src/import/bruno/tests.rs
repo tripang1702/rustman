@@ -383,3 +383,68 @@ fn import_bruno_dir_rejects_non_directory() {
     let err = import_bruno_dir(&missing).unwrap_err();
     assert!(err.contains("Not a directory"), "{err}");
 }
+
+#[test]
+fn find_bruno_projects_finds_a_single_project_or_every_project_under_a_parent() {
+    use super::{bruno_dir_format, find_bruno_projects, is_bruno_project};
+    use rustman_testkit::TempDir;
+
+    let parent = TempDir::new("bruno-projects");
+    let root = parent.path();
+    let write = |relative: &str, content: &str| {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    };
+    write("alpha/bruno.json", r#"{"version":"1","name":"Alpha"}"#);
+    write(
+        "beta/opencollection.yml",
+        "opencollection: 1.0.0\ninfo:\n  name: Beta\n",
+    );
+    write(
+        "nested/gamma/bruno.json",
+        r#"{"version":"1","name":"Gamma"}"#,
+    );
+    write(".hidden/bruno.json", r#"{"version":"1","name":"Hidden"}"#);
+    write(
+        "node_modules/pkg/bruno.json",
+        r#"{"version":"1","name":"Pkg"}"#,
+    );
+    write("not-a-project/readme.txt", "notes");
+    // A project root's own subfolders aren't searched for nested projects.
+    write(
+        "alpha/inside/bruno.json",
+        r#"{"version":"1","name":"Inside"}"#,
+    );
+
+    let projects = find_bruno_projects(root).unwrap();
+    assert_eq!(
+        projects,
+        vec![
+            root.join("alpha"),
+            root.join("beta"),
+            root.join("nested/gamma")
+        ]
+    );
+    assert_eq!(
+        bruno_dir_format(&root.join("alpha")),
+        Some("Bruno collection")
+    );
+    assert_eq!(
+        bruno_dir_format(&root.join("beta")),
+        Some("OpenCollection YAML")
+    );
+    assert!(is_bruno_project(&root.join("alpha")));
+    assert!(!is_bruno_project(root));
+    assert_eq!(
+        find_bruno_projects(&root.join("beta")).unwrap(),
+        vec![root.join("beta")]
+    );
+    assert!(
+        find_bruno_projects(&root.join("not-a-project"))
+            .unwrap()
+            .is_empty()
+    );
+    let err = find_bruno_projects(&root.join("missing")).unwrap_err();
+    assert!(err.contains("Not a directory"), "{err}");
+}

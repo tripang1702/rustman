@@ -51,13 +51,25 @@ pub(in crate::ui::layout) fn refresh_dialog(state: &AppState) -> Element<'_, Mes
     };
     let collection = state.collections.iter().find(|c| c.id == refresh.collection_id);
     let name = collection.map_or("", |c| c.name.as_str());
-    let url = collection.and_then(|c| c.source.as_ref()).map_or("", |s| s.url.as_str());
+    let source = collection.and_then(|c| c.source.as_ref());
+    let local_folder = source.and_then(|s| s.local_folder.as_deref());
+    let location = local_folder.or_else(|| source.map(|s| s.url.as_str())).unwrap_or("");
     let send = |msg| Message::Import(ImportMsg::Refresh(msg));
     let close = send(RefreshMsg::Closed);
+    let fetching = if local_folder.is_some() {
+        "Reading the folder…"
+    } else {
+        "Fetching the latest version…"
+    };
+    let up_to_date = if local_folder.is_some() {
+        "Up to date: the folder hasn't changed since it was last synced."
+    } else {
+        "Up to date: the source hasn't changed since it was last fetched."
+    };
     let (body, footer): (Element<'_, Message>, Vec<Element<'_, Message>>) = match &refresh.phase {
-        RefreshPhase::Fetching => (paragraph(t, "Fetching the latest version…"), vec![cancel(t, "Cancel", close.clone())]),
+        RefreshPhase::Fetching => (paragraph(t, fetching), vec![cancel(t, "Cancel", close.clone())]),
         RefreshPhase::UpToDate => (
-            paragraph(t, "Up to date: the source hasn't changed since it was last fetched."),
+            paragraph(t, up_to_date),
             vec![cancel(t, "Close", close.clone())],
         ),
         RefreshPhase::Failed(error) => (
@@ -79,7 +91,7 @@ pub(in crate::ui::layout) fn refresh_dialog(state: &AppState) -> Element<'_, Mes
             )
         }
     };
-    let subtitle = text(url)
+    let subtitle = text(location)
         .size(TEXT_SM)
         .line_height(line(LINE_MD))
         .font(MONO)
@@ -123,6 +135,7 @@ mod tests {
             last_modified: None,
             headers: Vec::new(),
             operations: Default::default(),
+            local_folder: None,
         });
         let id = collection.collection.id.clone();
         crate::app::tree::insert_collection(&mut state, collection.clone());
@@ -137,6 +150,23 @@ mod tests {
             },
         };
         for phase in [RefreshPhase::Fetching, RefreshPhase::UpToDate, RefreshPhase::Failed("offline".into()), ready] {
+            state.refresh = Some(SourceRefresh {
+                collection_id: id.clone(),
+                phase,
+                jobs: Default::default(),
+            });
+            let _ = super::refresh_dialog(&state);
+        }
+
+        let source = state
+            .collections
+            .iter_mut()
+            .find(|c| c.id == id)
+            .and_then(|c| c.source.as_mut())
+            .unwrap();
+        source.url.clear();
+        source.local_folder = Some("/tmp/bruno/Shop".into());
+        for phase in [RefreshPhase::Fetching, RefreshPhase::UpToDate] {
             state.refresh = Some(SourceRefresh {
                 collection_id: id.clone(),
                 phase,

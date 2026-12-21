@@ -15,7 +15,10 @@ pub mod swagger;
 pub mod wsdl;
 mod yaml;
 
-pub use bruno::{BrunoFile, import_bruno_dir, import_bruno_files};
+pub use bruno::{
+    BrunoFile, bruno_dir_format, find_bruno_projects, import_bruno_dir, import_bruno_files,
+    is_bruno_project,
+};
 pub use registry::{Confidence, FormatRegistry, Importer};
 
 use std::borrow::Cow;
@@ -24,7 +27,9 @@ use std::collections::BTreeMap;
 use rustman_core::domain::collection::{Collection, SavedRequest};
 use rustman_core::domain::environment::AppEnvironment;
 use rustman_core::domain::group::{ImportedCollection, ImportedGroup};
-use rustman_core::secrets::{strip_collection_secrets, strip_secret_variables};
+use rustman_core::secrets::{
+    strip_collection_local_source, strip_collection_secrets, strip_secret_variables,
+};
 use serde::{Deserialize, Serialize};
 
 /// The collections an import produced, the environments holding the
@@ -80,7 +85,8 @@ pub struct ExportOptions {
 
 impl ExportOptions {
     /// `collection` as an export with these options writes it. Secret
-    /// variables are always blanked, even when `include_secrets` is on.
+    /// variables are always blanked, even when `include_secrets` is on, and
+    /// the source's local folder path is always left out.
     pub(crate) fn apply(self, collection: &ImportedCollection) -> Cow<'_, ImportedCollection> {
         let mut out = collection.clone();
         if self.include_secrets {
@@ -88,6 +94,7 @@ impl ExportOptions {
         } else {
             strip_collection_secrets(&mut out);
         }
+        strip_collection_local_source(&mut out);
         Cow::Owned(out)
     }
 }
@@ -221,6 +228,26 @@ mod native_tests {
         assert_eq!(back[0].collection.tags, ["collection"]);
         assert_eq!(back[0].groups[0].tags, ["folder"]);
         assert_eq!(back[0].groups[0].requests[0].tags, ["request", "fast"]);
+    }
+
+    #[test]
+    fn exports_leave_out_the_local_folder_path() {
+        let mut collection = Collection::new("Local".into());
+        collection.source = Some(rustman_core::domain::collection::CollectionSource {
+            url: String::new(),
+            format: "Bruno collection".into(),
+            fetched_at: 0,
+            etag: None,
+            last_modified: None,
+            headers: Vec::new(),
+            operations: Default::default(),
+            local_folder: Some("/Users/someone/bruno/Shop".into()),
+        });
+        let file = ImportedCollection::from_parts(collection, &[], &[]);
+        for include_secrets in [false, true] {
+            let json = native_export(&file, ExportOptions { include_secrets });
+            assert!(!json.contains("/Users/someone/bruno/Shop"), "{json}");
+        }
     }
 
     #[test]

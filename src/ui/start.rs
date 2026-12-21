@@ -67,7 +67,7 @@ pub fn view<'a>(t: &'a Tokens) -> Element<'a, Message> {
             t,
             icons::folder(),
             "Import Bruno folder",
-            detail(t, "Open a Bruno project directory"),
+            detail(t, "Open a Bruno project or a folder of projects"),
             None,
             Message::Import(ImportMsg::ImportCollectionFolder),
         ),

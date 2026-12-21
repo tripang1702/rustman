@@ -246,8 +246,8 @@ fn body(t: &'static Tokens, line: &Line) -> Element<'static, Message> {
     row![lead, label].align_y(Alignment::Center).into()
 }
 
-/// The "…" menu button, after a Refresh button on collections imported
-/// from a URL.
+/// The "…" menu button, after a Refresh button on collections with a
+/// source.
 fn actions_button(t: &'static Tokens, item: &Row, open: bool) -> Element<'static, Message> {
     let more = icon_button_toggled(t, icons::more(), IconSize::Small, open)
         .on_press(Message::Sidebar(SidebarMsg::ContextMenuOpened(item.id.clone())));
