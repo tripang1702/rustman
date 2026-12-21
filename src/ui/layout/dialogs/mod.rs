@@ -60,10 +60,10 @@ impl<'a> Dialog<'a> {
         let close = icon_button(t, icons::close(), IconSize::Medium).on_press(self.dismiss.clone());
         let mut head = column![
             row![
-                self.title,
-                Space::new().width(Length::Fill),
+                container(self.title).width(Length::Fill),
                 tooltip::tooltip(t, close, "Close", Some("Esc".to_owned()))
             ]
+            .spacing(SPACE_MD)
             .align_y(Alignment::Center)
         ];
         if let Some(subtitle) = self.subtitle {
@@ -105,11 +105,22 @@ impl<'a> Dialog<'a> {
 }
 
 fn title<'a>(t: &'a Tokens, s: impl text::IntoFragment<'a>) -> Element<'a, Message> {
-    text(s).size(TEXT_XL).line_height(line(LINE_LG)).font(UI_FONT_MEDIUM).color(t.text).into()
+    text(s)
+        .size(TEXT_XL)
+        .line_height(line(LINE_LG))
+        .font(UI_FONT_MEDIUM)
+        .color(t.text)
+        .wrapping(iced_core::text::Wrapping::WordOrGlyph)
+        .into()
 }
 
 fn paragraph<'a>(t: &'a Tokens, s: impl text::IntoFragment<'a>) -> Element<'a, Message> {
-    text(s).size(TEXT_MD).line_height(line(LINE_MD)).color(t.on_raised.text_muted).into()
+    text(s)
+        .size(TEXT_MD)
+        .line_height(line(LINE_MD))
+        .color(t.on_raised.text_muted)
+        .wrapping(iced_core::text::Wrapping::WordOrGlyph)
+        .into()
 }
 
 fn label<'a>(t: &'a Tokens, s: &'static str) -> Element<'a, Message> {
@@ -123,12 +134,18 @@ fn label<'a>(t: &'a Tokens, s: &'static str) -> Element<'a, Message> {
 
 /// A line of small text under a field: a hint, or what went wrong.
 fn note<'a>(s: impl text::IntoFragment<'a>, color: Color) -> Element<'a, Message> {
-    container(text(s).size(TEXT_SM).line_height(line(LINE_SM)).color(color))
-        .padding(Padding {
-            top: SPACE_XS + 2.0,
-            ..Padding::ZERO
-        })
-        .into()
+    container(
+        text(s)
+            .size(TEXT_SM)
+            .line_height(line(LINE_SM))
+            .color(color)
+            .wrapping(iced_core::text::Wrapping::WordOrGlyph),
+    )
+    .padding(Padding {
+        top: SPACE_XS + 2.0,
+        ..Padding::ZERO
+    })
+    .into()
 }
 
 fn cancel<'a>(t: &'a Tokens, label: &'static str, message: Message) -> Element<'a, Message> {
