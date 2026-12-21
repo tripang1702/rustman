@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use rustman_core::domain::{
     collection::{Collection, SavedRequest},
-    environment::AppEnvironment,
+    environment::EnvVariable,
     group::{ImportedCollection, ImportedGroup},
     request::{
         ApiKeyLocation, AuthType, BodyType, FormField, FormFieldType, HttpMethod, KeyValue,
@@ -362,30 +362,18 @@ fn variables(list: Option<&Value>) -> Vec<(String, String)> {
 // ── Import ────────────────────────────────────────────────────────────────────
 
 /// A v2.0 or v2.1 collection file, with warnings for what it held that
-/// Rustman can't represent. The collection's variables come as an
-/// environment named after it.
+/// Rustman can't represent. The collection's variables become its Vars.
 pub fn import(json: &str) -> Result<ImportOutcome, String> {
     let file: PostmanCollection =
         serde_json::from_str(json).map_err(|e| format!("Invalid Postman JSON: {e}"))?;
     let variables = variables(file.variable.as_ref());
-    let (collection, warnings) = convert(file);
-    let environments = (!variables.is_empty())
-        .then(|| AppEnvironment {
-            id: uuid::Uuid::new_v4().to_string(),
-            name: collection.collection.name.clone(),
-            variables: variables
-                .into_iter()
-                .map(|(key, value)| rustman_core::domain::environment::EnvVariable::new(key, value))
-                .collect(),
-            is_active: false,
-            color: None,
-            parent_id: None,
-        })
+    let (mut collection, warnings) = convert(file);
+    collection.collection.variables = variables
         .into_iter()
+        .map(|(key, value)| EnvVariable::new(key, value))
         .collect();
     Ok(ImportOutcome {
         collections: vec![collection],
-        environments,
         warnings,
         ..ImportOutcome::default()
     })
@@ -1217,21 +1205,17 @@ mod import_export_tests {
     }
 
     #[test]
-    fn collection_variables_import_as_an_environment() {
+    fn collection_variables_import_as_collection_variables() {
         let outcome = import(&fixture("postman-v2.1-storefront.json")).unwrap();
-        let [env] = outcome.environments.as_slice() else {
-            panic!("{:?}", outcome.environments);
-        };
-        assert_eq!(env.name, outcome.collections[0].collection.name);
-        assert!(!env.is_active);
-        let mut vars: Vec<(&str, &str)> = env
-            .variables
+        assert!(outcome.environments.is_empty());
+        let vars = &outcome.collections[0].collection.variables;
+        let mut pairs: Vec<(&str, &str)> = vars
             .iter()
             .map(|v| (v.key.as_str(), v.value.as_str()))
             .collect();
-        vars.sort_unstable();
+        pairs.sort_unstable();
         assert_eq!(
-            vars,
+            pairs,
             [("base_url", "https://api.example.com/v1"), ("token", "")]
         );
 
@@ -1241,14 +1225,15 @@ mod import_export_tests {
                 {"value": "keyless"}, "junk"]}"#,
         )
         .unwrap();
-        let pairs: Vec<(&str, &str)> = outcome.environments[0]
+        let pairs: Vec<(&str, &str)> = outcome.collections[0]
+            .collection
             .variables
             .iter()
             .map(|v| (v.key.as_str(), v.value.as_str()))
             .collect();
         assert_eq!(pairs, [("n", "3")]);
         let outcome = import(r#"{"info": {"name": "c"}, "item": [], "variable": {}}"#).unwrap();
-        assert!(outcome.environments.is_empty());
+        assert!(outcome.collections[0].collection.variables.is_empty());
     }
 
     #[test]

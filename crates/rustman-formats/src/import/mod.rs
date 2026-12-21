@@ -31,7 +31,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default)]
 pub struct ImportOutcome {
     pub collections: Vec<ImportedCollection>,
-    /// New and inactive, e.g. a Postman collection's own variables.
+    /// New and inactive, e.g. an `OpenCollection` or Insomnia export's
+    /// environments.
     pub environments: Vec<AppEnvironment>,
     pub warnings: Vec<String>,
     /// The OpenAPI `operationId` each request was made from, by request id.

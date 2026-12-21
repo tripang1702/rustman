@@ -392,23 +392,23 @@ mod tests {
     }
 
     #[test]
-    fn a_postman_file_s_variables_arrive_as_an_environment_once() {
+    fn a_postman_file_s_variables_land_on_the_collection_and_survive_a_reload() {
         let postman = r#"{"info":{"name":"Shop","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
             "variable":[{"key":"base","value":"https://shop.example"}],
             "item":[{"name":"List","request":{"method":"GET","url":"{{base}}/items"}}]}"#;
         let dir = TempDir::new("postman-variables");
         let mut state = crate::app::boot::load(dir.path().to_path_buf());
-        for _ in 0..2 {
-            let outcome = crate::services::import::import_collection(postman).expect("valid Postman file");
-            let _ = crate::app::update::update(&mut state, crate::message::Message::Import(super::ImportMsg::CollectionsImported(outcome)));
-        }
-        let [env] = state.environments.as_slice() else { panic!("{:?}", state.environments) };
-        assert_eq!((env.name.as_str(), env.is_active), ("Shop", true), "the only environment is the active one");
-        assert_eq!(env.get("base"), Some("https://shop.example"));
+        let outcome = crate::services::import::import_collection(postman).expect("valid Postman file");
+        let _ = crate::app::update::update(&mut state, crate::message::Message::Import(super::ImportMsg::CollectionsImported(outcome)));
+        assert!(state.environments.is_empty(), "collection variables don't create an environment");
+        let [collection] = state.collections.as_slice() else { panic!("{:?}", state.collections) };
+        assert_eq!(collection.variables.len(), 1);
+        assert_eq!((collection.variables[0].key.as_str(), collection.variables[0].value.as_str()), ("base", "https://shop.example"));
         let _ = state.db();
         let reloaded = crate::app::boot::load(dir.path().to_path_buf());
-        assert_eq!(reloaded.environments.len(), 1, "saved, and not added twice");
-        assert!(reloaded.environments[0].is_active);
+        assert!(reloaded.environments.is_empty());
+        assert_eq!(reloaded.collections[0].variables.len(), 1);
+        assert_eq!(reloaded.collections[0].variables[0].value, "https://shop.example");
     }
 
     #[test]
