@@ -1168,8 +1168,8 @@ pub enum ProxyMode { Off, On, System, Pac { location: String } }
 > JSON validation and an AWS SigV4 note match the wire request. Snapshot
 > fixtures in `crates/rustman-formats/tests/fixtures/codegen/` cover JSON,
 > form and multipart bodies for every target, with separate tests for HAR
-> validity, auth query keys and invalid GraphQL variables. In the app, a `</>`
-> button in the URL bar (and the command palette) opens the dialog with a
+> validity, auth query keys and invalid GraphQL variables. In the app, the
+> URL bar's actions menu (and the command palette) opens the dialog with a
 > language picker, copyable preview and **Keep {{variables}}**, reusing the
 > cURL modal; Ctrl/Cmd+E still opens it directly on cURL. Inherited
 > collection/folder auth and collection headers are applied, and the

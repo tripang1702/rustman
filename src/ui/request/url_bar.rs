@@ -1,6 +1,6 @@
 //! The URL row: one 36 px field holding the method menu and the URL, then
-//! Send (or Cancel), the "…" menu for import and cURL export, and the
-//! environment chip.
+//! Send (or Cancel), the "…" menu for import, code generation and cURL
+//! export, and the environment chip.
 
 use std::ops::Range;
 
@@ -13,7 +13,7 @@ use crate::domain::request::HttpMethod;
 use crate::message::{AppMsg, MenuId, Message, RequestMsg, SidebarMsg, SidebarPanel, VariableScopeChoice};
 use crate::state::tabs::{CompletionField, RequestTabState};
 use crate::ui::components::button::{Size, Variant, button};
-use crate::ui::components::icon_button::{IconSize, icon_button, icon_button_toggled};
+use crate::ui::components::icon_button::{IconSize, icon_button_toggled};
 use crate::ui::components::menu::{self, Align, Entry, Item};
 use crate::ui::components::tooltip::shortcut;
 use crate::ui::components::hover_box::hover_box;
@@ -62,7 +62,6 @@ pub fn view<'a>(tab: &'a RequestTabState, state: &'a AppState, t: &'a Tokens) ->
         .padding([SPACE_MD, SPACE_LG]);
     bar = bar.push(if ws { ws_action(tab, t) } else { send_or_cancel(tab, t) });
     if !ws {
-        bar = bar.push(code_button(t));
         bar = bar.push(actions_menu(open_menu == Some(MenuId::UrlActions), t));
     }
     // The environment chip sits a step further out than the other controls.
@@ -233,12 +232,6 @@ fn ws_action<'a>(tab: &'a RequestTabState, t: &'a Tokens) -> Element<'a, Message
     button(t, label, variant, Size::Hero)
         .on_press_maybe(msg.map(Message::Request))
         .into()
-}
-
-fn code_button(t: &Tokens) -> Element<'_, Message> {
-    let trigger = icon_button(t, icons::code(), IconSize::Large)
-        .on_press(Message::Request(RequestMsg::OpenCodeGenerator));
-    tooltip(t, trigger, "Generate code", None)
 }
 
 fn actions_menu(open: bool, t: &Tokens) -> Element<'_, Message> {

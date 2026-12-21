@@ -706,13 +706,14 @@ mod codegen_ui_tests {
     }
 
     #[test]
-    fn the_url_bar_shows_the_code_button_and_the_dialog_renders_its_controls() {
+    fn the_code_dialog_renders_its_controls_without_a_url_bar_icon() {
         let dir = TempDir::new("codegen-ui");
         let mut state = crate::app::scratch_state(dir.path().to_path_buf());
         state.tabs.active_tab_mut().set_url("https://api.example.com/items".into());
 
         let texts = rendered_texts(&state);
-        assert!(texts.iter().any(|t| t == "</>"), "no code button: {texts:?}");
+        assert!(texts.iter().all(|t| t != "</>"), "standalone code icon still rendered: {texts:?}");
+        assert!(texts.iter().all(|t| t != "Generate code"), "menu should start closed: {texts:?}");
 
         state.codegen_open = true;
         state.chrome.codegen_target = Target::Python;
