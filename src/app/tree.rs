@@ -95,9 +95,7 @@ pub fn insert_collection(state: &mut AppState, imported: ImportedCollection) {
 
     if exists {
         if let Some(existing) = state.collections.iter_mut().find(|c| c.id == col.id) {
-            existing.name = col.name.clone();
-            existing.description.clone_from(&col.description);
-            existing.source.clone_from(&col.source);
+            *existing = col.clone();
         }
     } else {
         state.collections.push(col.clone());

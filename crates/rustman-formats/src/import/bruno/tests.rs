@@ -127,15 +127,13 @@ fn classic_bru_environments_annotations_and_secrets() {
     ];
 
     let outcome = import_bruno_files(&files).expect("env tree imports");
-    assert_eq!(outcome.environments.len(), 2);
-
-    let coll_env = outcome
-        .environments
+    let vars = &outcome.collections[0].collection.variables;
+    let coll_vars: Vec<(&str, &str)> = vars
         .iter()
-        .find(|e| e.name == "EnvTest")
-        .expect("collection env");
-    assert_eq!(coll_env.get("baseUrl"), Some("https://api.example.com"));
-    assert!(coll_env.get("disabledVar").is_none());
+        .map(|v| (v.key.as_str(), v.value.as_str()))
+        .collect();
+    assert_eq!(coll_vars, [("baseUrl", "https://api.example.com")]);
+    assert_eq!(outcome.environments.len(), 1);
 
     let prod_env = outcome
         .environments
@@ -255,8 +253,16 @@ fn opencollection_yaml_with_stray_tab_and_examples() {
     assert_eq!(req.body_type, BodyType::Json);
     assert_eq!(req.body, "{\"ok\":true}");
 
-    // Collection vars + StownApi env
-    assert_eq!(outcome.environments.len(), 2);
+    // Manifest variables become collection Vars; StownApi stays an environment.
+    let vars: Vec<(&str, &str)> = col
+        .collection
+        .variables
+        .iter()
+        .map(|v| (v.key.as_str(), v.value.as_str()))
+        .collect();
+    assert_eq!(vars, [("host", "https://contpaqi.local")]);
+    assert_eq!(outcome.environments.len(), 1);
+    assert_eq!(outcome.environments[0].name, "StownApi");
 }
 
 #[test]
@@ -268,7 +274,11 @@ fn single_file_registry_imports_bruno_json_and_standalone_bru() {
         "root": {
             "request": {
                 "auth": { "mode": "bearer", "bearer": { "token": "{{tok}}" } },
-                "headers": [{ "name": "X-Root", "value": "1", "enabled": true }]
+                "headers": [{ "name": "X-Root", "value": "1", "enabled": true }],
+                "vars": { "req": [
+                    { "name": "base", "value": "https://json.local", "enabled": true },
+                    { "name": "disabled", "value": "no", "enabled": false }
+                ] }
             }
         },
         "items": [
@@ -312,6 +322,13 @@ fn single_file_registry_imports_bruno_json_and_standalone_bru() {
     let list_users = &outcome.collections[0].groups[0].requests[0];
     assert_eq!(list_users.auth_type, AuthType::Bearer);
     assert_eq!(list_users.bearer_token, "{{tok}}");
+    let root_vars: Vec<(&str, &str)> = outcome.collections[0]
+        .collection
+        .variables
+        .iter()
+        .map(|v| (v.key.as_str(), v.value.as_str()))
+        .collect();
+    assert_eq!(root_vars, [("base", "https://json.local")]);
     assert_eq!(outcome.environments.len(), 1);
     assert!(outcome.warnings.iter().any(|w| w.contains("tok")));
 

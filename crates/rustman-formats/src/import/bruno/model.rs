@@ -185,7 +185,12 @@ pub(super) fn into_outcome(mut col: BrunoCollection) -> ImportOutcome {
     } else {
         col.name.trim().to_owned()
     };
-    let collection = Collection::new(name);
+    let mut collection = Collection::new(name);
+    collection.variables = col
+        .variables
+        .into_iter()
+        .map(|(key, value)| EnvVariable::new(key, value))
+        .collect();
     let mut converter = Converter {
         collection_id: collection.id.clone(),
         warnings: std::mem::take(&mut col.warnings),
@@ -203,20 +208,6 @@ pub(super) fn into_outcome(mut col: BrunoCollection) -> ImportOutcome {
     let groups = converter.convert_folders(&root, col.folders, 0);
 
     let mut environments = Vec::new();
-    if !col.variables.is_empty() {
-        environments.push(AppEnvironment {
-            id: uuid::Uuid::new_v4().to_string(),
-            name: collection.name.clone(),
-            variables: col
-                .variables
-                .into_iter()
-                .map(|(key, value)| EnvVariable::new(key, value))
-                .collect(),
-            is_active: false,
-            color: None,
-            parent_id: None,
-        });
-    }
     for mut env in col.environments {
         if !env.secret_names.is_empty() {
             for secret in &env.secret_names {

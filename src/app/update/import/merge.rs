@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::domain::collection::{Collection, SavedRequest};
+use crate::domain::environment::EnvVariable;
 use crate::domain::group::{ImportedCollection, ImportedGroup};
 use crate::domain::request::{AuthType, FormField, KeyValue};
 use crate::services::vcs::{keep_local_collection_secrets, keep_local_group_secrets, keep_local_secrets};
@@ -61,11 +62,42 @@ pub(super) fn merge(local: &ImportedCollection, mut upstream: ImportedCollection
     if let Some(source) = &mut source {
         source.rekey_operations(&renamed);
     }
+    let variables = merge_collection_variables(
+        std::mem::take(&mut upstream.collection.variables),
+        &local.collection.variables,
+    );
+    summary.collection_vars_changed = variables != local.collection.variables;
     upstream.collection = Collection {
         source,
+        variables,
         ..local.collection.clone()
     };
     (upstream, summary)
+}
+
+/// Source collection variables update rows by key while rows added or
+/// marked secret locally stay. Matching rows keep their local id, and a
+/// locally secret value is never replaced by the source.
+fn merge_collection_variables(mut theirs: Vec<EnvVariable>, mine: &[EnvVariable]) -> Vec<EnvVariable> {
+    for row in &mut theirs {
+        let key = row.key.trim();
+        let Some(local) = mine.iter().find(|m| m.key.trim() == key) else {
+            continue;
+        };
+        if !local.id.is_empty() {
+            local.id.clone_into(&mut row.id);
+        }
+        if local.secret {
+            row.secret = true;
+            row.value.clone_from(&local.value);
+        }
+    }
+    for local in mine {
+        if !theirs.iter().any(|row| row.key.trim() == local.key.trim()) {
+            theirs.push(local.clone());
+        }
+    }
+    theirs
 }
 
 /// Gives each folder of `theirs` the id of the folder of `mine` it matches
@@ -437,6 +469,33 @@ mod tests {
             serde_json::to_value(&local).unwrap(),
             "every id is the one here"
         );
+    }
+
+    #[test]
+    fn collection_variables_refresh_from_the_source_while_local_ones_stay() {
+        let mut local = collection("c", Vec::new(), Vec::new(), &[]);
+        let mut base = EnvVariable::new("base".into(), "https://old.test".into());
+        base.id = "local-base".into();
+        let mut local_only = EnvVariable::new("local".into(), "keep".into());
+        local_only.secret = true;
+        local.collection.variables = vec![base, local_only];
+        let mut upstream = collection("fresh", Vec::new(), Vec::new(), &[]);
+        upstream.collection.variables = vec![
+            EnvVariable::new("base".into(), "https://new.test".into()),
+            EnvVariable::new("added".into(), "new".into()),
+        ];
+
+        let (merged, summary) = merge(&local, upstream);
+
+        let vars = &merged.collection.variables;
+        assert_eq!(vars.len(), 3);
+        assert_eq!(vars[0].id, "local-base", "matching rows keep their id");
+        assert_eq!((vars[0].key.as_str(), vars[0].value.as_str()), ("base", "https://new.test"));
+        assert_eq!((vars[1].key.as_str(), vars[1].value.as_str()), ("added", "new"));
+        assert_eq!((vars[2].key.as_str(), vars[2].value.as_str()), ("local", "keep"));
+        assert!(vars[2].secret, "locally secret metadata stays");
+        assert!(summary.collection_vars_changed);
+        assert!(!summary.is_empty());
     }
 
     #[test]

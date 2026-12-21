@@ -69,11 +69,15 @@ pub struct RefreshSummary {
     pub added: Vec<String>,
     pub changed: Vec<String>,
     pub removed: Vec<String>,
+    pub collection_vars_changed: bool,
 }
 
 impl RefreshSummary {
     pub fn is_empty(&self) -> bool {
-        self.added.is_empty() && self.changed.is_empty() && self.removed.is_empty()
+        self.added.is_empty()
+            && self.changed.is_empty()
+            && self.removed.is_empty()
+            && !self.collection_vars_changed
     }
 
     /// "3 added, 1 changed, 2 removed".
@@ -83,11 +87,16 @@ impl RefreshSummary {
 
     /// "Added: a; b; c; and 2 more", for each kind of change there is.
     pub fn details(&self) -> Vec<String> {
-        [("Added", &self.added), ("Changed", &self.changed), ("Removed", &self.removed)]
-            .into_iter()
-            .filter(|(_, names)| !names.is_empty())
-            .map(|(kind, names)| format!("{kind}: {}", rustman_core::text::listed(names, NAMES_LISTED)))
-            .collect()
+        let mut details: Vec<String> =
+            [("Added", &self.added), ("Changed", &self.changed), ("Removed", &self.removed)]
+                .into_iter()
+                .filter(|(_, names)| !names.is_empty())
+                .map(|(kind, names)| format!("{kind}: {}", rustman_core::text::listed(names, NAMES_LISTED)))
+                .collect();
+        if self.collection_vars_changed {
+            details.push("Collection Vars changed".to_owned());
+        }
+        details
     }
 }
 
@@ -98,10 +107,13 @@ mod tests {
     #[test]
     fn a_summary_counts_every_kind_and_names_the_first_few() {
         let names = |n: usize| (1..=n).map(|i| format!("r{i}")).collect::<Vec<_>>();
-        let summary = RefreshSummary { added: names(5), changed: names(1), removed: Vec::new() };
+        let summary = RefreshSummary { added: names(5), changed: names(1), removed: Vec::new(), ..Default::default() };
         assert_eq!(summary.counts(), "5 added, 1 changed, 0 removed");
         assert_eq!(summary.details(), ["Added: r1; r2; r3; and 2 more", "Changed: r1"]);
+        let vars_only = RefreshSummary { collection_vars_changed: true, ..Default::default() };
+        assert_eq!(vars_only.details(), ["Collection Vars changed"]);
         assert!(!summary.is_empty());
+        assert!(!vars_only.is_empty());
         assert!(RefreshSummary::default().is_empty());
     }
 }

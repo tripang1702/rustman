@@ -119,6 +119,121 @@ fn a_parent_folder_imports_every_bruno_project_and_records_its_folder() {
 }
 
 #[test]
+fn bruno_collection_variables_land_in_each_collection_not_in_global_environments() {
+    let source = TempDir::new("bruno-vars-source");
+    let root = source.path();
+    write(
+        root.join("alpha/bruno.json"),
+        r#"{"version":"1","name":"Alpha"}"#,
+    );
+    write(
+        root.join("alpha/collection.bru"),
+        "vars:pre-request {\n  base: https://alpha.test\n  tenant: alpha\n}\n",
+    );
+    write(
+        root.join("alpha/ping.bru"),
+        &classic_request("Ping alpha", "{{base}}/{{tenant}}"),
+    );
+    write(
+        root.join("beta/opencollection.yml"),
+        "opencollection: 1.0.0\ninfo:\n  name: Beta\nrequest:\n  variables:\n    - name: base\n      value: https://beta.test\n",
+    );
+    write(
+        root.join("beta/health.yml"),
+        "info:\n  name: Health\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: '{{base}}/health'\n",
+    );
+
+    let (mut state, dir) = app("bruno-vars-state");
+    import_folder(&mut state, root);
+
+    let vars = |state: &AppState, name: &str| -> Vec<(String, String)> {
+        let collection = state
+            .collections
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("missing collection {name}"));
+        collection
+            .variables
+            .iter()
+            .map(|v| (v.key.clone(), v.value.clone()))
+            .collect()
+    };
+    let expected_alpha = [
+        ("base".to_owned(), "https://alpha.test".to_owned()),
+        ("tenant".to_owned(), "alpha".to_owned()),
+    ];
+    let expected_beta = [("base".to_owned(), "https://beta.test".to_owned())];
+    assert_eq!(vars(&state, "Alpha"), expected_alpha);
+    assert_eq!(vars(&state, "Beta"), expected_beta);
+    assert!(
+        state.environments.is_empty(),
+        "Bruno collection vars must not create global environments: {:?}",
+        state.environments.iter().map(|e| &e.name).collect::<Vec<_>>()
+    );
+
+    let _ = state.db();
+    let reloaded = crate::app::boot::load(dir.path().to_path_buf());
+    assert!(reloaded.environments.is_empty());
+    assert_eq!(vars(&reloaded, "Alpha"), expected_alpha);
+    assert_eq!(vars(&reloaded, "Beta"), expected_beta);
+}
+
+#[test]
+fn refreshing_a_bruno_folder_updates_collection_vars_and_keeps_locally_secret_ones() {
+    let source = TempDir::new("bruno-vars-refresh-source");
+    let project = source.path().join("Vars");
+    write(project.join("bruno.json"), r#"{"version":"1","name":"Vars"}"#);
+    write(
+        project.join("collection.bru"),
+        "vars:pre-request {\n  base: https://old.test\n}\n",
+    );
+    write(
+        project.join("ping.bru"),
+        &classic_request("Ping", "{{base}}/ping"),
+    );
+
+    let (mut state, dir) = app("bruno-vars-refresh-state");
+    import_folder(&mut state, &project);
+    let id = state.collections[0].id.clone();
+    let base_id = state.collections[0].variables[0].id.clone();
+    let mut local_secret = crate::domain::environment::EnvVariable::new("api_key".into(), "s3cret".into());
+    local_secret.secret = true;
+    state.collections[0].variables.push(local_secret);
+
+    write(
+        project.join("collection.bru"),
+        "vars:pre-request {\n  base: https://new.test\n  extra: added\n}\n",
+    );
+    refresh(&mut state, RefreshMsg::Asked(id));
+    let Some(RefreshPhase::Ready { summary, .. }) = state.refresh.as_ref().map(|r| &r.phase) else {
+        panic!("expected a summary, got {:?}", state.refresh.as_ref().map(|r| &r.phase));
+    };
+    assert!(summary.collection_vars_changed);
+    assert_eq!(summary.details(), ["Collection Vars changed"]);
+
+    refresh(&mut state, RefreshMsg::Confirmed);
+    let vars = |state: &AppState| -> Vec<(String, String, String, bool)> {
+        state.collections[0]
+            .variables
+            .iter()
+            .map(|v| (v.id.clone(), v.key.clone(), v.value.clone(), v.secret))
+            .collect()
+    };
+    let refreshed = vars(&state);
+    assert_eq!(refreshed.len(), 3, "{refreshed:?}");
+    assert_eq!(refreshed[0], (base_id.clone(), "base".into(), "https://new.test".into(), false));
+    assert_eq!(refreshed[1].1, "extra");
+    assert_eq!(refreshed[1].2, "added");
+    assert_eq!(refreshed[2].1, "api_key");
+    assert_eq!(refreshed[2].2, "s3cret");
+    assert!(refreshed[2].3);
+
+    let _ = state.db();
+    let reloaded = crate::app::boot::load(dir.path().to_path_buf());
+    assert_eq!(vars(&reloaded), refreshed);
+}
+
+#[test]
 fn a_folder_without_bruno_projects_is_refused() {
     let source = TempDir::new("bruno-no-project");
     std::fs::write(source.path().join("notes.txt"), "not a project").unwrap();

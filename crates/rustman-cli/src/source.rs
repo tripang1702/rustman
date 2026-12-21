@@ -18,9 +18,8 @@ pub(crate) struct Loaded {
     /// The app's global scripts, for a collection saved in the app.
     pub(crate) global: Scripts,
     /// The `--env` environment, or an empty one, with the `--var`s set and
-    /// a source's own variables, like a Postman or Bruno collection's, under
-    /// both. It lives for the whole run, so what one request's scripts set,
-    /// the next one reads.
+    /// a source's environments under it. It lives for the whole run, so what
+    /// one request's scripts set, the next one reads.
     pub(crate) env: AppEnvironment,
     /// The `--var` pairs, as the highest-precedence runtime layer: they
     /// override what a script sets, the same as typing them in for every
@@ -328,7 +327,16 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].name, "Ping");
         assert_eq!(requests[0].url, "{{base}}/ping");
-        assert_eq!(loaded.env.get("base"), Some("https://example.test"));
+        let vars = &loaded.collections[0].collection.variables;
+        assert_eq!(vars.len(), 1);
+        assert_eq!(
+            (vars[0].key.as_str(), vars[0].value.as_str()),
+            ("base", "https://example.test")
+        );
+        assert!(
+            loaded.env.variables.is_empty(),
+            "collection variables stay on the collection"
+        );
     }
 
     #[test]
