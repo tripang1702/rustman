@@ -37,7 +37,7 @@ pub(crate) fn load(options: &RunOptions) -> Result<Loaded, String> {
     let saved = if from_file && options.env.is_none() {
         None
     } else {
-        Some(saved_data(&data_dir(options))?)
+        Some(saved_data(&resolve_data_dir(options.data_dir.as_deref()))?)
     };
     let workspace = saved.as_ref().map(|(ws, _)| ws);
     let (outcome, global) = match &saved {
@@ -84,12 +84,41 @@ pub(crate) fn load(options: &RunOptions) -> Result<Loaded, String> {
     })
 }
 
-fn data_dir(options: &RunOptions) -> PathBuf {
-    options.data_dir.clone().unwrap_or_else(|| {
-        dirs::data_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("rustman")
+/// What `docs` needs from a source: its collections and the environments
+/// whose variable names it lists. Values are never read by the generator.
+pub(crate) struct DocsSource {
+    pub(crate) collections: Vec<ImportedCollection>,
+    pub(crate) environments: Vec<AppEnvironment>,
+}
+
+/// Loads the source for `docs`: a collection file, or a saved collection
+/// from the app's data directory.
+pub(crate) fn load_docs(source: &str, data_dir: Option<&Path>) -> Result<DocsSource, String> {
+    let file = Path::new(source);
+    if file.is_file() {
+        let outcome = imported(file)?;
+        return Ok(DocsSource {
+            collections: outcome.collections,
+            environments: outcome.environments,
+        });
+    }
+    let (workspace, _) = saved_data(&resolve_data_dir(data_dir))?;
+    let collection = saved_collection(&workspace, source)?;
+    Ok(DocsSource {
+        collections: vec![collection],
+        environments: workspace.environments,
     })
+}
+
+fn resolve_data_dir(chosen: Option<&Path>) -> PathBuf {
+    chosen.map_or_else(
+        || {
+            dirs::data_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("rustman")
+        },
+        Path::to_path_buf,
+    )
 }
 
 /// The app's saved workspace and global scripts. A directory without the

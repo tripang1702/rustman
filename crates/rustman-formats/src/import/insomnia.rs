@@ -59,6 +59,11 @@ pub fn import(input: &str) -> Result<ImportOutcome, String> {
             .unwrap_or("Imported Insomnia")
             .to_owned();
         let mut collection = Collection::new(name);
+        workspace
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .clone_into(&mut collection.description);
         let base_vars: Vec<EnvVariable> = objects
             .iter()
             .copied()
@@ -188,6 +193,11 @@ fn children_of(
                     .and_then(Value::as_str)
                     .unwrap_or("Folder")
                     .to_owned();
+                let description = resource
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
                 let (child_requests, child_groups) = children_of(
                     resources,
                     &id,
@@ -208,6 +218,7 @@ fn children_of(
                     parent_id: group_id.unwrap_or(collection_id).to_owned(),
                     parent_is_collection: group_id.is_none(),
                     name,
+                    description,
                     sort_order: i64::try_from(index).unwrap_or(i64::MAX),
                     requests,
                     groups: child_groups,
@@ -253,6 +264,11 @@ fn request_from(
         name.clone(),
         i64::try_from(sort_order).unwrap_or(i64::MAX),
     );
+    resource
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .clone_into(&mut req.description);
     req.method = method;
     let params: Vec<_> = resource
         .get("parameters")

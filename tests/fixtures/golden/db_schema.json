@@ -48,6 +48,13 @@
       "not_null": false,
       "default": null,
       "primary_key": false
+    },
+    {
+      "name": "description",
+      "type": "TEXT",
+      "not_null": false,
+      "default": null,
+      "primary_key": false
     }
   ],
   "environments": [

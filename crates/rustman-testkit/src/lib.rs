@@ -228,6 +228,7 @@ pub fn blank_request(id: &str, name: &str) -> SavedRequest {
         group_id: None,
         sort_order: 0,
         name: name.into(),
+        description: String::new(),
         method: HttpMethod::Get,
         url: String::new(),
         headers: Vec::new(),
@@ -284,6 +285,7 @@ pub fn blank_request(id: &str, name: &str) -> SavedRequest {
         encode_url: None,
         request_vars: Vec::new(),
         tags: Vec::new(),
+        examples: Vec::new(),
     }
 }
 
@@ -322,6 +324,7 @@ pub fn full_saved_request() -> SavedRequest {
         group_id: Some("grp-products".into()),
         sort_order: 7,
         name: "Update product (every field)".into(),
+        description: String::new(),
         method: HttpMethod::Patch,
         url: "{{base_url}}/products/42?expand=variants&trace=on".into(),
         headers: vec![
@@ -388,6 +391,7 @@ pub fn full_saved_request() -> SavedRequest {
         encode_url: None,
         request_vars: Vec::new(),
         tags: Vec::new(),
+        examples: Vec::new(),
     }
 }
 
@@ -560,6 +564,7 @@ pub fn sample_collection() -> ImportedCollection {
         collection: Collection {
             id: COLLECTION_ID.into(),
             name: "Storefront API".into(),
+            description: String::new(),
             created_at: 1_785_000_000_000,
             source: None,
             variables: Vec::new(),
@@ -573,6 +578,7 @@ pub fn sample_collection() -> ImportedCollection {
                 parent_id: COLLECTION_ID.into(),
                 parent_is_collection: true,
                 name: "Catalog".into(),
+                description: String::new(),
                 sort_order: 0,
                 requests: vec![catalog_req],
                 variables: Vec::new(),
@@ -583,6 +589,7 @@ pub fn sample_collection() -> ImportedCollection {
                     parent_id: "grp-catalog".into(),
                     parent_is_collection: false,
                     name: "Products".into(),
+                    description: String::new(),
                     sort_order: 0,
                     requests: vec![full, upload],
                     groups: Vec::new(),
@@ -596,6 +603,7 @@ pub fn sample_collection() -> ImportedCollection {
                 parent_id: COLLECTION_ID.into(),
                 parent_is_collection: true,
                 name: "Empty folder".into(),
+                description: String::new(),
                 sort_order: 1,
                 requests: Vec::new(),
                 groups: Vec::new(),
@@ -615,6 +623,7 @@ pub fn second_collection() -> ImportedCollection {
         collection: Collection {
             id: "col-auth".into(),
             name: "Auth service".into(),
+            description: String::new(),
             created_at: 1_785_000_100_000,
             source: None,
             variables: Vec::new(),

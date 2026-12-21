@@ -31,6 +31,8 @@ struct PostmanCollection {
 #[derive(Deserialize)]
 struct PostmanInfo {
     name: String,
+    #[serde(default)]
+    description: Option<Value>,
 }
 
 /// One entry of an `item` list. Postman tells a folder from a request only
@@ -51,6 +53,8 @@ enum PostmanItem {
 struct RawItem {
     #[serde(default)]
     name: String,
+    #[serde(default)]
+    description: Option<Value>,
     item: Option<Vec<PostmanItem>>,
     /// Raw JSON, parsed in `try_from`, so its errors can name the item.
     request: Option<Value>,
@@ -60,12 +64,14 @@ struct RawItem {
 
 struct PostmanFolder {
     name: String,
+    description: String,
     item: Vec<PostmanItem>,
     auth: Option<PostmanAuth>,
 }
 
 struct PostmanRequestItem {
     name: String,
+    description: String,
     request: PostmanRequest,
 }
 
@@ -106,10 +112,12 @@ impl TryFrom<RawItem> for PostmanItem {
     fn try_from(raw: RawItem) -> Result<Self, ItemError> {
         let RawItem {
             name,
+            description,
             item,
             request,
             auth,
         } = raw;
+        let description = description_text(description.as_ref());
         if let Some(item) = item {
             let auth = auth
                 .map(serde_json::from_value)
@@ -118,7 +126,12 @@ impl TryFrom<RawItem> for PostmanItem {
                     name: name.clone(),
                     reason,
                 })?;
-            return Ok(Self::Folder(Box::new(PostmanFolder { name, item, auth })));
+            return Ok(Self::Folder(Box::new(PostmanFolder {
+                name,
+                description,
+                item,
+                auth,
+            })));
         }
         let request = match request {
             // Both schema versions allow the short form `"request": "<url>"`.
@@ -131,6 +144,7 @@ impl TryFrom<RawItem> for PostmanItem {
         };
         Ok(Self::Request(Box::new(PostmanRequestItem {
             name,
+            description,
             request,
         })))
     }
@@ -331,6 +345,16 @@ impl AuthSettings {
     }
 }
 
+/// A Postman description: a string, or an object with a `content` string.
+fn description_text(value: Option<&Value>) -> String {
+    let text = match value {
+        Some(Value::String(text)) => Some(text.as_str()),
+        Some(Value::Object(obj)) => obj.get("content").and_then(Value::as_str),
+        _ => None,
+    };
+    text.unwrap_or_default().to_owned()
+}
+
 /// A setting or variable value as text: numbers and booleans in their JSON
 /// spelling, and `null` as nothing.
 fn value_text(value: &Value) -> Option<String> {
@@ -382,7 +406,8 @@ pub fn import(json: &str) -> Result<ImportOutcome, String> {
 /// The collection a parsed file describes, plus warnings about what it
 /// held that Rustman can't represent.
 fn convert(file: PostmanCollection) -> (ImportedCollection, Vec<String>) {
-    let collection = Collection::new(file.info.name);
+    let mut collection = Collection::new(file.info.name);
+    collection.description = description_text(file.info.description.as_ref());
     let mut importer = Importer {
         collection_id: collection.id.clone(),
         warnings: Vec::new(),
@@ -454,6 +479,7 @@ impl Importer {
             parent_id: parent.group_id.unwrap_or(&self.collection_id).to_owned(),
             parent_is_collection: parent.group_id.is_none(),
             name: folder.name.clone(),
+            description: folder.description.clone(),
             sort_order,
             requests,
             groups,
@@ -479,6 +505,7 @@ impl Importer {
             item.name.clone(),
             sort_order,
         );
+        req.description.clone_from(&item.description);
         req.method = match r.method.as_deref().map(str::parse) {
             None => HttpMethod::Get,
             Some(Ok(method)) => method,
@@ -844,12 +871,16 @@ fn json_object(text: &str) -> Option<serde_json::Map<String, Value>> {
 /// The collection as a Postman v2.1 file.
 pub fn export(imported: &ImportedCollection, options: ExportOptions) -> String {
     let imported = options.apply(imported);
+    let mut info = json!({
+        "_postman_id": imported.collection.id,
+        "name": imported.collection.name,
+        "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    });
+    if !imported.collection.description.is_empty() {
+        info["description"] = json!(imported.collection.description);
+    }
     let col = json!({
-        "info": {
-            "_postman_id": imported.collection.id,
-            "name": imported.collection.name,
-            "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-        },
+        "info": info,
         "item": export_items(&imported.groups, &imported.requests),
     });
 
@@ -867,7 +898,12 @@ fn export_items(groups: &[ImportedGroup], requests: &[SavedRequest]) -> Vec<Valu
 }
 
 fn export_group(group: &ImportedGroup) -> Value {
-    json!({ "name": group.name, "item": export_items(&group.groups, &group.requests) })
+    let mut item =
+        json!({ "name": group.name, "item": export_items(&group.groups, &group.requests) });
+    if !group.description.is_empty() {
+        item["description"] = json!(group.description);
+    }
+    item
 }
 
 fn export_request(req: &SavedRequest) -> Value {
@@ -882,7 +918,7 @@ fn export_request(req: &SavedRequest) -> Value {
         headers.push(json!({ "key": "Cookie", "value": req.cookie_string, "disabled": false }));
     }
 
-    json!({
+    let mut item = json!({
         "name": req.name,
         "request": {
             "auth": export_auth(req),
@@ -891,7 +927,11 @@ fn export_request(req: &SavedRequest) -> Value {
             "url": export_url(req),
             "body": export_body(req),
         }
-    })
+    });
+    if !req.description.is_empty() {
+        item["description"] = json!(req.description);
+    }
+    item
 }
 
 /// `url.raw` holds only the enabled params, so the `query` list is where a

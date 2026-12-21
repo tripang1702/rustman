@@ -24,6 +24,7 @@ pub(in crate::app) fn open_collection(
     let Some(collection) = state.collections.iter().find(|c| c.id == id).cloned() else {
         return false;
     };
+    state.example_view = None;
     let already_open = state
         .collection_page
         .as_ref()

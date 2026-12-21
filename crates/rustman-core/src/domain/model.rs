@@ -892,6 +892,7 @@ impl From<Request> for SavedRequest {
             group_id: r.group_id.map(Into::into),
             sort_order: r.sort_order,
             name: r.name,
+            description: String::new(),
             method: r.method,
             url: r.url,
             headers: r.headers,
@@ -948,6 +949,7 @@ impl From<Request> for SavedRequest {
             encode_url: r.encode_url,
             request_vars: r.request_vars,
             tags: r.tags,
+            examples: Vec::new(),
         }
     }
 }
@@ -962,6 +964,8 @@ struct SavedRequestRef<'a> {
     group_id: &'a Option<GroupId>,
     sort_order: i64,
     name: &'a str,
+    #[serde(skip_serializing_if = "is_empty_str")]
+    description: &'a str,
     method: &'a HttpMethod,
     url: &'a str,
     headers: &'a [KeyValue],
@@ -1052,6 +1056,8 @@ struct SavedRequestRef<'a> {
     request_vars: &'a [crate::domain::environment::EnvVariable],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     tags: &'a [String],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    examples: &'a [super::collection::ResponseExample],
 }
 
 fn is_empty_str(s: &&str) -> bool {
@@ -1082,6 +1088,7 @@ impl Serialize for Request {
             group_id: &self.group_id,
             sort_order: self.sort_order,
             name: &self.name,
+            description: "",
             method: &self.method,
             url: &self.url,
             headers: &self.headers,
@@ -1138,6 +1145,7 @@ impl Serialize for Request {
             encode_url: self.encode_url,
             request_vars: &self.request_vars,
             tags: &self.tags,
+            examples: &[],
         }
         .serialize(serializer)
     }

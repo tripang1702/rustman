@@ -17,6 +17,9 @@ fn default_jwt_algo() -> String {
 pub struct Collection {
     pub id: String,
     pub name: String,
+    /// What the collection is for; shown in the docs generator.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     /// Milliseconds since the Unix epoch; collections list oldest first.
     pub created_at: i64,
     /// Where the collection was imported from, for collections that can be
@@ -512,6 +515,7 @@ impl Collection {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
             name,
+            description: String::new(),
             created_at: crate::time::now_millis(),
             source: None,
             variables: Vec::new(),
@@ -538,6 +542,9 @@ pub struct SavedRequest {
     #[serde(default)]
     pub sort_order: i64,
     pub name: String,
+    /// What this request does; shown in the docs generator.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub method: HttpMethod,
     pub url: String,
     pub headers: Vec<KeyValue>,
@@ -643,38 +650,146 @@ pub struct SavedRequest {
     /// collection tags.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Saved response examples attached to this request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub examples: Vec<ResponseExample>,
 }
 
-impl SavedRequest {
-    /// A copy of this request under a fresh id, in `collection_id`, named `name`.
-    pub fn duplicate_in(&self, collection_id: String, name: String) -> Self {
+/// A saved response example: the request that produced it (content only,
+/// so it can't recurse back into a request's own examples) and the response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResponseExample {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub request: SavedRequestSnapshot,
+    pub response: ExampleResponse,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+/// The response half of a saved example.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExampleResponse {
+    pub status: u16,
+    pub status_text: String,
+    /// Sorted header rows, so a saved example is stable on disk.
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+    pub body_is_binary: bool,
+    pub size: usize,
+}
+
+impl ExampleResponse {
+    /// Captures `response` when it is a real response, not a failure.
+    pub fn from_http_response(response: &super::response::HttpResponse) -> Option<Self> {
+        response.error.is_none().then(|| {
+            let mut headers: Vec<(String, String)> = response
+                .headers
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect();
+            headers.sort_by(|a, b| {
+                a.0.to_ascii_lowercase()
+                    .cmp(&b.0.to_ascii_lowercase())
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+            Self {
+                status: response.status,
+                status_text: response.status_text.clone(),
+                headers,
+                body: if response.is_binary {
+                    String::new()
+                } else {
+                    response.body.clone()
+                },
+                body_is_binary: response.is_binary,
+                size: response.body_size,
+            }
+        })
+    }
+}
+
+impl ResponseExample {
+    /// A new example named `name` with a fresh id and the current time.
+    pub fn new(name: String, request: SavedRequestSnapshot, response: ExampleResponse) -> Self {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
-            collection_id,
             name,
-            ..self.clone()
+            request,
+            response,
+            created_at: crate::time::now_millis(),
         }
     }
+}
 
-    /// An empty GET request directly under `collection_id`.
-    pub fn new_in(collection_id: String, name: String) -> Self {
-        Self::new_in_group(collection_id, None, name, 0)
-    }
+/// A request's content at the time an example was saved. Metadata (id,
+/// placement, name, description, examples) stays on the request itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedRequestSnapshot {
+    pub method: HttpMethod,
+    pub url: String,
+    pub headers: Vec<KeyValue>,
+    pub params: Vec<KeyValue>,
+    pub body: String,
+    pub body_type: BodyType,
+    pub graphql_variables: String,
+    pub auth_type: AuthType,
+    pub bearer_token: String,
+    pub basic_user: String,
+    pub basic_pass: String,
+    pub api_key_name: String,
+    pub api_key_value: String,
+    pub api_key_location: ApiKeyLocation,
+    pub form_data_fields: Vec<FormField>,
+    pub cookie_string: String,
+    pub cookies: Vec<KeyValue>,
+    pub jwt_secret: String,
+    pub jwt_subject: String,
+    pub jwt_algo: String,
+    pub wsse_username: String,
+    pub wsse_password: String,
+    pub oauth2_grant: OAuth2Grant,
+    pub oauth2_authorization_url: String,
+    pub oauth2_access_token_url: String,
+    pub oauth2_refresh_token_url: String,
+    pub oauth2_client_id: String,
+    pub oauth2_client_secret: String,
+    pub oauth2_scope: String,
+    pub oauth2_username: String,
+    pub oauth2_password: String,
+    pub oauth2_redirect_uri: String,
+    pub oauth2_token_id: String,
+    pub oauth2_token_placement: TokenPlacement,
+    pub oauth2_token_prefix: String,
+    pub oauth2_token_param: String,
+    pub oauth2_auto_fetch: bool,
+    pub oauth2_auto_refresh: bool,
+    pub oauth2_access_token: String,
+    pub oauth2_refresh_token: String,
+    pub oauth2_expires_at: i64,
+    pub oauth2_extra_params: Vec<KeyValue>,
+    pub aws_access_key_id: String,
+    pub aws_secret_access_key: String,
+    pub aws_session_token: String,
+    pub aws_region: String,
+    pub aws_service: String,
+    pub aws_profile_name: String,
+    pub pre_request_script: String,
+    pub test_script: String,
+    pub timeout_ms: Option<u64>,
+    pub follow_redirects: Option<bool>,
+    pub max_redirects: Option<usize>,
+    pub encode_url: Option<bool>,
+    pub request_vars: Vec<EnvVariable>,
+    pub tags: Vec<String>,
+}
 
-    /// An empty GET request under `group_id` (or the collection itself), at
-    /// position `sort_order` among its siblings.
-    pub fn new_in_group(
-        collection_id: String,
-        group_id: Option<String>,
-        name: String,
-        sort_order: i64,
-    ) -> Self {
+impl Default for SavedRequestSnapshot {
+    fn default() -> Self {
         Self {
-            id: uuid::Uuid::new_v4().to_string(),
-            collection_id,
-            group_id,
-            sort_order,
-            name,
             method: HttpMethod::Get,
             url: String::new(),
             headers: Vec::new(),
@@ -731,6 +846,337 @@ impl SavedRequest {
             encode_url: None,
             request_vars: Vec::new(),
             tags: Vec::new(),
+        }
+    }
+}
+
+impl From<&SavedRequest> for SavedRequestSnapshot {
+    fn from(request: &SavedRequest) -> Self {
+        Self {
+            method: request.method.clone(),
+            url: request.url.clone(),
+            headers: request.headers.clone(),
+            params: request.params.clone(),
+            body: request.body.clone(),
+            body_type: request.body_type.clone(),
+            graphql_variables: request.graphql_variables.clone(),
+            auth_type: request.auth_type.clone(),
+            bearer_token: request.bearer_token.clone(),
+            basic_user: request.basic_user.clone(),
+            basic_pass: request.basic_pass.clone(),
+            api_key_name: request.api_key_name.clone(),
+            api_key_value: request.api_key_value.clone(),
+            api_key_location: request.api_key_location,
+            form_data_fields: request.form_data_fields.clone(),
+            cookie_string: request.cookie_string.clone(),
+            cookies: request.cookies.clone(),
+            jwt_secret: request.jwt_secret.clone(),
+            jwt_subject: request.jwt_subject.clone(),
+            jwt_algo: request.jwt_algo.clone(),
+            wsse_username: request.wsse_username.clone(),
+            wsse_password: request.wsse_password.clone(),
+            oauth2_grant: request.oauth2_grant,
+            oauth2_authorization_url: request.oauth2_authorization_url.clone(),
+            oauth2_access_token_url: request.oauth2_access_token_url.clone(),
+            oauth2_refresh_token_url: request.oauth2_refresh_token_url.clone(),
+            oauth2_client_id: request.oauth2_client_id.clone(),
+            oauth2_client_secret: request.oauth2_client_secret.clone(),
+            oauth2_scope: request.oauth2_scope.clone(),
+            oauth2_username: request.oauth2_username.clone(),
+            oauth2_password: request.oauth2_password.clone(),
+            oauth2_redirect_uri: request.oauth2_redirect_uri.clone(),
+            oauth2_token_id: request.oauth2_token_id.clone(),
+            oauth2_token_placement: request.oauth2_token_placement,
+            oauth2_token_prefix: request.oauth2_token_prefix.clone(),
+            oauth2_token_param: request.oauth2_token_param.clone(),
+            oauth2_auto_fetch: request.oauth2_auto_fetch,
+            oauth2_auto_refresh: request.oauth2_auto_refresh,
+            oauth2_access_token: request.oauth2_access_token.clone(),
+            oauth2_refresh_token: request.oauth2_refresh_token.clone(),
+            oauth2_expires_at: request.oauth2_expires_at,
+            oauth2_extra_params: request.oauth2_extra_params.clone(),
+            aws_access_key_id: request.aws_access_key_id.clone(),
+            aws_secret_access_key: request.aws_secret_access_key.clone(),
+            aws_session_token: request.aws_session_token.clone(),
+            aws_region: request.aws_region.clone(),
+            aws_service: request.aws_service.clone(),
+            aws_profile_name: request.aws_profile_name.clone(),
+            pre_request_script: request.pre_request_script.clone(),
+            test_script: request.test_script.clone(),
+            timeout_ms: request.timeout_ms,
+            follow_redirects: request.follow_redirects,
+            max_redirects: request.max_redirects,
+            encode_url: request.encode_url,
+            request_vars: request.request_vars.clone(),
+            tags: request.tags.clone(),
+        }
+    }
+}
+
+impl From<&crate::domain::model::Request> for SavedRequestSnapshot {
+    fn from(request: &crate::domain::model::Request) -> Self {
+        let auth = &request.auth;
+        let body = &request.body;
+        Self {
+            method: request.method.clone(),
+            url: request.url.clone(),
+            headers: request.headers.clone(),
+            params: request.params.clone(),
+            body: body.text.clone(),
+            body_type: body.kind.into(),
+            graphql_variables: body.graphql_variables.clone(),
+            auth_type: auth.active.into(),
+            bearer_token: auth.bearer.token.clone(),
+            basic_user: auth.basic.user.clone(),
+            basic_pass: auth.basic.pass.clone(),
+            api_key_name: auth.api_key.name.clone(),
+            api_key_value: auth.api_key.value.clone(),
+            api_key_location: auth.api_key.location,
+            form_data_fields: body.form.clone(),
+            cookie_string: auth.cookie.cookies.clone(),
+            cookies: request.script_cookies.clone(),
+            jwt_secret: auth.jwt.secret.clone(),
+            jwt_subject: auth.jwt.subject.clone(),
+            jwt_algo: default_jwt_algo(),
+            wsse_username: auth.wsse.username.clone(),
+            wsse_password: auth.wsse.password.clone(),
+            oauth2_grant: auth.oauth2.grant,
+            oauth2_authorization_url: auth.oauth2.authorization_url.clone(),
+            oauth2_access_token_url: auth.oauth2.access_token_url.clone(),
+            oauth2_refresh_token_url: auth.oauth2.refresh_token_url.clone(),
+            oauth2_client_id: auth.oauth2.client_id.clone(),
+            oauth2_client_secret: auth.oauth2.client_secret.clone(),
+            oauth2_scope: auth.oauth2.scope.clone(),
+            oauth2_username: auth.oauth2.username.clone(),
+            oauth2_password: auth.oauth2.password.clone(),
+            oauth2_redirect_uri: auth.oauth2.redirect_uri.clone(),
+            oauth2_token_id: auth.oauth2.token_id.clone(),
+            oauth2_token_placement: auth.oauth2.placement,
+            oauth2_token_prefix: auth.oauth2.token_prefix.clone(),
+            oauth2_token_param: auth.oauth2.token_param.clone(),
+            oauth2_auto_fetch: auth.oauth2.auto_fetch,
+            oauth2_auto_refresh: auth.oauth2.auto_refresh,
+            oauth2_access_token: auth.oauth2.token.access_token.clone(),
+            oauth2_refresh_token: auth.oauth2.token.refresh_token.clone(),
+            oauth2_expires_at: auth.oauth2.token.expires_at,
+            oauth2_extra_params: auth.oauth2.extra_params.clone(),
+            aws_access_key_id: auth.aws_v4.access_key_id.clone(),
+            aws_secret_access_key: auth.aws_v4.secret_access_key.clone(),
+            aws_session_token: auth.aws_v4.session_token.clone(),
+            aws_region: auth.aws_v4.region.clone(),
+            aws_service: auth.aws_v4.service.clone(),
+            aws_profile_name: auth.aws_v4.profile_name.clone(),
+            pre_request_script: request.scripts.pre_request.clone(),
+            test_script: request.scripts.test.clone(),
+            timeout_ms: request.timeout_ms,
+            follow_redirects: request.follow_redirects,
+            max_redirects: request.max_redirects,
+            encode_url: request.encode_url,
+            request_vars: request.request_vars.clone(),
+            tags: request.tags.clone(),
+        }
+    }
+}
+
+impl SavedRequestSnapshot {
+    /// Copies the snapshot's content onto `request`, leaving its identity,
+    /// placement, description and examples alone.
+    pub fn apply_to(&self, request: &mut SavedRequest) {
+        request.method = self.method.clone();
+        request.url.clone_from(&self.url);
+        request.headers.clone_from(&self.headers);
+        request.params.clone_from(&self.params);
+        request.body.clone_from(&self.body);
+        request.body_type = self.body_type.clone();
+        request
+            .graphql_variables
+            .clone_from(&self.graphql_variables);
+        request.auth_type = self.auth_type.clone();
+        request.bearer_token.clone_from(&self.bearer_token);
+        request.basic_user.clone_from(&self.basic_user);
+        request.basic_pass.clone_from(&self.basic_pass);
+        request.api_key_name.clone_from(&self.api_key_name);
+        request.api_key_value.clone_from(&self.api_key_value);
+        request.api_key_location = self.api_key_location;
+        request.form_data_fields.clone_from(&self.form_data_fields);
+        request.cookie_string.clone_from(&self.cookie_string);
+        request.cookies.clone_from(&self.cookies);
+        request.jwt_secret.clone_from(&self.jwt_secret);
+        request.jwt_subject.clone_from(&self.jwt_subject);
+        request.jwt_algo.clone_from(&self.jwt_algo);
+        request.wsse_username.clone_from(&self.wsse_username);
+        request.wsse_password.clone_from(&self.wsse_password);
+        request.oauth2_grant = self.oauth2_grant;
+        request
+            .oauth2_authorization_url
+            .clone_from(&self.oauth2_authorization_url);
+        request
+            .oauth2_access_token_url
+            .clone_from(&self.oauth2_access_token_url);
+        request
+            .oauth2_refresh_token_url
+            .clone_from(&self.oauth2_refresh_token_url);
+        request.oauth2_client_id.clone_from(&self.oauth2_client_id);
+        request
+            .oauth2_client_secret
+            .clone_from(&self.oauth2_client_secret);
+        request.oauth2_scope.clone_from(&self.oauth2_scope);
+        request.oauth2_username.clone_from(&self.oauth2_username);
+        request.oauth2_password.clone_from(&self.oauth2_password);
+        request
+            .oauth2_redirect_uri
+            .clone_from(&self.oauth2_redirect_uri);
+        request.oauth2_token_id.clone_from(&self.oauth2_token_id);
+        request.oauth2_token_placement = self.oauth2_token_placement;
+        request
+            .oauth2_token_prefix
+            .clone_from(&self.oauth2_token_prefix);
+        request
+            .oauth2_token_param
+            .clone_from(&self.oauth2_token_param);
+        request.oauth2_auto_fetch = self.oauth2_auto_fetch;
+        request.oauth2_auto_refresh = self.oauth2_auto_refresh;
+        request
+            .oauth2_access_token
+            .clone_from(&self.oauth2_access_token);
+        request
+            .oauth2_refresh_token
+            .clone_from(&self.oauth2_refresh_token);
+        request.oauth2_expires_at = self.oauth2_expires_at;
+        request
+            .oauth2_extra_params
+            .clone_from(&self.oauth2_extra_params);
+        request
+            .aws_access_key_id
+            .clone_from(&self.aws_access_key_id);
+        request
+            .aws_secret_access_key
+            .clone_from(&self.aws_secret_access_key);
+        request
+            .aws_session_token
+            .clone_from(&self.aws_session_token);
+        request.aws_region.clone_from(&self.aws_region);
+        request.aws_service.clone_from(&self.aws_service);
+        request.aws_profile_name.clone_from(&self.aws_profile_name);
+        request
+            .pre_request_script
+            .clone_from(&self.pre_request_script);
+        request.test_script.clone_from(&self.test_script);
+        request.timeout_ms = self.timeout_ms;
+        request.follow_redirects = self.follow_redirects;
+        request.max_redirects = self.max_redirects;
+        request.encode_url = self.encode_url;
+        request.request_vars.clone_from(&self.request_vars);
+        request.tags.clone_from(&self.tags);
+    }
+
+    /// A request with this content, under the given identity and placement.
+    pub fn to_saved(
+        &self,
+        id: String,
+        collection_id: String,
+        group_id: Option<String>,
+        name: String,
+    ) -> SavedRequest {
+        let mut request = SavedRequest::new_in_group(collection_id, group_id, name, 0);
+        request.id = id;
+        self.apply_to(&mut request);
+        request
+    }
+}
+
+impl SavedRequest {
+    /// A copy of this request under a fresh id, in `collection_id`, named `name`.
+    pub fn duplicate_in(&self, collection_id: String, name: String) -> Self {
+        let mut copy = Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            collection_id,
+            name,
+            ..self.clone()
+        };
+        for example in &mut copy.examples {
+            example.id = uuid::Uuid::new_v4().to_string();
+        }
+        copy
+    }
+
+    /// An empty GET request directly under `collection_id`.
+    pub fn new_in(collection_id: String, name: String) -> Self {
+        Self::new_in_group(collection_id, None, name, 0)
+    }
+
+    /// An empty GET request under `group_id` (or the collection itself), at
+    /// position `sort_order` among its siblings.
+    pub fn new_in_group(
+        collection_id: String,
+        group_id: Option<String>,
+        name: String,
+        sort_order: i64,
+    ) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            collection_id,
+            group_id,
+            sort_order,
+            name,
+            description: String::new(),
+            method: HttpMethod::Get,
+            url: String::new(),
+            headers: Vec::new(),
+            params: Vec::new(),
+            body: String::new(),
+            body_type: BodyType::None,
+            graphql_variables: String::new(),
+            auth_type: AuthType::None,
+            bearer_token: String::new(),
+            basic_user: String::new(),
+            basic_pass: String::new(),
+            api_key_name: String::new(),
+            api_key_value: String::new(),
+            api_key_location: ApiKeyLocation::Header,
+            form_data_fields: Vec::new(),
+            cookie_string: String::new(),
+            cookies: Vec::new(),
+            jwt_secret: String::new(),
+            jwt_subject: String::new(),
+            jwt_algo: default_jwt_algo(),
+            wsse_username: String::new(),
+            wsse_password: String::new(),
+            oauth2_grant: OAuth2Grant::default(),
+            oauth2_authorization_url: String::new(),
+            oauth2_access_token_url: String::new(),
+            oauth2_refresh_token_url: String::new(),
+            oauth2_client_id: String::new(),
+            oauth2_client_secret: String::new(),
+            oauth2_scope: String::new(),
+            oauth2_username: String::new(),
+            oauth2_password: String::new(),
+            oauth2_redirect_uri: String::new(),
+            oauth2_token_id: String::new(),
+            oauth2_token_placement: TokenPlacement::default(),
+            oauth2_token_prefix: String::new(),
+            oauth2_token_param: String::new(),
+            oauth2_auto_fetch: false,
+            oauth2_auto_refresh: false,
+            oauth2_access_token: String::new(),
+            oauth2_refresh_token: String::new(),
+            oauth2_expires_at: 0,
+            oauth2_extra_params: Vec::new(),
+            aws_access_key_id: String::new(),
+            aws_secret_access_key: String::new(),
+            aws_session_token: String::new(),
+            aws_region: String::new(),
+            aws_service: String::new(),
+            aws_profile_name: String::new(),
+            pre_request_script: String::new(),
+            test_script: String::new(),
+            timeout_ms: None,
+            follow_redirects: None,
+            max_redirects: None,
+            encode_url: None,
+            request_vars: Vec::new(),
+            tags: Vec::new(),
+            examples: Vec::new(),
         }
     }
 }

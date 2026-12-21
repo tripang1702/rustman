@@ -1,7 +1,8 @@
 use iced::Element;
 
 use crate::message::{
-    FolderDialogMsg, ImportMsg, Message, RefreshMsg, RequestMsg, RunnerMsg, SidebarMsg,
+    ExampleMsg, FolderDialogMsg, ImportMsg, Message, RefreshMsg, RequestMsg, RunnerMsg,
+    SidebarMsg,
 };
 use crate::state::sidebar::{DeleteTarget, RenameTarget};
 use crate::ui::components::menu::{self, Entry, Item};
@@ -73,6 +74,11 @@ pub fn row_menu(t: &'static Tokens, row: &Row) -> Element<'static, Message> {
                         .icon(icons::export())
                         .into(),
                 );
+                entries.push(
+                    Item::new("Export docs", Message::Import(ImportMsg::ExportDocs(id.clone())))
+                        .icon(icons::globe())
+                        .into(),
+                );
             }
             entries.push(Entry::Separator);
             entries.push(delete(SidebarMsg::DeleteAsked(if parent_is_collection {
@@ -82,6 +88,17 @@ pub fn row_menu(t: &'static Tokens, row: &Row) -> Element<'static, Message> {
             })));
         }
         RowKind::Request { collection_id, .. } => {
+            entries.push(
+                Item::new(
+                    "Create example",
+                    Message::Example(ExampleMsg::CreateOpened {
+                        collection_id: collection_id.clone(),
+                        request_id: id.clone(),
+                    }),
+                )
+                .icon(icons::file_plus())
+                .into(),
+            );
             entries.push(
                 Item::new(
                     "Duplicate",
@@ -102,6 +119,50 @@ pub fn row_menu(t: &'static Tokens, row: &Row) -> Element<'static, Message> {
                 id,
                 collection_id: collection_id.clone(),
             }));
+        }
+        RowKind::Example {
+            collection_id,
+            request_id,
+            ..
+        } => {
+            entries.push(
+                Item::new(
+                    "Open",
+                    Message::Example(ExampleMsg::Opened {
+                        collection_id: collection_id.clone(),
+                        request_id: request_id.clone(),
+                        example_id: id.clone(),
+                    }),
+                )
+                .icon(icons::eye())
+                .into(),
+            );
+            entries.push(
+                Item::new(
+                    "Try",
+                    Message::Example(ExampleMsg::TryRequested {
+                        collection_id: collection_id.clone(),
+                        request_id: request_id.clone(),
+                        example_id: id.clone(),
+                    }),
+                )
+                .icon(icons::play())
+                .into(),
+            );
+            entries.push(Entry::Separator);
+            entries.push(
+                Item::new(
+                    "Delete",
+                    Message::Example(ExampleMsg::Delete {
+                        collection_id: collection_id.clone(),
+                        request_id: request_id.clone(),
+                        example_id: id,
+                    }),
+                )
+                .icon(icons::trash())
+                .styled(t.on_raised.status.error, UI_FONT)
+                .into(),
+            );
         }
         RowKind::Empty { .. } => {}
     }

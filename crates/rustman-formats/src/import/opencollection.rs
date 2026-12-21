@@ -74,7 +74,8 @@ pub fn import(input: &str) -> Result<ImportOutcome, String> {
             .filter(|name| !name.is_empty())
             .unwrap_or("Imported OpenCollection Request")
             .to_owned();
-        let collection = Collection::new(name);
+        let mut collection = Collection::new(name);
+        collection.description = description_text(root.get("description"));
         let item = Value::Object(root.clone());
         let kind = if root.get("graphql").is_some() || info_type == "graphql" {
             "graphql"
@@ -104,6 +105,7 @@ pub fn import(input: &str) -> Result<ImportOutcome, String> {
         .unwrap_or("Imported OpenCollection")
         .to_owned();
     let mut collection = Collection::new(collection_name.clone());
+    collection.description = description_text(root.get("description"));
     if let Some(tags) = info.and_then(|i| i.get("tags")).and_then(Value::as_array) {
         collection.tags = string_list(tags);
     }
@@ -409,6 +411,7 @@ fn parse_items(
                 id,
                 parent_id: group_id.unwrap_or(collection_id).to_owned(),
                 parent_is_collection: group_id.is_none(),
+                description: description_text(obj.get("description")),
                 name,
                 sort_order,
                 requests: child_requests,
@@ -476,6 +479,10 @@ fn request_from_item(
         group_id.map(str::to_owned),
         name.clone(),
         sort_order,
+    );
+    req.description = description_text(
+        obj.get("description")
+            .or_else(|| info.and_then(|i| i.get("description"))),
     );
     if let Some(tags) = info.and_then(|i| i.get("tags")).and_then(Value::as_array) {
         req.tags = string_list(tags);

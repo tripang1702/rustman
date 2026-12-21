@@ -104,8 +104,9 @@ Files you will touch most, by concern:
 > `parent_id`, `Collection.variables`, `Group.variables`,
 > `SavedRequest.request_vars` (all additive, skipped when empty), and the
 > `environments_meta`/`collections_data`/`groups_data`/`global_variables`
-> migrations. The rest of §0.4 (auth, tags, description, examples) is still
-> to add with the milestones that use them.
+> migrations. The rest of §0.4 (auth, tags, description, examples) landed
+> with the milestones that use them: auth with M3, tags with the runner, and
+> descriptions and response examples with M8.
 
 Everything below builds on these shared primitives. Land them first, in one
 or two PRs, so later milestones don't each invent their own.
@@ -1046,6 +1047,24 @@ work.
 ---
 
 ## 11. Milestone 8 — Response examples and HTML docs
+
+> **Status (Dec 2026, done):** Response examples ship as
+> `examples: Vec<ResponseExample>` on `SavedRequest`, with a flat
+> `SavedRequestSnapshot` for the request at save time and the
+> `collection_description` migration adding `collections.description`
+> (folder descriptions live in `GroupData`). The app saves a response from
+> the response header, creates examples by hand, shows them as sidebar
+> children with Open/Try/Delete, and opens Try in an unlinked tab that keeps
+> the collection/folder scope and sends the snapshot without overwriting the
+> request. Examples and descriptions ride through git (credential response
+> headers and snapshot secrets stripped in commits, restored locally),
+> importers/exporters where the format supports descriptions, and refresh
+> keeps local descriptions/examples the document lacks. Docs live in
+> `rustman-formats::docs::generate_docs`: one standalone HTML file with
+> embedded CSS, server-rendered sections and sanitized inline JSON search
+> data, available from the collection menu's "Export docs" and
+> `rustman-cli docs <SOURCE> --out <FILE> [--title <TITLE>] [--data-dir
+> <DIR>]` for a collection file or saved collection.
 
 **Bruno reference:** `send-requests/res-data-cookies/response-examples.md`,
 `api-docs/*`, `html-docs/*`.

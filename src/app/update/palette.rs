@@ -158,6 +158,7 @@ mod tests {
         for c in 0..10 {
             let cid = format!("c{c}");
             state.collections.push(Collection {
+                description: String::new(),
                 id: cid.clone(),
                 name: format!("Collection {c}"),
                 created_at: 0,

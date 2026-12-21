@@ -309,7 +309,16 @@ pub(crate) fn save_request(state: &mut AppState, tab_id: &str, request_id: Strin
     model.collection_id = placement.collection_id.clone().into();
     model.group_id = placement.group_id.clone().map(Into::into);
     model.sort_order = placement.sort_order;
-    let req = SavedRequest::from(model);
+    let mut req = SavedRequest::from(model);
+    // Metadata a tab doesn't carry stays with the saved request.
+    if let Some(existing) = state
+        .requests
+        .get(&placement.collection_id)
+        .and_then(|requests| requests.iter().find(|r| r.id == request_id))
+    {
+        req.description.clone_from(&existing.description);
+        req.examples.clone_from(&existing.examples);
+    }
     tab.saved_as = Some((placement.collection_id.clone(), request_id.clone()));
     tab.last_edit = None;
     // Saved once the write is queued; one that fails marks the tab unsaved
@@ -445,6 +454,7 @@ mod tests {
         state.global_variables.insert("area".into(), "global".into());
         state.global_variables.insert("level".into(), "global".into());
         state.collections = vec![Collection {
+            description: String::new(),
             id: "col".into(),
             name: "Col".into(),
             created_at: 0,
@@ -459,6 +469,7 @@ mod tests {
         }];
         state.groups = vec![
             Group {
+                description: String::new(),
                 id: "outer".into(),
                 parent_id: "col".into(),
                 parent_is_collection: true,
@@ -472,6 +483,7 @@ mod tests {
                 tags: Vec::new(),
             },
             Group {
+                description: String::new(),
                 id: "inner".into(),
                 parent_id: "outer".into(),
                 parent_is_collection: false,
@@ -569,6 +581,7 @@ mod tests {
         let dir = TempDir::new("reveal-cycle");
         let mut state = crate::app::scratch_state(dir.path().to_path_buf());
         let group = |id: &str, parent: &str| Group {
+            description: String::new(),
             id: id.into(),
             parent_id: parent.into(),
             parent_is_collection: false,
@@ -723,6 +736,7 @@ mod tests {
         };
         settings.tests = "test(\"collection\", true)".into();
         state.collections = vec![Collection {
+            description: String::new(),
             id: "col".into(),
             name: "Col".into(),
             created_at: 0,
@@ -925,5 +939,69 @@ mod tests {
             assert_eq!(tab.viewer_full, response.body);
         });
         server.join().expect("server thread");
+    }
+
+    #[test]
+    fn saving_a_tab_keeps_description_and_examples_the_tab_does_not_carry() {
+        use crate::domain::collection::{
+            Collection, ExampleResponse, ResponseExample, SavedRequest, SavedRequestSnapshot,
+        };
+        use crate::services::storage;
+
+        let dir = TempDir::new("save-request-metadata");
+        let mut state = crate::app::boot::load(dir.path().to_path_buf());
+        let collection = Collection {
+            description: String::new(),
+            id: "api".into(),
+            name: "API".into(),
+            created_at: 0,
+            source: None,
+            variables: Vec::new(),
+            settings: None,
+            tags: Vec::new(),
+        };
+        storage::create_collection(&state.db(), &collection).unwrap();
+        state.collections.push(collection);
+        let mut request = SavedRequest::new_in("api".into(), "List pets".into());
+        request.id = "req".into();
+        request.url = "https://api.example.com/pets".into();
+        request.description = "Lists every pet".into();
+        request.examples.push(ResponseExample::new(
+            "Happy path".into(),
+            SavedRequestSnapshot::from(&request),
+            ExampleResponse {
+                status: 200,
+                status_text: "OK".into(),
+                body: "[]".into(),
+                size: 2,
+                ..ExampleResponse::default()
+            },
+        ));
+        storage::create_request(&state.db(), &request).unwrap();
+        state.requests.insert("api".into(), vec![request.clone()]);
+        state.tabs.open_request(&request);
+        let tab_id = state.tabs.active_tab().id.clone();
+        state.tabs.active_tab_mut().url = "https://api.example.com/pets?page=2".into();
+
+        let task = save_request(
+            &mut state,
+            &tab_id,
+            "req".into(),
+            Placement {
+                collection_id: "api".into(),
+                group_id: None,
+                sort_order: 0,
+            },
+        );
+        crate::app::settle(&mut state, task);
+
+        let saved = &state.requests["api"][0];
+        assert_eq!(saved.url, "https://api.example.com/pets?page=2");
+        assert_eq!(saved.description, "Lists every pet");
+        assert_eq!(saved.examples.len(), 1);
+        assert_eq!(saved.examples[0].name, "Happy path");
+        let stored = storage::get_requests(&state.db(), "api").unwrap();
+        assert_eq!(stored[0].description, "Lists every pet");
+        assert_eq!(stored[0].examples.len(), 1);
     }
 }

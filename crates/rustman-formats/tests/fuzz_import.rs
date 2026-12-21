@@ -1745,6 +1745,7 @@ fn random_request(rng: &mut Rng, i: usize) -> SavedRequest {
 
 fn random_collection(rng: &mut Rng) -> ImportedCollection {
     let collection = Collection {
+        description: String::new(),
         id: "col".into(),
         name: plain(rng),
         created_at: 1,
@@ -1756,6 +1757,7 @@ fn random_collection(rng: &mut Rng) -> ImportedCollection {
     let requests = (0..rng.below(4)).map(|i| random_request(rng, i)).collect();
     let groups = (0..rng.below(3))
         .map(|g| ImportedGroup {
+            description: String::new(),
             id: format!("g-{g}"),
             parent_id: "col".into(),
             parent_is_collection: true,

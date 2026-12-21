@@ -750,6 +750,7 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
         RequestMsg::ForTab(..) => {}
         RequestMsg::NewTab => {
             state.collection_page = None;
+            state.example_view = None;
             state.tabs.new_tab();
             return super::app_msg::focus_url_bar(state);
         }
@@ -774,6 +775,7 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
         }
         RequestMsg::SwitchTab(i) => {
             state.collection_page = None;
+            state.example_view = None;
             state.tabs.switch_to(i);
             return Task::none();
         }
@@ -1905,6 +1907,7 @@ mod curl_export_tests {
         let dir = crate::test_support::TempDir::new("curl-export-collection");
         let mut state = crate::app::scratch_state(dir.path().to_path_buf());
         state.collections = vec![Collection {
+            description: String::new(),
             id: "col".into(),
             name: "Col".into(),
             created_at: 0,

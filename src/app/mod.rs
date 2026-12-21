@@ -122,6 +122,10 @@ pub struct AppState {
     pub settings_page: Option<crate::ui::settings::Page>,
     /// The dedicated collection page shown in the main area, if any.
     pub collection_page: Option<crate::state::collection_page::CollectionPageState>,
+    /// The read-only response example shown in the main area, if any.
+    pub example_view: Option<crate::state::examples::ExampleView>,
+    pub save_example_dialog: Option<crate::state::examples::SaveExampleDialog>,
+    pub create_example_dialog: Option<crate::state::examples::CreateExampleDialog>,
     /// Footer taps toward the creator easter egg (resets on unlock).
     pub creator_taps: u8,
     /// Triple-tapped footer: show the hidden creator card.
@@ -237,6 +241,8 @@ impl AppState {
             || self.git_restore_confirm.is_some()
             || self.export_dialog_collection.is_some()
             || self.save_dialog.is_some()
+            || self.save_example_dialog.is_some()
+            || self.create_example_dialog.is_some()
             || self.sidebar.folder_dialog.is_some()
             || self.sidebar.variables_dialog.is_some()
             || self.sidebar.confirm_delete.is_some()
@@ -288,7 +294,12 @@ impl AppState {
         tab: &crate::state::tabs::RequestTabState,
         env: Option<&AppEnvironment>,
     ) -> rustman_core::vars::VariableScope {
-        let collection_id = tab.saved_as.as_ref().map_or("", |(c, _)| c.as_str());
+        let collection_id = tab
+            .saved_as
+            .as_ref()
+            .map(|(c, _)| c.as_str())
+            .or(tab.scope_collection_id.as_deref())
+            .unwrap_or("");
         self.scope_for_parts(collection_id, tab.saved_group_id.as_deref(), &tab.request_vars, env)
     }
 

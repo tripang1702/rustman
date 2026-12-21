@@ -353,6 +353,10 @@ pub struct RequestTabState {
     pub tags_text: String,
     /// The folder the saved request sits in, for folder-scope variables.
     pub saved_group_id: Option<String>,
+    /// The collection whose scope this tab resolves against even when the
+    /// tab is not linked to a saved request (an example's Try tab). Not
+    /// persisted: a saved link carries the collection itself.
+    pub scope_collection_id: Option<String>,
     /// Variable autocomplete popup, transient (not persisted).
     pub completion: Option<Completion>,
     /// The field last edited, so Alt+Space can reopen completion there.
@@ -581,6 +585,7 @@ impl RequestTabState {
                 .saved_as
                 .as_ref()
                 .map(|(c, _)| c.clone())
+                .or_else(|| self.scope_collection_id.clone())
                 .unwrap_or_default()
                 .into(),
             group_id: self.saved_group_id.clone().map(Into::into),
@@ -823,6 +828,7 @@ impl RequestTabState {
             request_vars: Vec::new(),
             tags_text: String::new(),
             saved_group_id: None,
+            scope_collection_id: None,
             completion: None,
             last_edit_field: None,
         }
@@ -1420,6 +1426,7 @@ impl RequestTabState {
             tags_text: req.tags.join(", "),
             saved_group_id: req.group_id.clone(),
             saved_as: Some((req.collection_id.clone(), req.id.clone())),
+            scope_collection_id: Some(req.collection_id.clone()),
             ..Self::from_parts(EditorText {
                 url,
                 body: &req.body,
@@ -1430,6 +1437,27 @@ impl RequestTabState {
             })
         };
         tab.refresh_body_json_error();
+        tab
+    }
+
+    /// A new, unlinked tab carrying a saved example's request snapshot. It
+    /// keeps the collection and folder scope for variable resolution and
+    /// collection settings, but Save asks where to put it instead of
+    /// overwriting the request the example belongs to.
+    pub fn from_example(
+        request: &SavedRequest,
+        snapshot: &crate::domain::collection::SavedRequestSnapshot,
+    ) -> Self {
+        let seed = snapshot.to_saved(
+            uuid::Uuid::new_v4().to_string(),
+            request.collection_id.clone(),
+            request.group_id.clone(),
+            request.name.clone(),
+        );
+        let mut tab = Self::from_saved(&seed);
+        tab.saved_as = None;
+        tab.revealed = true;
+        tab.modified = false;
         tab
     }
 
@@ -1532,6 +1560,7 @@ impl RequestTabState {
             request_vars: snap.request_vars,
             tags_text: snap.tags.join(", "),
             saved_group_id: snap.saved_group_id,
+            scope_collection_id: snap.saved_as.as_ref().map(|(collection, _)| collection.clone()),
             saved_as: snap.saved_as,
             active_request_tab: snap.active_request_tab,
             active_response_tab: snap.active_response_tab,

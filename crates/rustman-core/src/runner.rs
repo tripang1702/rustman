@@ -1524,6 +1524,7 @@ mod tests {
             parent_id: collection.id.clone(),
             parent_is_collection: true,
             name: "Outer".into(),
+            description: String::new(),
             sort_order: 0,
             requests: Vec::new(),
             groups: vec![ImportedGroup {
@@ -1531,6 +1532,7 @@ mod tests {
                 parent_id: "outer".into(),
                 parent_is_collection: false,
                 name: "Inner".into(),
+                description: String::new(),
                 sort_order: 0,
                 requests: Vec::new(),
                 groups: Vec::new(),

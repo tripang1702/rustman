@@ -552,6 +552,59 @@ fn a_url_password_stays_local_unless_git_changed_the_url() {
 }
 
 #[test]
+fn example_secrets_stay_local_while_other_example_edits_come_from_git() {
+    use rustman_core::domain::collection::{
+        ExampleResponse, ResponseExample, SavedRequestSnapshot,
+    };
+
+    let mut local = second_collection();
+    let request = &mut local.requests[0];
+    let mut snapshot = SavedRequestSnapshot::from(&*request);
+    snapshot.bearer_token = "snapshot-token".into();
+    snapshot.headers = vec![kv("sh1", "Authorization", "Bearer snapshot-hdr", true)];
+    request.examples.push(ResponseExample {
+        id: "ex1".into(),
+        name: "Example".into(),
+        request: snapshot,
+        response: ExampleResponse {
+            status: 200,
+            status_text: "OK".into(),
+            headers: vec![
+                ("Authorization".into(), "Bearer example-hdr".into()),
+                ("Content-Type".into(), "application/json".into()),
+            ],
+            body: "{\"ok\":true}".into(),
+            body_is_binary: false,
+            size: 11,
+        },
+        created_at: 0,
+    });
+
+    let mut pulled = without_secrets(&local);
+    let example = &pulled.requests[0].examples[0];
+    assert_eq!(
+        example.response.headers[0].1, "",
+        "git never sees response credentials"
+    );
+    assert_eq!(example.request.bearer_token, "");
+    assert_eq!(example.request.headers[0].value, "");
+    pulled.requests[0].examples[0].response.headers[1].1 = "text/plain".into();
+    pulled.requests[0].examples[0].response.body = "{\"ok\":false}".into();
+
+    keep_local_secrets(&mut pulled, &local.requests);
+
+    let example = &pulled.requests[0].examples[0];
+    assert_eq!(example.response.headers[0].1, "Bearer example-hdr");
+    assert_eq!(
+        example.response.headers[1].1, "text/plain",
+        "a teammate's edit follows git"
+    );
+    assert_eq!(example.response.body, "{\"ok\":false}");
+    assert_eq!(example.request.bearer_token, "snapshot-token");
+    assert_eq!(example.request.headers[0].value, "Bearer snapshot-hdr");
+}
+
+#[test]
 fn a_changed_variable_reference_follows_git() {
     let mut incoming = second_collection();
     incoming.requests[0].bearer_token = "{{staging_token}}".into();

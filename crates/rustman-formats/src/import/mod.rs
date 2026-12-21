@@ -197,6 +197,7 @@ mod native_tests {
         let mut collection = Collection::new("Tagged".into());
         collection.tags = vec!["collection".into()];
         let group = Group {
+            description: String::new(),
             id: "g1".into(),
             parent_id: collection.id.clone(),
             parent_is_collection: true,

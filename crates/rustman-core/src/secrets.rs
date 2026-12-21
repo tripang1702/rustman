@@ -1,7 +1,7 @@
 //! Which saved values are credentials, so a shared file can leave them out.
 
 use crate::domain::collection::{
-    CollectionAuth, CollectionSettings, CollectionSource, SavedRequest,
+    CollectionAuth, CollectionSettings, CollectionSource, SavedRequest, SavedRequestSnapshot,
 };
 use crate::domain::group::{ImportedCollection, ImportedGroup};
 use crate::template::{has_placeholder, is_only_placeholders};
@@ -57,23 +57,67 @@ pub fn is_credential_name(name: &str) -> bool {
 /// `user:password@`. Names, enabled flags and row order stay. Params are
 /// left alone, so a value typed into one stays.
 pub fn strip_secrets(request: &mut SavedRequest) {
-    let auth = [
-        &mut request.bearer_token,
-        &mut request.basic_pass,
-        &mut request.api_key_value,
-        &mut request.jwt_secret,
-        &mut request.cookie_string,
-        &mut request.wsse_password,
-        &mut request.oauth2_client_secret,
-        &mut request.oauth2_password,
-        &mut request.oauth2_access_token,
-        &mut request.oauth2_refresh_token,
-        &mut request.aws_secret_access_key,
-        &mut request.aws_session_token,
-    ];
-    let cookies = request.cookies.iter_mut().map(|row| &mut row.value);
-    let headers = request
-        .headers
+    strip_content_secrets(
+        &mut request.url,
+        &mut request.headers,
+        &mut request.cookies,
+        [
+            &mut request.bearer_token,
+            &mut request.basic_pass,
+            &mut request.api_key_value,
+            &mut request.jwt_secret,
+            &mut request.cookie_string,
+            &mut request.wsse_password,
+            &mut request.oauth2_client_secret,
+            &mut request.oauth2_password,
+            &mut request.oauth2_access_token,
+            &mut request.oauth2_refresh_token,
+            &mut request.aws_secret_access_key,
+            &mut request.aws_session_token,
+        ],
+    );
+    for example in &mut request.examples {
+        strip_snapshot_secrets(&mut example.request);
+        for (name, value) in &mut example.response.headers {
+            if is_credential_name(name) && is_secret_value(value) {
+                value.clear();
+            }
+        }
+    }
+}
+
+/// Blanks every credential in a snapshot, the way [`strip_secrets`] does
+/// for a request itself.
+pub fn strip_snapshot_secrets(snapshot: &mut SavedRequestSnapshot) {
+    strip_content_secrets(
+        &mut snapshot.url,
+        &mut snapshot.headers,
+        &mut snapshot.cookies,
+        [
+            &mut snapshot.bearer_token,
+            &mut snapshot.basic_pass,
+            &mut snapshot.api_key_value,
+            &mut snapshot.jwt_secret,
+            &mut snapshot.cookie_string,
+            &mut snapshot.wsse_password,
+            &mut snapshot.oauth2_client_secret,
+            &mut snapshot.oauth2_password,
+            &mut snapshot.oauth2_access_token,
+            &mut snapshot.oauth2_refresh_token,
+            &mut snapshot.aws_secret_access_key,
+            &mut snapshot.aws_session_token,
+        ],
+    );
+}
+
+fn strip_content_secrets(
+    url: &mut String,
+    headers: &mut [crate::domain::request::KeyValue],
+    cookies: &mut [crate::domain::request::KeyValue],
+    auth: [&mut String; 12],
+) {
+    let cookies = cookies.iter_mut().map(|row| &mut row.value);
+    let headers = headers
         .iter_mut()
         .filter(|row| is_credential_name(&row.key))
         .map(|row| &mut row.value);
@@ -82,12 +126,10 @@ pub fn strip_secrets(request: &mut SavedRequest) {
             value.clear();
         }
     }
-    if let Some(password) = userinfo_password(&request.url)
-        && is_secret_value(&request.url[password.clone()])
+    if let Some(password) = userinfo_password(url)
+        && is_secret_value(&url[password.clone()])
     {
-        request
-            .url
-            .replace_range(password.start - 1..password.end, "");
+        url.replace_range(password.start - 1..password.end, "");
     }
 }
 

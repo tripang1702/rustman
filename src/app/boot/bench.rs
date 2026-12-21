@@ -257,6 +257,7 @@ fn snapshot_of(req: &SavedRequest) -> TabSnapshot {
 fn make_synthetic(dir: &Path) -> String {
     let conn = storage::open(dir).unwrap();
     let col = Collection {
+        description: String::new(),
         id: "synthetic".to_owned(),
         name: "Synthetic".to_owned(),
         created_at: 1,
@@ -270,6 +271,7 @@ fn make_synthetic(dir: &Path) -> String {
     let mut requests = Vec::with_capacity(SYNTH_REQUESTS);
     for f in 0..SYNTH_FOLDERS {
         let group = Group {
+            description: String::new(),
             id: format!("folder-{f}"),
             parent_id: col.id.clone(),
             parent_is_collection: true,

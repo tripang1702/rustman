@@ -13,6 +13,8 @@ use crate::rows::decode;
 /// folder's variables without another migration.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct GroupData {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    description: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     variables: Vec<EnvVariable>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -34,6 +36,7 @@ pub(crate) fn all(conn: &Connection) -> Result<Vec<Group>, DbError> {
             .and_then(|json| decode::<GroupData>(json, "data of group", &id))
             .unwrap_or_default();
         Ok(Group {
+            description: data.description,
             variables: data.variables,
             auth: data.auth,
             tags: data.tags,
@@ -57,21 +60,23 @@ pub(crate) fn insert(conn: &Connection, g: &Group) -> Result<(), DbError> {
             g.parent_is_collection,
             g.name,
             g.sort_order,
-            data_json(&g.variables, g.auth.as_ref(), &g.tags)?
+            data_json(&g.description, &g.variables, g.auth.as_ref(), &g.tags)?
         ],
     )?;
     Ok(())
 }
 
 fn data_json(
+    description: &str,
     variables: &[EnvVariable],
     auth: Option<&CollectionAuth>,
     tags: &[String],
 ) -> Result<Option<String>, DbError> {
-    if variables.is_empty() && auth.is_none() && tags.is_empty() {
+    if description.is_empty() && variables.is_empty() && auth.is_none() && tags.is_empty() {
         return Ok(None);
     }
     Ok(Some(serde_json::to_string(&GroupData {
+        description: description.to_owned(),
         variables: variables.to_vec(),
         auth: auth.cloned(),
         tags: tags.to_vec(),
@@ -93,7 +98,12 @@ fn write_data(conn: &Connection, id: &str, data: &GroupData) -> Result<(), DbErr
     conn.execute(
         "UPDATE groups SET data=?1 WHERE id=?2",
         params![
-            data_json(&data.variables, data.auth.as_ref(), &data.tags)?,
+            data_json(
+                &data.description,
+                &data.variables,
+                data.auth.as_ref(),
+                &data.tags
+            )?,
             id
         ],
     )?;

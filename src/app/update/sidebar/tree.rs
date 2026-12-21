@@ -117,6 +117,16 @@ fn finish_gesture(state: &mut AppState) -> Task<Message> {
 /// Opens a request, or toggles a collection or folder. A second click on the
 /// same row within [`DOUBLE_CLICK`] renames it instead.
 fn click(state: &mut AppState, id: String) -> Task<Message> {
+    if let Some((collection_id, request_id)) = find_example(&state.requests, &id) {
+        state.sidebar.last_press = None;
+        state.collection_page = None;
+        state.example_view = Some(crate::state::examples::ExampleView {
+            collection_id,
+            request_id,
+            example_id: id,
+        });
+        return Task::none();
+    }
     let double = state
         .sidebar
         .last_press
@@ -144,6 +154,7 @@ fn click(state: &mut AppState, id: String) -> Task<Message> {
                 return Task::none();
             };
             state.collection_page = None;
+            state.example_view = None;
             state.tabs.open_request(request);
             if double {
                 let collection_id = request.collection_id.clone();
@@ -167,11 +178,22 @@ fn find_request<'a>(requests: &'a HashMap<String, Vec<SavedRequest>>, id: &str) 
     requests.values().flatten().find(|r| r.id == id)
 }
 
+fn find_example(requests: &HashMap<String, Vec<SavedRequest>>, id: &str) -> Option<(String, String)> {
+    requests.values().flatten().find_map(|request| {
+        request
+            .examples
+            .iter()
+            .any(|example| example.id == id)
+            .then(|| (request.collection_id.clone(), request.id.clone()))
+    })
+}
+
 fn open_request(state: &mut AppState, id: &str) {
     let Some(request) = find_request(&state.requests, id) else {
         return;
     };
     state.collection_page = None;
+    state.example_view = None;
     state.tabs.open_request(request);
     let (collection_id, group_id) = (request.collection_id.clone(), request.group_id.clone());
     expand_to_request(state, &collection_id, group_id.as_deref());
@@ -183,6 +205,7 @@ pub(super) const NEW_FOLDER: &str = "New Folder";
 /// Adds a collection and returns its id.
 pub(in crate::app::update) fn new_collection(state: &mut AppState, name: &str) -> String {
     let collection = Collection {
+        description: String::new(),
         id: uuid::Uuid::new_v4().to_string(),
         name: name.to_owned(),
         created_at: chrono::Utc::now().timestamp_millis(),
@@ -213,6 +236,7 @@ fn new_request(state: &mut AppState, parent_id: &str, parent_is_collection: bool
     state.write(vec![Change::PutRequest(Box::new(request.clone()))]);
     expand_to_request(state, &request.collection_id, request.group_id.as_deref());
     state.collection_page = None;
+    state.example_view = None;
     state.tabs.open_request(&request);
     state.requests.entry(collection_id).or_default().push(request);
 }
@@ -245,6 +269,7 @@ fn clone_request(state: &mut AppState, id: &str, collection_id: &str) -> Task<Me
     let copy = original.duplicate_in(collection_id.to_owned(), clone_name(&original.name, &names));
     state.write(vec![Change::PutRequest(Box::new(copy.clone()))]);
     state.collection_page = None;
+    state.example_view = None;
     state.tabs.open_request(&copy);
     expand_to_request(state, &copy.collection_id, copy.group_id.as_deref());
     let target = RenameTarget::Request {

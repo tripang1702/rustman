@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use rustman_core::domain::collection::CollectionAuth;
+use rustman_core::domain::collection::SavedRequestSnapshot;
 use rustman_core::domain::collection::{Collection, SavedRequest};
 use rustman_core::domain::group::{Group, ImportedCollection, ImportedGroup};
 use rustman_core::domain::request::KeyValue;
@@ -143,6 +144,69 @@ fn keep_oauth2_aws(
 fn merge(theirs: &mut SavedRequest, mine: &SavedRequest) {
     let mut stripped = mine.clone();
     strip_secrets(&mut stripped);
+    keep(&mut theirs.bearer_token, &mine.bearer_token);
+    keep(&mut theirs.basic_pass, &mine.basic_pass);
+    keep(&mut theirs.api_key_value, &mine.api_key_value);
+    keep(&mut theirs.jwt_secret, &mine.jwt_secret);
+    keep(&mut theirs.cookie_string, &mine.cookie_string);
+    keep(&mut theirs.wsse_password, &mine.wsse_password);
+    keep(&mut theirs.oauth2_client_secret, &mine.oauth2_client_secret);
+    keep(&mut theirs.oauth2_password, &mine.oauth2_password);
+    keep(&mut theirs.oauth2_access_token, &mine.oauth2_access_token);
+    keep(&mut theirs.oauth2_refresh_token, &mine.oauth2_refresh_token);
+    keep(
+        &mut theirs.aws_secret_access_key,
+        &mine.aws_secret_access_key,
+    );
+    keep(&mut theirs.aws_session_token, &mine.aws_session_token);
+    keep_rows(&mut theirs.headers, &mine.headers, &stripped.headers);
+    keep_rows(&mut theirs.cookies, &mine.cookies, &stripped.cookies);
+    if theirs.url == stripped.url {
+        mine.url.clone_into(&mut theirs.url);
+    }
+    for example in &mut theirs.examples {
+        let Some(local) = mine.examples.iter().find(|e| e.id == example.id) else {
+            continue;
+        };
+        let local_stripped = stripped.examples.iter().find(|e| e.id == example.id);
+        for (name, value) in &mut example.response.headers {
+            let Some(local_value) = local
+                .response
+                .headers
+                .iter()
+                .find(|(other, _)| other.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value)
+            else {
+                continue;
+            };
+            let was_stripped = local_stripped
+                .and_then(|e| {
+                    e.response
+                        .headers
+                        .iter()
+                        .find(|(other, _)| other.eq_ignore_ascii_case(name))
+                        .map(|(_, value)| value)
+                })
+                .is_some_and(|stripped| stripped != local_value);
+            if was_stripped {
+                keep(value, local_value);
+            }
+        }
+        if let Some(local_stripped) = local_stripped {
+            keep_snapshot_secrets(
+                &mut example.request,
+                &local.request,
+                &local_stripped.request,
+            );
+        }
+    }
+}
+
+fn keep_snapshot_secrets(
+    theirs: &mut SavedRequestSnapshot,
+    mine: &SavedRequestSnapshot,
+    stripped: &SavedRequestSnapshot,
+) {
     keep(&mut theirs.bearer_token, &mine.bearer_token);
     keep(&mut theirs.basic_pass, &mine.basic_pass);
     keep(&mut theirs.api_key_value, &mine.api_key_value);

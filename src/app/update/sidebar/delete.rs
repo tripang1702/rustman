@@ -65,6 +65,9 @@ fn delete_collection(state: &mut AppState, id: &str) {
     if state.collection_page.as_ref().is_some_and(|p| p.collection_id == id) {
         state.collection_page = None;
     }
+    if state.example_view.as_ref().is_some_and(|v| v.collection_id == id) {
+        state.example_view = None;
+    }
     state.requests.remove(id);
     crate::app::update::git::forget_collection(state, id);
     close_menu_if(state, |menu| menu == id || group_ids.iter().any(|g| g == menu));
@@ -77,6 +80,9 @@ fn delete_folder(state: &mut AppState, id: &str) {
     let request_ids: HashSet<String> =
         state.requests.values().flatten().filter(|r| inside(&r.group_id)).map(|r| r.id.clone()).collect();
     detach_tabs(state, &request_ids);
+    if state.example_view.as_ref().is_some_and(|v| request_ids.contains(&v.request_id)) {
+        state.example_view = None;
+    }
     for requests in state.requests.values_mut() {
         requests.retain(|r| !inside(&r.group_id));
     }
@@ -90,6 +96,13 @@ fn delete_request(state: &mut AppState, id: &str, collection_id: &str) -> Task<M
     let Some(index) = requests.iter().position(|r| r.id == id) else { return Task::none() };
     let request = requests.remove(index);
     let tabs = detach_tabs(state, &HashSet::from([id.to_owned()]));
+    if state
+        .example_view
+        .as_ref()
+        .is_some_and(|v| v.collection_id == collection_id && v.request_id == id)
+    {
+        state.example_view = None;
+    }
     close_menu_if(state, |menu| menu == id);
     state.write(vec![Change::DeleteRequest { id: id.to_owned() }]);
     offer_undo(state, Deleted::Request { request: Box::new(request), index, tabs })

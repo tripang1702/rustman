@@ -49,6 +49,7 @@ pub(super) fn handle(state: &mut AppState, msg: ImportMsg) -> Task<Message> {
             export_collection(state, &col_id, Format::OpenCollection)
         }
         ImportMsg::ExportCollectionHar(col_id) => export_collection(state, &col_id, Format::Har),
+        ImportMsg::ExportDocs(col_id) => return export_docs(state, &col_id),
 
         ImportMsg::ExportAllCollections => {
             let all: Vec<crate::domain::group::ImportedCollection> = state
@@ -219,6 +220,31 @@ fn exported(state: &AppState, col_id: &str, format: Format) -> Option<(String, S
     Some((collection.name.clone(), text))
 }
 
+/// Generates standalone HTML documentation for one collection and asks where
+/// to save it. The document never contains variable values or credentials.
+fn export_docs(state: &mut AppState, col_id: &str) -> Task<Message> {
+    state.sidebar.context_menu = None;
+    state.export_dialog_collection = None;
+    let Some((file_name, html)) = exported_docs(state, col_id) else {
+        state.status_message = Some("The collection no longer exists".to_owned());
+        return Task::none();
+    };
+    save_file(file_name, "Export HTML docs", html, ("HTML", &["html"]))
+}
+
+/// The file name and standalone HTML for one collection's docs.
+fn exported_docs(state: &AppState, col_id: &str) -> Option<(String, String)> {
+    let collection = state.collections.iter().find(|c| c.id == col_id)?;
+    let name = collection.name.clone();
+    let imported = crate::app::tree::collection_from_state(state, collection);
+    let options = crate::services::docs::DocsOptions {
+        title: name.clone(),
+        environments: state.environments.clone(),
+    };
+    let html = crate::services::docs::generate_docs(&[imported], &options);
+    Some((format!("{name}.html"), html))
+}
+
 fn pick_collection_file() -> Task<Message> {
     Task::perform(
         async {
@@ -369,6 +395,68 @@ mod tests {
         }
         send(&mut state, super::ImportMsg::OpenExportDialog(id));
         assert!(!state.sidebar.export_include_secrets, "every export starts with secrets left out");
+    }
+
+    #[test]
+    fn docs_export_generates_standalone_html_without_secrets() {
+        let dir = TempDir::new("export-docs");
+        let mut state = crate::app::boot::load(dir.path().to_path_buf());
+        let mut collection = crate::test_support::sample_collection();
+        collection.collection.description = "Shop description".into();
+        collection.requests[0].description = "Lists items".into();
+        collection.requests[0].url = "https://user:hunter2@shop.example/items?api_key=query-secret".into();
+        let snapshot = crate::domain::collection::SavedRequestSnapshot::from(&collection.requests[0]);
+        collection.requests[0].examples.push(crate::domain::collection::ResponseExample::new(
+            "Happy path".into(),
+            snapshot,
+            crate::domain::collection::ExampleResponse {
+                status: 200,
+                status_text: "OK".into(),
+                headers: vec![("Set-Cookie".into(), "sid=cookie-secret".into())],
+                body: "{\"items\":[]}".into(),
+                body_is_binary: false,
+                size: 12,
+            },
+        ));
+        let env = crate::domain::environment::AppEnvironment {
+            id: "env".into(),
+            name: "Staging".into(),
+            variables: vec![crate::domain::environment::EnvVariable::new("token".into(), "env-secret".into())],
+            is_active: false,
+            color: None,
+            parent_id: None,
+        };
+        state.environments.push(env);
+        let id = collection.collection.id.clone();
+        crate::app::tree::insert_collection(&mut state, collection);
+
+        let (file_name, html) = super::exported_docs(&state, &id).expect("docs for the collection");
+        assert_eq!(file_name, "Storefront API.html");
+        assert!(html.starts_with("<!doctype html>"));
+        assert!(html.contains("Shop description"));
+        assert!(html.contains("Lists items"));
+        assert!(html.contains("Happy path"));
+        assert!(html.contains("Staging"));
+        assert!(html.contains("token"), "variable names are listed");
+        for secret in ["hunter2", "query-secret", "cookie-secret", "env-secret"] {
+            assert!(!html.contains(secret), "docs leaked {secret:?}");
+        }
+
+        state.export_dialog_collection = Some(id.clone());
+        state.sidebar.context_menu = Some(id.clone());
+        let _ = crate::app::update::update(
+            &mut state,
+            crate::message::Message::Import(super::ImportMsg::ExportDocs(id)),
+        );
+        assert!(state.export_dialog_collection.is_none());
+        assert!(state.sidebar.context_menu.is_none());
+
+        let _ = crate::app::update::update(
+            &mut state,
+            crate::message::Message::Import(super::ImportMsg::ExportDocs("missing".into())),
+        );
+        assert_eq!(state.status_message.as_deref(), Some("The collection no longer exists"));
+        assert!(super::exported_docs(&state, "missing").is_none());
     }
 
     #[test]

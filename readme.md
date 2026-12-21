@@ -72,16 +72,18 @@ The app makes no network call you didn't ask for. The one you can turn on is the
 - **WebSocket.** Type a `ws://` or `wss://` URL and the panel switches to WebSocket mode. Binary frames show as size and hex, and the message list keeps the newest 1,000.
 - **Code editor.** Syntax highlighting and line numbers for the request body and the response, with full text selection.
 - **Scripting.** Pre-request and test scripts in a small language written in Rust. See [Scripting](#scripting).
+- **Response examples.** Save the current response from the response header, or create an example by hand from a request's menu with its status, headers and body. Examples appear under their request in the sidebar; open one for a read-only view of the request snapshot and response, or press **Try** to send that snapshot in a new unlinked tab without changing the saved request. Examples are excluded from the sidebar's drag and drop.
 
 ### Import and export
 
 - **cURL import.** Paste a command into the URL bar, or press Ctrl/Cmd+I to import one from the clipboard. "Copy as cURL" from Chrome, Firefox and Edge works in its bash, Windows cmd and PowerShell forms. Anything that can't be imported, such as a `-d @file` body, `-k`, digest auth or a proxy, is listed in a note rather than dropped. HTTPie commands import the same way.
 - **cURL export.** Ctrl/Cmd+E copies the request as a cURL command, with `{{variables}}` filled in, or kept as written with **Keep {{variables}}**.
-- **Postman.** Import v2.0 and v2.1 collections with their folders, auth (inherited auth too), collection variables (into the collection's Vars), text and XML bodies, URL-encoded and form-data bodies with file fields, and disabled rows. Export a collection as Postman v2.1.
-- **OpenAPI.** Import a JSON or YAML spec from the file picker. HTTP bearer/basic, API key and OAuth 2.0 security schemes become request and collection auth, with credentials left empty; schemes Rustman can't send yet are named in a warning. Export a collection as OpenAPI 3.0 (lossy: paths, methods, bodies and auth schemes, with no credential values).
-- **OpenCollection, HAR and Insomnia.** Import OpenCollection YAML (folders, auth, variables, scripts, environments and GraphQL items), HAR 1.2 archives (requests from recorded traffic), and Insomnia v4 JSON exports (workspaces, folders, environments and requests). Export a collection as OpenCollection YAML (for Bruno) or HAR 1.2.
+- **Postman.** Import v2.0 and v2.1 collections with their descriptions, folders, auth (inherited auth too), collection variables (into the collection's Vars), text and XML bodies, URL-encoded and form-data bodies with file fields, and disabled rows. Export a collection as Postman v2.1 (descriptions included).
+- **OpenAPI.** Import a JSON or YAML spec from the file picker, including collection and operation descriptions. HTTP bearer/basic, API key and OAuth 2.0 security schemes become request and collection auth, with credentials left empty; schemes Rustman can't send yet are named in a warning. Export a collection as OpenAPI 3.0 (lossy: descriptions, paths, methods, bodies and auth schemes, with no credential values; response examples are not exported).
+- **OpenCollection, HAR and Insomnia.** Import OpenCollection YAML (descriptions, folders, auth, variables, scripts, environments and GraphQL items), HAR 1.2 archives (requests from recorded traffic), and Insomnia v4 JSON exports (workspaces, descriptions, folders, environments and requests). Export a collection as OpenCollection YAML (for Bruno, descriptions included) or HAR 1.2.
 - **WSDL.** Import a WSDL document as SOAP request templates with `SOAPAction` and an envelope built from its schema.
-- **Rustman JSON.** Export a collection, or all collections, for lossless import back into Rustman. **Include secrets** in the export dialog is off by default: passwords, tokens, API keys, cookies and credential headers are left out of every export that can hold them, and `{{variables}}` are always kept. OpenAPI security schemes never contain credential values.
+- **Rustman JSON.** Export a collection, or all collections, for lossless import back into Rustman. **Include secrets** in the export dialog is off by default: passwords, tokens, API keys, cookies, credential headers and credentials inside response examples are left out of every export that can hold them, and `{{variables}}` are always kept. OpenAPI security schemes never contain credential values.
+- **HTML docs.** Export a collection's documentation from its menu as a single self-contained HTML file with embedded styling, server-rendered request sections and inline search. It includes collection, folder and request descriptions, request details and response examples, and lists environment, collection, folder and request variable names. Variable values are never written; URL passwords and credential headers and query values are masked.
 - **From a URL.** Import a collection or API spec in any supported format from a URL, with a header for specs behind auth and `{{variables}}` from the active environment. The collection remembers where it came from: **Refresh** on it fetches it again, shows what would be added, changed and removed, and updates it in place, so open tabs, unsaved edits and the secrets you set stay.
 - Import errors and warnings name the item at fault. Importing a collection you already have asks whether to replace it, skip it or import a copy.
 
@@ -138,13 +140,14 @@ Full grammar, built-ins, limits, and a copy-pasteable **LLM prompt** that writes
 
 ## Command line
 
-`rustman-cli run` sends every request in a collection, in the order the app lists them, and prints one line per request. It is meant for scripts and CI.
+`rustman-cli run` sends every request in a collection, in the order the app lists them, and prints one line per request. It is meant for scripts and CI. `rustman-cli docs` writes standalone HTML documentation for a collection.
 
 Each release ships it as `rustman-cli-<arch>-<os>` next to the app downloads. To build it yourself:
 
 ```sh
 cargo build --release -p rustman-cli
 target/release/rustman-cli run api.postman_collection.json --var base_url=https://staging.example.com
+target/release/rustman-cli docs api.postman_collection.json --out api-docs.html --title "Storefront API"
 ```
 
 ```
@@ -160,6 +163,10 @@ target/release/rustman-cli run api.postman_collection.json --var base_url=https:
 - Pre-request and test scripts run, plus the app's global scripts for a saved collection. What one request's scripts set, the next one reads. `--no-scripts` turns them off.
 - `--json` prints the results as JSON. `--timeout <MS>` (default 30000), `--insecure` and `--data-dir <DIR>` cover the rest; `rustman-cli --help` lists everything.
 - A request fails when no response came back, its status is 400 or more, or a test failed. The exit status is 0 when nothing failed, 1 when a request failed, and 2 when nothing could be run.
+
+### Documentation
+
+`rustman-cli docs <SOURCE> --out <FILE> [--title <TITLE>] [--data-dir <DIR>]` writes a single self-contained HTML page for a collection file (Rustman, Postman, OpenAPI/Swagger, OpenCollection, HAR, Insomnia or WSDL) or a collection saved in the app. `--title` defaults to the collection's name. The page includes descriptions and response examples, and lists only environment and collection variable names; it never contains variable values, URL passwords, credential headers or credential query values. Exit status is 0 on success and 2 when the source or output can't be read or written.
 
 The CLI isn't in the release archives yet; build it from source as above.
 

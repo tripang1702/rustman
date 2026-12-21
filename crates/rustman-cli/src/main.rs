@@ -21,7 +21,7 @@ use rustman_core::script::{Effect, ScriptError, ScriptHost, ScriptInput};
 use rustman_http::{ReqwestTransport, TlsOptions, try_build_client};
 use rustman_script::Engine;
 
-use crate::args::{Command, RunOptions, USAGE};
+use crate::args::{Command, DocsOptions, RunOptions, USAGE};
 
 fn main() -> ExitCode {
     if log::set_logger(&StderrLog).is_ok() {
@@ -31,6 +31,16 @@ fn main() -> ExitCode {
         Ok(Command::Run(options)) => match run(&options) {
             Ok(0) => ExitCode::SUCCESS,
             Ok(_) => ExitCode::FAILURE,
+            Err(e) => {
+                eprintln!("rustman-cli: {e}");
+                ExitCode::from(2)
+            }
+        },
+        Ok(Command::Docs(options)) => match docs(&options) {
+            Ok(()) => {
+                println!("Wrote {}", options.out.display());
+                ExitCode::SUCCESS
+            }
             Err(e) => {
                 eprintln!("rustman-cli: {e}");
                 ExitCode::from(2)
@@ -193,6 +203,28 @@ fn run(options: &RunOptions) -> Result<usize, String> {
         write_report(path, &report_html(&report))?;
     }
     Ok(report.failed())
+}
+
+/// Writes standalone HTML documentation for a collection file or a saved
+/// collection. The title defaults to the collection's name when there is
+/// exactly one collection.
+fn docs(options: &DocsOptions) -> Result<(), String> {
+    let loaded = source::load_docs(&options.source, options.data_dir.as_deref())?;
+    let title = options
+        .title
+        .clone()
+        .unwrap_or_else(|| match loaded.collections.as_slice() {
+            [collection] => collection.collection.name.clone(),
+            _ => String::new(),
+        });
+    let html = rustman_formats::docs::generate_docs(
+        &loaded.collections,
+        &rustman_formats::docs::DocsOptions {
+            title,
+            environments: loaded.environments,
+        },
+    );
+    write_report(&options.out, &html)
 }
 
 fn load_data(options: &RunOptions) -> Result<Vec<rustman_core::runner::DataRow>, String> {

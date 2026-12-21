@@ -1,5 +1,6 @@
 pub mod collection_page;
 pub mod console;
+pub mod examples;
 pub mod git;
 pub mod response_view;
 pub mod runner;

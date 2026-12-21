@@ -6,7 +6,7 @@ pub mod format;
 pub mod source;
 pub mod spreadsheet;
 
-pub use rustman_formats::{curl, export, import};
+pub use rustman_formats::{curl, docs, export, import};
 pub use rustman_git::{repos, vcs};
 pub use rustman_http::websocket;
 #[cfg(feature = "self-update")]

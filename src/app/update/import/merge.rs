@@ -81,6 +81,9 @@ fn place_groups(theirs: &mut [ImportedGroup], mine: &[ImportedGroup], parent_id:
             Some(i) => {
                 taken[i] = true;
                 group.id.clone_from(&mine[i].id);
+                if group.description.is_empty() {
+                    group.description.clone_from(&mine[i].description);
+                }
                 &mine[i].groups
             }
             None => &[],
@@ -158,6 +161,12 @@ fn route(request: &SavedRequest) -> String {
 /// rows they match, so [`keep_local_secrets`] can find them.
 fn adopt(theirs: &mut SavedRequest, mine: &SavedRequest) {
     theirs.id.clone_from(&mine.id);
+    if theirs.description.is_empty() {
+        theirs.description.clone_from(&mine.description);
+    }
+    if theirs.examples.is_empty() {
+        theirs.examples.clone_from(&mine.examples);
+    }
     if theirs.auth_type == AuthType::None {
         adopt_auth(theirs, mine);
     }
@@ -309,6 +318,7 @@ mod tests {
 
     fn folder(id: &str, name: &str, requests: Vec<SavedRequest>) -> ImportedGroup {
         ImportedGroup {
+            description: String::new(),
             id: id.into(),
             parent_id: "c".into(),
             parent_is_collection: true,
@@ -519,6 +529,63 @@ mod tests {
         assert_eq!(merged.aws_region, "us-east-1");
         assert_eq!(merged.aws_service, "execute-api");
         assert_eq!(merged.aws_profile_name, "dev");
+    }
+
+    #[test]
+    fn a_refresh_keeps_local_descriptions_and_examples_the_document_lacks() {
+        use crate::domain::collection::{ExampleResponse, ResponseExample, SavedRequestSnapshot};
+
+        let mut mine = request("a", "List pets", HttpMethod::Get, "https://x.io/pets", None);
+        mine.description = "Local description".into();
+        mine.examples.push(ResponseExample::new(
+            "Happy path".into(),
+            SavedRequestSnapshot::from(&mine),
+            ExampleResponse {
+                status: 200,
+                status_text: "OK".into(),
+                body: "[]".into(),
+                size: 2,
+                ..ExampleResponse::default()
+            },
+        ));
+        let mut also_mine = request("b", "Add pet", HttpMethod::Post, "https://x.io/pets", None);
+        also_mine.description = "Old description".into();
+        let mut local_folder = folder("admin", "Admin", Vec::new());
+        local_folder.description = "Local folder description".into();
+        let mut described_folder = folder("billing", "Billing", Vec::new());
+        described_folder.description = "Old folder description".into();
+        let local = collection("c", vec![mine, also_mine], vec![local_folder, described_folder], &[]);
+
+        let mut also_theirs = request("b2", "Add pet", HttpMethod::Post, "https://x.io/pets", None);
+        also_theirs.description = "New description".into();
+        let mut described_theirs = folder("billing2", "Billing", Vec::new());
+        described_theirs.description = "New folder description".into();
+        let upstream = collection(
+            "fresh",
+            vec![
+                request("a2", "List pets", HttpMethod::Get, "https://x.io/pets", None),
+                also_theirs,
+            ],
+            vec![folder("admin2", "Admin", Vec::new()), described_theirs],
+            &[],
+        );
+
+        let (merged, _) = merge(&local, upstream);
+
+        let list = by_name(&merged, "List pets");
+        assert_eq!(list.description, "Local description");
+        assert_eq!(list.examples.len(), 1);
+        assert_eq!(list.examples[0].name, "Happy path");
+        assert_eq!(by_name(&merged, "Add pet").description, "New description");
+        let description = |name: &str| {
+            merged
+                .groups
+                .iter()
+                .find(|g| g.name == name)
+                .map(|g| g.description.as_str())
+        };
+        assert_eq!(description("Admin"), Some("Local folder description"));
+        assert_eq!(description("Billing"), Some("New folder description"));
     }
 
     #[test]

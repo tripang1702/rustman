@@ -44,6 +44,11 @@ pub fn import(input: &str) -> Result<ImportOutcome, String> {
         .ok_or("missing 'paths'")?;
 
     let mut collection = Collection::new(name.clone());
+    v.get("info")
+        .and_then(|info| info.get("description"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .clone_into(&mut collection.description);
     let mut outcome = ImportOutcome::default();
     let schemes = if obj.contains_key("openapi") {
         parse_oas3_schemes(&v)
@@ -200,6 +205,10 @@ fn walk_paths(
                 .and_then(Value::as_str)
                 .map_or_else(|| label.clone(), str::to_owned);
             let mut req = SavedRequest::new_in(col_id.to_owned(), name.clone());
+            op.get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .clone_into(&mut req.description);
             req.method = method_str.parse().unwrap_or_else(|_| {
                 outcome.warnings.push(format!(
                     "{label} uses a method Rustman can't send, so it was imported as GET"

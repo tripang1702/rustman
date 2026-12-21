@@ -63,6 +63,7 @@ fn full_session() -> Session {
 fn collections_round_trip_in_creation_order() {
     let (_dir, conn) = db();
     let newer = Collection {
+        description: String::new(),
         id: "b".into(),
         name: "Newer".into(),
         created_at: 20,
@@ -72,6 +73,7 @@ fn collections_round_trip_in_creation_order() {
         tags: Vec::new(),
     };
     let older = Collection {
+        description: String::new(),
         id: "a".into(),
         name: "Older".into(),
         created_at: 10,
@@ -860,6 +862,7 @@ fn a_pre_tags_database_gains_the_collection_tags_column_and_keeps_its_rows() {
         create_collection(
             &conn,
             &Collection {
+                description: String::new(),
                 id: "old".into(),
                 name: "Old".into(),
                 created_at: 1,

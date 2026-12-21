@@ -8,7 +8,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
-use rustman_core::domain::collection::{Collection, CollectionSettings, SavedRequest};
+use rustman_core::domain::collection::{
+    Collection, CollectionSettings, ExampleResponse, ResponseExample, SavedRequest,
+    SavedRequestSnapshot,
+};
 use rustman_core::domain::environment::{AppEnvironment, EnvVariable};
 use rustman_core::domain::group::{Group, ImportedCollection};
 use rustman_core::domain::request::{HttpMethod, KeyValue};
@@ -84,6 +87,7 @@ fn request(collection: &Collection, name: &str, path: &str, order: i64) -> Saved
 
 fn collection() -> (Collection, Vec<SavedRequest>) {
     let collection = Collection {
+        description: String::new(),
         id: "col-cli".into(),
         name: "Shop".into(),
         created_at: 0,
@@ -290,6 +294,7 @@ fn scoped_workspace(dir: &TempDir, host: &str) {
     scoped.group_id = Some("grp-folder".into());
     scoped.request_vars = vec![EnvVariable::new("from_request".into(), "req".into())];
     let folder = Group {
+        description: String::new(),
         id: "grp-folder".into(),
         parent_id: "col-cli".into(),
         parent_is_collection: true,
@@ -1126,6 +1131,7 @@ fn tags_filter_inherited_collection_folder_and_request_tags() {
     slow.url = "{{base}}/slow".into();
     slow.tags = vec!["slow".into()];
     let folder = Group {
+        description: String::new(),
         id: "grp-tagged".into(),
         parent_id: collection.id.clone(),
         parent_is_collection: true,
@@ -1349,6 +1355,165 @@ fn bad_data_files_and_report_paths_are_usage_errors() {
     assert_eq!(output.status.code(), Some(2));
     assert!(
         stderr(&output).contains("cannot write /no/such/dir/report.json"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn docs_writes_standalone_html_with_descriptions_examples_and_no_secrets() {
+    let dir = TempDir::new("cli-docs-file");
+    let (mut collection, _) = collection();
+    collection.description = "Shop collection description".into();
+    let mut item = request(&collection, "List items", "/items", 0);
+    item.description = "Lists every item".into();
+    item.url = "https://user:hunter2@api.example/items?api_key=query-secret&page=1".into();
+    item.headers = vec![header("Authorization", "Bearer literal-secret")];
+    item.examples = vec![ResponseExample::new(
+        "Happy path".into(),
+        SavedRequestSnapshot::from(&item),
+        ExampleResponse {
+            status: 200,
+            status_text: "OK".into(),
+            headers: vec![
+                ("Set-Cookie".into(), "sid=cookie-secret".into()),
+                ("Content-Type".into(), "application/json".into()),
+            ],
+            body: "{\"items\":[]}".into(),
+            body_is_binary: false,
+            size: 12,
+        },
+    )];
+    let file = dir.path().join("docs-source.json");
+    let imported = ImportedCollection {
+        collection,
+        requests: vec![item],
+        groups: Vec::new(),
+    };
+    std::fs::write(
+        &file,
+        native_export(
+            &imported,
+            ExportOptions {
+                include_secrets: true,
+            },
+        ),
+    )
+    .unwrap();
+    let out = dir.path().join("shop.html");
+
+    let output = cli(&[
+        "docs",
+        &file.to_string_lossy(),
+        "--out",
+        &out.to_string_lossy(),
+        "--title",
+        "Shop API",
+    ]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let html = std::fs::read_to_string(&out).unwrap();
+    assert!(html.starts_with("<!doctype html>"), "standalone document");
+    assert!(html.contains("<title>Shop API</title>"));
+    assert!(html.contains("Shop collection description"));
+    assert!(html.contains("Lists every item"));
+    assert!(html.contains("Happy path"));
+    assert!(html.contains("200 OK"));
+    assert!(html.contains("Content-Type"));
+    assert!(html.contains("***"));
+    for secret in ["hunter2", "query-secret", "literal-secret", "cookie-secret"] {
+        assert!(!html.contains(secret), "docs leaked {secret:?}");
+    }
+    assert!(html.contains("id=\"docs-data\""));
+}
+
+#[test]
+fn docs_reads_a_saved_collection_and_lists_environment_names_only() {
+    let dir = TempDir::new("cli-docs-saved");
+    let mut collection = Collection::new("Shop".into());
+    collection.description = "Saved shop description".into();
+    let mut item = request(&collection, "List items", "/items", 0);
+    item.description = "Saved request description".into();
+    item.examples.push(ResponseExample::new(
+        "Saved example".into(),
+        SavedRequestSnapshot::from(&item),
+        ExampleResponse {
+            status: 201,
+            status_text: "Created".into(),
+            headers: Vec::new(),
+            body: "{\"created\":true}".into(),
+            body_is_binary: false,
+            size: 16,
+        },
+    ));
+    let env = AppEnvironment {
+        id: "env-staging".into(),
+        name: "Staging".into(),
+        variables: vec![EnvVariable::new("base".into(), "env-secret-value".into())],
+        is_active: false,
+        color: None,
+        parent_id: None,
+    };
+    SqliteStore::open(dir.path())
+        .unwrap()
+        .apply(&[
+            Change::PutCollection(collection),
+            Change::PutRequest(Box::new(item)),
+            Change::PutEnvironment(env),
+        ])
+        .unwrap();
+    let out = dir.path().join("saved.html");
+
+    let output = cli(&[
+        "docs",
+        "Shop",
+        "--data-dir",
+        &dir.path().to_string_lossy(),
+        &format!("--out={}", out.display()),
+    ]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let html = std::fs::read_to_string(&out).unwrap();
+    assert!(
+        html.contains("<title>Shop</title>"),
+        "default title is the collection name"
+    );
+    assert!(html.contains("Saved shop description"));
+    assert!(html.contains("Saved request description"));
+    assert!(html.contains("Saved example"));
+    assert!(html.contains("201 Created"));
+    assert!(html.contains("Staging"));
+    assert!(html.contains("base"));
+    assert!(
+        !html.contains("env-secret-value"),
+        "environment values stay out"
+    );
+}
+
+#[test]
+fn docs_names_bad_sources_and_missing_output() {
+    let dir = TempDir::new("cli-docs-errors");
+    let out = dir.path().join("docs.html");
+    let output = cli(&[
+        "docs",
+        "Shop",
+        "--data-dir",
+        &dir.path().to_string_lossy(),
+        "--out",
+        &out.to_string_lossy(),
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("no saved Rustman data"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!out.exists());
+
+    let output = cli(&["docs", "Shop"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("missing --out <FILE>"),
         "{}",
         stderr(&output)
     );

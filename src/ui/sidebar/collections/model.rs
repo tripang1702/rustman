@@ -16,6 +16,12 @@ pub enum RowKind {
     Collection { expanded: bool, refreshable: bool },
     Folder { expanded: bool },
     Request { collection_id: String, method: HttpMethod },
+    /// A saved response example, shown as a child of its request.
+    Example {
+        collection_id: String,
+        request_id: String,
+        status: u16,
+    },
     /// Stands in for the children of an open collection or folder that has none.
     Empty { parent_is_collection: bool },
 }
@@ -35,7 +41,7 @@ impl Row {
             RowKind::Collection { .. } => Some(NodeKind::Collection),
             RowKind::Folder { .. } => Some(NodeKind::Group),
             RowKind::Request { .. } => Some(NodeKind::Request),
-            RowKind::Empty { .. } => None,
+            RowKind::Example { .. } | RowKind::Empty { .. } => None,
         }
     }
 
@@ -145,15 +151,29 @@ impl<'a> Index<'a> {
                 self.push_children(state, out, &folder.id, false, depth + 1);
             }
         }
-        out.extend(requests.into_iter().map(|request| Row {
-            id: request.id.clone(),
-            name: request.name.clone(),
-            depth,
-            kind: RowKind::Request {
-                collection_id: request.collection_id.clone(),
-                method: request.method.clone(),
-            },
-        }));
+        for request in requests {
+            out.push(Row {
+                id: request.id.clone(),
+                name: request.name.clone(),
+                depth,
+                kind: RowKind::Request {
+                    collection_id: request.collection_id.clone(),
+                    method: request.method.clone(),
+                },
+            });
+            for example in &request.examples {
+                out.push(Row {
+                    id: example.id.clone(),
+                    name: example.name.clone(),
+                    depth: depth + 1,
+                    kind: RowKind::Example {
+                        collection_id: request.collection_id.clone(),
+                        request_id: request.id.clone(),
+                        status: example.response.status,
+                    },
+                });
+            }
+        }
     }
 }
 
@@ -171,6 +191,9 @@ pub fn fingerprint(state: &AppState) -> u64 {
         collection_id.hash(&mut h);
         for r in requests {
             (&r.id, &r.group_id, r.sort_order, &r.name, r.method.as_str()).hash(&mut h);
+            for example in &r.examples {
+                (&example.id, &example.name, example.response.status, &example.request.url).hash(&mut h);
+            }
         }
     }
     let expanded = state

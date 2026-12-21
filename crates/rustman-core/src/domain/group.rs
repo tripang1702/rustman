@@ -14,6 +14,9 @@ pub struct Group {
     /// from the id alone.
     pub parent_is_collection: bool,
     pub name: String,
+    /// What the folder is for; shown in the docs generator.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     /// Manual order among siblings; lower sorts first.
     pub sort_order: i64,
     /// Variables that apply to requests in this folder and below.
@@ -41,6 +44,7 @@ impl Group {
             parent_id,
             parent_is_collection,
             name,
+            description: String::new(),
             sort_order,
             variables: Vec::new(),
             auth: None,
@@ -78,6 +82,8 @@ pub struct ImportedGroup {
     pub parent_id: String,
     pub parent_is_collection: bool,
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub sort_order: i64,
     pub requests: Vec<SavedRequest>,
     pub groups: Vec<ImportedGroup>,
@@ -100,6 +106,7 @@ impl From<&ImportedGroup> for Group {
             parent_id: g.parent_id.clone(),
             parent_is_collection: g.parent_is_collection,
             name: g.name.clone(),
+            description: g.description.clone(),
             sort_order: g.sort_order,
             variables: g.variables.clone(),
             auth: g.auth.clone(),
@@ -200,6 +207,7 @@ fn subtree(
             parent_id: g.parent_id.clone(),
             parent_is_collection: g.parent_is_collection,
             name: g.name.clone(),
+            description: g.description.clone(),
             sort_order: g.sort_order,
             requests: direct_requests(requests, &g.id, false),
             groups: subtree(groups, requests, &g.id, false),
@@ -236,6 +244,7 @@ mod tests {
             parent_id: parent.into(),
             parent_is_collection,
             name: id.into(),
+            description: String::new(),
             sort_order: order,
             variables: Vec::new(),
             auth: None,
@@ -291,6 +300,7 @@ mod tests {
         let collection = Collection {
             id: "c".into(),
             name: "c".into(),
+            description: String::new(),
             created_at: 0,
             source: None,
             variables: Vec::new(),

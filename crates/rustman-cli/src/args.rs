@@ -4,14 +4,16 @@ use std::time::Duration;
 
 pub(crate) const USAGE: &str = "\
 Usage: rustman-cli run <SOURCE> [OPTIONS]
+       rustman-cli docs <SOURCE> --out <FILE> [--title <TITLE>] [--data-dir <DIR>]
 
 Sends every request in a collection, in the order the app lists them, and
-prints one line per request.
+prints one line per request. Or writes standalone HTML documentation for a
+collection.
 
 SOURCE is a collection file (Rustman or Postman), or the name or id of a
 collection saved in the app.
 
-Options:
+Run options:
   --request <NAME>          Send only the requests with this name or id
   --env <NAME>              Expand {{variables}} from this saved environment (name or id)
   --var <KEY=VALUE>         Set a variable, over --env; repeatable
@@ -33,6 +35,11 @@ Options:
   -h, --help                Print this help
   -V, --version             Print the version
 
+Docs options:
+  --out <FILE>              Write the HTML documentation to FILE (required)
+  --title <TITLE>           Page title [default: the collection's name]
+  --data-dir <DIR>          Where the app keeps its data [default: the app's]
+
 Variables that scripts set carry over to the requests after them. Data rows
 become runtime variables for an iteration (--var wins over a data row); a
 data file with no --iteration-count runs one iteration per row. Requests
@@ -44,8 +51,17 @@ failed, 1 when one did, 2 when nothing could be run.";
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Command {
     Run(Box<RunOptions>),
+    Docs(Box<DocsOptions>),
     Help,
     Version,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct DocsOptions {
+    pub(crate) source: String,
+    pub(crate) out: PathBuf,
+    pub(crate) title: Option<String>,
+    pub(crate) data_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -85,6 +101,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, S
     let mut args = args.into_iter();
     match args.next().as_deref() {
         Some("run") => parse_run(args).map(Box::new).map(Command::Run),
+        Some("docs") => parse_docs(args).map(Box::new).map(Command::Docs),
         Some("-h" | "--help" | "help") => Ok(Command::Help),
         Some("-V" | "--version") => Ok(Command::Version),
         Some(other) => Err(format!("unknown command '{other}'")),
@@ -177,6 +194,41 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunOptions, Strin
         return Err("--csv-file-path and --json-file-path cannot be used together".to_owned());
     }
     Ok(options)
+}
+
+fn parse_docs(mut args: impl Iterator<Item = String>) -> Result<DocsOptions, String> {
+    let mut source = None;
+    let mut out = None;
+    let mut title = None;
+    let mut data_dir = None;
+    while let Some(arg) = args.next() {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => {
+                (flag.to_owned(), Some(value.to_owned()))
+            }
+            _ => (arg, None),
+        };
+        let mut value = || {
+            inline
+                .clone()
+                .or_else(|| args.next())
+                .ok_or_else(|| format!("{flag} needs a value"))
+        };
+        match flag.as_str() {
+            "--out" => out = Some(PathBuf::from(value()?)),
+            "--title" => title = Some(value()?),
+            "--data-dir" => data_dir = Some(PathBuf::from(value()?)),
+            flag if flag.starts_with('-') => return Err(format!("unknown option '{flag}'")),
+            _ if source.is_none() => source = Some(flag),
+            extra => return Err(format!("unexpected argument '{extra}'")),
+        }
+    }
+    Ok(DocsOptions {
+        source: source.ok_or("missing SOURCE")?,
+        out: out.ok_or("missing --out <FILE>")?,
+        title,
+        data_dir,
+    })
 }
 
 fn positive_number(flag: &str, value: &str) -> Result<usize, String> {
@@ -292,6 +344,53 @@ mod tests {
         assert_eq!(
             run(&["a", "--concurrency", "x"]).unwrap_err(),
             "--concurrency takes a positive whole number, not 'x'"
+        );
+    }
+
+    #[test]
+    fn docs_options_parse_in_either_spelling() {
+        let parsed = parse(
+            [
+                "docs",
+                "Shop",
+                "--out",
+                "shop.html",
+                "--title=Shop API",
+                "--data-dir",
+                "/tmp/rm",
+            ]
+            .map(str::to_owned),
+        )
+        .unwrap();
+        let Command::Docs(options) = parsed else {
+            panic!("expected docs command")
+        };
+        assert_eq!(options.source, "Shop");
+        assert_eq!(options.out, PathBuf::from("shop.html"));
+        assert_eq!(options.title.as_deref(), Some("Shop API"));
+        assert_eq!(options.data_dir, Some(PathBuf::from("/tmp/rm")));
+        let minimal = parse(["docs", "shop.json", "--out=docs.html"].map(str::to_owned)).unwrap();
+        assert!(matches!(
+            minimal,
+            Command::Docs(options)
+                if options.out.as_os_str() == "docs.html" && options.title.is_none()
+        ));
+        assert_eq!(
+            parse(["docs", "shop.json"].map(str::to_owned)).unwrap_err(),
+            "missing --out <FILE>"
+        );
+        assert_eq!(
+            parse(["docs", "--out", "x.html"].map(str::to_owned)).unwrap_err(),
+            "missing SOURCE"
+        );
+        assert_eq!(
+            parse(["docs", "shop.json", "--out", "x.html", "--env", "Staging"].map(str::to_owned))
+                .unwrap_err(),
+            "unknown option '--env'"
+        );
+        assert_eq!(
+            parse(["docs", "a.json", "b.json", "--out", "x.html"].map(str::to_owned)).unwrap_err(),
+            "unexpected argument 'b.json'"
         );
     }
 

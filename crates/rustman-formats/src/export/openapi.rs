@@ -46,6 +46,9 @@ pub fn export(imported: &ImportedCollection, options: ExportOptions) -> String {
         let (_, params) = reconcile_url_params(&request.url, &request.params);
         let mut operation = Map::new();
         operation.insert("summary".into(), json!(request.name));
+        if !request.description.is_empty() {
+            operation.insert("description".into(), json!(request.description));
+        }
         let mut parameters = Vec::new();
         for name in path_params {
             parameters.push(json!({
@@ -111,13 +114,14 @@ pub fn export(imported: &ImportedCollection, options: ExportOptions) -> String {
 
     let mut root = Map::new();
     root.insert("openapi".into(), json!("3.0.3"));
-    root.insert(
-        "info".into(),
-        json!({
-            "title": imported.collection.name,
-            "version": "1.0.0",
-        }),
-    );
+    let mut info = json!({
+        "title": imported.collection.name,
+        "version": "1.0.0",
+    });
+    if !imported.collection.description.is_empty() {
+        info["description"] = json!(imported.collection.description);
+    }
+    root.insert("info".into(), info);
     if !servers.is_empty() {
         let servers: Vec<Value> = servers
             .into_iter()

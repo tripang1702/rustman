@@ -11,6 +11,7 @@ pub(super) fn handle(state: &mut AppState, msg: ResponseMsg) -> Task<Message> {
         ResponseMsg::TabSelected(t) => {
             state.tabs.active_tab_mut().active_response_tab = t;
         }
+        ResponseMsg::SaveExample => return super::examples::open_save_response(state),
         ResponseMsg::CopyBody => {
             let tab = state.tabs.active_tab();
             // Prefer the real response body over the editor's content: for a

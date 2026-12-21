@@ -109,6 +109,7 @@ mod tests {
 
     fn collection(state: &mut AppState, id: &str) {
         state.collections.push(Collection {
+            description: String::new(),
             id: id.into(),
             name: id.into(),
             created_at: 0,

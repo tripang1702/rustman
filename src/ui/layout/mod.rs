@@ -68,6 +68,10 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         dialogs::variables_dialog(state)
     } else if state.save_dialog.is_some() {
         dialogs::save_dialog(state)
+    } else if state.create_example_dialog.is_some() {
+        dialogs::create_example_dialog(state)
+    } else if state.save_example_dialog.is_some() {
+        dialogs::save_example_dialog(state)
     } else if state.runner.open {
         dialogs::runner_dialog(state)
     } else if state.curl_modal_open {
@@ -244,6 +248,8 @@ fn icon_btn(
 fn main_area<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
     let active_tab = state.tabs.active_tab();
     let collection_open = state.collection_page.is_some();
+    let example_open = state.example_view.is_some();
+    let page_open = collection_open || example_open;
     let url_bar = request::url_bar::view(active_tab, state, t);
 
     // Any *currently visible* code editor having focus means Cmd+Z/Cmd+Shift+Z
@@ -253,10 +259,10 @@ fn main_area<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
     // regardless of which tab is showing — a hidden editor's focus flag goes
     // stale and never clears once you've typed in it.
     let history = |redo: bool, message: RequestMsg| {
-        (!collection_open && !state.code_editor_keeps_history_key(redo))
+        (!page_open && !state.code_editor_keeps_history_key(redo))
             .then_some(Message::Request(message))
     };
-    let undo_delete = (!collection_open
+    let undo_delete = (!page_open
         && state.sidebar.undo.is_some()
         && !state.any_visible_code_editor_focused())
     .then_some(Message::Sidebar(SidebarMsg::UndoDelete));
@@ -267,7 +273,7 @@ fn main_area<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
     let completion_open = active_tab.completion.is_some();
     let loading = active_tab.is_loading;
     let shortcuts: Option<crate::ui::widgets::key_guard::ShortcutMap<'_, Message>> =
-        (!modal_open && !collection_open).then(|| {
+        (!modal_open && !page_open).then(|| {
             Box::new(move |key: &iced::keyboard::Key, modifiers| {
                 if completion_open
                     && let Some(message) = completion_shortcuts(key, modifiers)
@@ -284,6 +290,8 @@ fn main_area<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
 
     let content: Element<'_, Message> = if collection_open {
         crate::ui::collection::view(state, t)
+    } else if example_open {
+        crate::ui::examples::view(state, t)
     } else if state.tabs.shows_start() {
         column![tab_bar::multi_tab_bar(state, !custom_frame(state), t), crate::ui::start::view(t)]
             .spacing(0)
@@ -304,7 +312,7 @@ fn main_area<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
     )
     .on_idle_undo(undo_delete)
     .untracked(&UNTRACKED_INPUTS)
-    .enabled(!modal_open && !collection_open)
+    .enabled(!modal_open && !page_open)
     .shortcuts(shortcuts))
     .width(Length::Fill)
     .height(Length::Fill)

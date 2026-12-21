@@ -620,6 +620,7 @@ mod unsaved_tab_tests {
         let dir = TempDir::new("git-unsaved");
         let mut state = crate::app::boot::load(dir.path().to_path_buf());
         let col = Collection {
+            description: String::new(),
             id: "c".into(),
             name: "c".into(),
             created_at: 0,

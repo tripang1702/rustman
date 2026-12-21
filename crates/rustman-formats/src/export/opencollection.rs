@@ -32,6 +32,9 @@ pub fn export(imported: &ImportedCollection, options: ExportOptions) -> String {
     let mut info = Map::new();
     info.insert("name".into(), json!(imported.collection.name));
     root.insert("info".into(), Value::Object(info));
+    if !imported.collection.description.is_empty() {
+        root.insert("description".into(), json!(imported.collection.description));
+    }
     let collection_auth = imported
         .collection
         .settings
@@ -130,6 +133,9 @@ fn export_group(group: &ImportedGroup, seq: i64, inherited_auth: bool) -> Value 
     }
     let mut item = Map::new();
     item.insert("info".into(), Value::Object(info));
+    if !group.description.is_empty() {
+        item.insert("description".into(), json!(group.description));
+    }
     let mut request = Map::new();
     let (folder_auth, child_inherits) = match group.auth.as_ref() {
         Some(auth) if auth.auth_type == AuthType::Inherit => (None, inherited_auth),
@@ -171,6 +177,9 @@ fn export_request(req: &SavedRequest, seq: i64, inherited_auth: bool) -> Value {
     }
     let mut item = Map::new();
     item.insert("info".into(), Value::Object(info));
+    if !req.description.is_empty() {
+        item.insert("description".into(), json!(req.description));
+    }
     item.insert(
         "http".into(),
         Value::Object(export_http_details(req, true, inherited_auth)),

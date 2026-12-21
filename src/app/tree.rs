@@ -96,6 +96,7 @@ pub fn insert_collection(state: &mut AppState, imported: ImportedCollection) {
     if exists {
         if let Some(existing) = state.collections.iter_mut().find(|c| c.id == col.id) {
             existing.name = col.name.clone();
+            existing.description.clone_from(&col.description);
             existing.source.clone_from(&col.source);
         }
     } else {
@@ -464,6 +465,7 @@ mod drop_tests {
 
     fn col(id: &str) -> Collection {
         Collection {
+            description: String::new(),
             id: id.to_owned(),
             name: id.to_owned(),
             created_at: 0,
@@ -476,6 +478,7 @@ mod drop_tests {
 
     fn group(id: &str, parent: &str, parent_is_collection: bool, order: i64) -> Group {
         Group {
+            description: String::new(),
             id: id.to_owned(),
             parent_id: parent.to_owned(),
             parent_is_collection,

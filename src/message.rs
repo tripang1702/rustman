@@ -14,6 +14,7 @@ pub enum Message {
     Import(ImportMsg),
     App(AppMsg),
     Collection(CollectionMsg),
+    Example(ExampleMsg),
     Runner(RunnerMsg),
     Settings(SettingsMsg),
     Layout(LayoutMsg),
@@ -587,11 +588,53 @@ pub enum VariableScopeChoice {
     Global,
 }
 
+// ── Response examples ─────────────────────────────────────────────────────────
+
+/// Messages for response examples: saving the current response, creating one
+/// by hand, opening the read-only view, trying it and deleting it.
+#[derive(Debug, Clone)]
+pub enum ExampleMsg {
+    SaveNameChanged(String),
+    SaveConfirmed,
+    SaveClosed,
+    CreateOpened {
+        collection_id: String,
+        request_id: String,
+    },
+    CreateNameChanged(String),
+    CreateStatusChanged(String),
+    CreateStatusTextChanged(String),
+    CreateHeadersEdited(iced::widget::text_editor::Action),
+    CreateBodyEdited(iced::widget::text_editor::Action),
+    CreateConfirmed,
+    CreateClosed,
+    Opened {
+        collection_id: String,
+        request_id: String,
+        example_id: String,
+    },
+    Closed,
+    Try,
+    /// Open an example and immediately send it in a new unlinked tab.
+    TryRequested {
+        collection_id: String,
+        request_id: String,
+        example_id: String,
+    },
+    Delete {
+        collection_id: String,
+        request_id: String,
+        example_id: String,
+    },
+}
+
 // ── Response ──────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
 pub enum ResponseMsg {
     TabSelected(ResponseTab),
+    /// Open the "Save response" name dialog for the active tab.
+    SaveExample,
     CopyBody,
     /// Save the raw bytes of the current binary response to a file.
     SaveBody,
@@ -885,6 +928,8 @@ pub enum ImportMsg {
     ExportCollectionOpenApi(String),
     ExportCollectionOpenCollection(String),
     ExportCollectionHar(String),
+    /// Export one collection as standalone HTML documentation.
+    ExportDocs(String),
     ExportAllCollections,
     CollectionsImported(crate::services::import::ImportOutcome),
     /// Start card: fill in the sample request and send it.

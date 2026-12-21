@@ -19,12 +19,14 @@ use crate::ui::theme::{
     SPACE_MD, SPACE_XL, SPACE_XS, TEXT_MD, TEXT_SM, TEXT_XL, Tokens, UI_FONT_MEDIUM, line,
 };
 
+mod examples;
 mod folder_auth;
 mod locations;
 mod runner;
 mod source;
 mod variables;
 
+pub(super) use examples::{create_example_dialog, save_example_dialog};
 pub(super) use folder_auth::folder_auth_dialog;
 pub(super) use locations::{folder_dialog, save_dialog};
 pub(super) use runner::runner_dialog;
@@ -200,7 +202,15 @@ pub(super) fn export_dialog(state: &AppState) -> Element<'_, Message> {
             "Rustman JSON",
             "Lossless; imports back into Rustman",
             None,
-            Message::Import(ImportMsg::ExportCollectionJson(id)),
+            Message::Import(ImportMsg::ExportCollectionJson(id.clone())),
+        ),
+        option(
+            t,
+            icons::globe(),
+            "HTML docs",
+            "Standalone page; values are never included",
+            None,
+            Message::Import(ImportMsg::ExportDocs(id)),
         ),
         Space::new().height(SPACE_XL),
         crate::ui::settings::setting_row(
