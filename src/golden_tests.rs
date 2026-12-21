@@ -358,6 +358,39 @@ fn saved_request_variants_golden_reads_back() {
         .find(|r| r.auth_type == AuthType::JwtUser)
         .unwrap();
     assert_eq!(jwt.graphql_variables, "{\"dryRun\": true}");
+    let oauth2 = reqs
+        .iter()
+        .find(|r| r.auth_type == AuthType::OAuth2)
+        .unwrap();
+    assert_eq!(oauth2.oauth2_grant, crate::domain::request::OAuth2Grant::Password);
+    assert_eq!(oauth2.oauth2_client_id, "client-id");
+    assert_eq!(oauth2.oauth2_client_secret, "client-secret");
+    assert_eq!(
+        oauth2.oauth2_token_placement,
+        crate::domain::request::TokenPlacement::Url
+    );
+    assert_eq!(oauth2.oauth2_token_param, "token");
+    assert_eq!(oauth2.oauth2_access_token, "access-token");
+    assert_eq!(oauth2.oauth2_refresh_token, "refresh-token");
+    assert_eq!(oauth2.oauth2_expires_at, 1_785_000_000_000);
+    assert_eq!(oauth2.oauth2_extra_params.len(), 1);
+    assert_eq!(
+        (
+            oauth2.oauth2_extra_params[0].key.as_str(),
+            oauth2.oauth2_extra_params[0].value.as_str(),
+        ),
+        ("audience", "storefront")
+    );
+    let aws = reqs
+        .iter()
+        .find(|r| r.auth_type == AuthType::AwsV4)
+        .unwrap();
+    assert_eq!(aws.aws_access_key_id, "AKIAIOSFODNN7EXAMPLE");
+    assert_eq!(aws.aws_secret_access_key, "aws-secret-key");
+    assert_eq!(aws.aws_session_token, "aws-session-token");
+    assert_eq!(aws.aws_region, "us-east-1");
+    assert_eq!(aws.aws_service, "execute-api");
+    assert_eq!(aws.aws_profile_name, "dev");
     assert_resaves_unchanged(name, &reqs);
 }
 

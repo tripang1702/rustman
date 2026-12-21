@@ -14,6 +14,7 @@ use rustman_core::domain::group::{ImportedCollection, ImportedGroup};
 use rustman_core::domain::history::HistoryEntry;
 use rustman_core::domain::request::{
     ApiKeyLocation, AuthType, BodyType, FormField, FormFieldType, HttpMethod, KeyValue,
+    OAuth2Grant, TokenPlacement,
 };
 use serde_json::Value;
 
@@ -166,6 +167,8 @@ pub fn every_auth_type() -> Vec<AuthType> {
         AuthType::JwtUser,
         AuthType::Cookie,
         AuthType::Wsse,
+        AuthType::OAuth2,
+        AuthType::AwsV4,
     ];
     for a in &all {
         match a {
@@ -176,7 +179,9 @@ pub fn every_auth_type() -> Vec<AuthType> {
             | AuthType::ApiKey
             | AuthType::JwtUser
             | AuthType::Cookie
-            | AuthType::Wsse => {}
+            | AuthType::Wsse
+            | AuthType::OAuth2
+            | AuthType::AwsV4 => {}
         }
     }
     all.to_vec()
@@ -245,6 +250,32 @@ pub fn blank_request(id: &str, name: &str) -> SavedRequest {
         jwt_algo: "HS256".into(),
         wsse_username: String::new(),
         wsse_password: String::new(),
+        oauth2_grant: OAuth2Grant::ClientCredentials,
+        oauth2_authorization_url: String::new(),
+        oauth2_access_token_url: String::new(),
+        oauth2_refresh_token_url: String::new(),
+        oauth2_client_id: String::new(),
+        oauth2_client_secret: String::new(),
+        oauth2_scope: String::new(),
+        oauth2_username: String::new(),
+        oauth2_password: String::new(),
+        oauth2_redirect_uri: String::new(),
+        oauth2_token_id: String::new(),
+        oauth2_token_placement: TokenPlacement::Header,
+        oauth2_token_prefix: String::new(),
+        oauth2_token_param: String::new(),
+        oauth2_auto_fetch: false,
+        oauth2_auto_refresh: false,
+        oauth2_access_token: String::new(),
+        oauth2_refresh_token: String::new(),
+        oauth2_expires_at: 0,
+        oauth2_extra_params: Vec::new(),
+        aws_access_key_id: String::new(),
+        aws_secret_access_key: String::new(),
+        aws_session_token: String::new(),
+        aws_region: String::new(),
+        aws_service: String::new(),
+        aws_profile_name: String::new(),
         pre_request_script: String::new(),
         test_script: String::new(),
         timeout_ms: None,
@@ -322,6 +353,32 @@ pub fn full_saved_request() -> SavedRequest {
         jwt_algo: "HS256".into(),
         wsse_username: String::new(),
         wsse_password: String::new(),
+        oauth2_grant: OAuth2Grant::ClientCredentials,
+        oauth2_authorization_url: String::new(),
+        oauth2_access_token_url: String::new(),
+        oauth2_refresh_token_url: String::new(),
+        oauth2_client_id: String::new(),
+        oauth2_client_secret: String::new(),
+        oauth2_scope: String::new(),
+        oauth2_username: String::new(),
+        oauth2_password: String::new(),
+        oauth2_redirect_uri: String::new(),
+        oauth2_token_id: String::new(),
+        oauth2_token_placement: TokenPlacement::Header,
+        oauth2_token_prefix: String::new(),
+        oauth2_token_param: String::new(),
+        oauth2_auto_fetch: false,
+        oauth2_auto_refresh: false,
+        oauth2_access_token: String::new(),
+        oauth2_refresh_token: String::new(),
+        oauth2_expires_at: 0,
+        oauth2_extra_params: Vec::new(),
+        aws_access_key_id: String::new(),
+        aws_secret_access_key: String::new(),
+        aws_session_token: String::new(),
+        aws_region: String::new(),
+        aws_service: String::new(),
+        aws_profile_name: String::new(),
         pre_request_script: "env.set(\"started\", now())\n".into(),
         test_script: "test(\"ok\", status == 200)\n".into(),
         timeout_ms: None,
@@ -387,6 +444,9 @@ pub fn request_variants() -> Vec<SavedRequest> {
     wsse.wsse_username = "wsse-user".into();
     wsse.wsse_password = "wsse-pass".into();
 
+    let oauth2 = oauth2_variant();
+    let aws = aws_variant();
+
     let mut cookie = blank_request("req-head", "Check session");
     cookie.method = HttpMethod::Head;
     cookie.url = "{{base_url}}/session".into();
@@ -414,11 +474,57 @@ pub fn request_variants() -> Vec<SavedRequest> {
         api_key_query,
         inherit,
         wsse,
+        oauth2,
+        aws,
     ];
     for (i, r) in out.iter_mut().enumerate() {
         r.sort_order = i64::try_from(i).expect("a handful of variants");
     }
     out
+}
+
+fn oauth2_variant() -> SavedRequest {
+    let mut oauth2 = blank_request("req-oauth2", "OAuth 2.0 login");
+    oauth2.method = HttpMethod::Post;
+    oauth2.url = "{{base_url}}/oauth/resource".into();
+    oauth2.auth_type = AuthType::OAuth2;
+    oauth2.oauth2_grant = OAuth2Grant::Password;
+    oauth2.oauth2_authorization_url = "https://auth.example.com/authorize".into();
+    oauth2.oauth2_access_token_url = "https://auth.example.com/token".into();
+    oauth2.oauth2_refresh_token_url = "https://auth.example.com/refresh".into();
+    oauth2.oauth2_client_id = "client-id".into();
+    oauth2.oauth2_client_secret = "client-secret".into();
+    oauth2.oauth2_scope = "read write".into();
+    oauth2.oauth2_username = "oauth-user".into();
+    oauth2.oauth2_password = "oauth-pass".into();
+    oauth2.oauth2_redirect_uri = "http://localhost/callback".into();
+    oauth2.oauth2_token_id = "tok".into();
+    oauth2.oauth2_token_placement = TokenPlacement::Url;
+    oauth2.oauth2_token_prefix = "Token".into();
+    oauth2.oauth2_token_param = "token".into();
+    oauth2.oauth2_auto_fetch = true;
+    oauth2.oauth2_auto_refresh = true;
+    oauth2.oauth2_access_token = "access-token".into();
+    oauth2.oauth2_refresh_token = "refresh-token".into();
+    oauth2.oauth2_expires_at = 1_785_000_000_000;
+    oauth2.oauth2_extra_params = vec![kv("op-audience", "audience", "storefront", true)];
+    oauth2.body_type = BodyType::Json;
+    oauth2.body = "{}".into();
+    oauth2
+}
+
+fn aws_variant() -> SavedRequest {
+    let mut aws = blank_request("req-awsv4", "AWS signed request");
+    aws.method = HttpMethod::Post;
+    aws.url = "{{base_url}}/aws/resource".into();
+    aws.auth_type = AuthType::AwsV4;
+    aws.aws_access_key_id = "AKIAIOSFODNN7EXAMPLE".into();
+    aws.aws_secret_access_key = "aws-secret-key".into();
+    aws.aws_session_token = "aws-session-token".into();
+    aws.aws_region = "us-east-1".into();
+    aws.aws_service = "execute-api".into();
+    aws.aws_profile_name = "dev".into();
+    aws
 }
 
 fn variant(id: &str) -> SavedRequest {

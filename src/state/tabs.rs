@@ -7,7 +7,10 @@ use tokio::sync::mpsc;
 use crate::consts::{BODY_PASTE_LIMIT, VIEWER_PAGE_BYTES, VIEWER_PAGE_LINES};
 use crate::domain::{
     collection::SavedRequest,
-    request::{ApiKeyLocation, AuthType, BodyType, FormField, HttpMethod, KeyValue},
+    request::{
+        ApiKeyLocation, AuthType, BodyType, FormField, HttpMethod, KeyValue, OAuth2Grant,
+        TokenPlacement,
+    },
     response::HttpResponse,
 };
 use crate::jobs::{JobKind, JobManager};
@@ -187,6 +190,32 @@ pub struct RequestTabState {
     pub jwt_algo: String,
     pub wsse_username: String,
     pub wsse_password: String,
+    pub oauth2_grant: OAuth2Grant,
+    pub oauth2_authorization_url: String,
+    pub oauth2_access_token_url: String,
+    pub oauth2_refresh_token_url: String,
+    pub oauth2_client_id: String,
+    pub oauth2_client_secret: String,
+    pub oauth2_scope: String,
+    pub oauth2_username: String,
+    pub oauth2_password: String,
+    pub oauth2_redirect_uri: String,
+    pub oauth2_token_id: String,
+    pub oauth2_token_placement: TokenPlacement,
+    pub oauth2_token_prefix: String,
+    pub oauth2_token_param: String,
+    pub oauth2_auto_fetch: bool,
+    pub oauth2_auto_refresh: bool,
+    pub oauth2_access_token: String,
+    pub oauth2_refresh_token: String,
+    pub oauth2_expires_at: i64,
+    pub oauth2_extra_params: Vec<KeyValue>,
+    pub aws_access_key_id: String,
+    pub aws_secret_access_key: String,
+    pub aws_session_token: String,
+    pub aws_region: String,
+    pub aws_service: String,
+    pub aws_profile_name: String,
     pub pre_request_editor: CodeEditor,
     pub test_editor: CodeEditor,
     pub active_request_tab: crate::message::RequestTab,
@@ -295,6 +324,10 @@ pub enum EditKind {
     JwtSubject,
     WsseUsername,
     WssePassword,
+    OAuth2(crate::message::OAuth2Field),
+    AwsV4(crate::message::AwsV4Field),
+    OAuth2ExtraKey(String),
+    OAuth2ExtraValue(String),
     /// A form row's field, by the row's id.
     FormKey(String),
     FormValue(String),
@@ -342,6 +375,32 @@ pub struct EditSnapshot {
     jwt_algo: String,
     wsse_username: String,
     wsse_password: String,
+    oauth2_grant: OAuth2Grant,
+    oauth2_authorization_url: String,
+    oauth2_access_token_url: String,
+    oauth2_refresh_token_url: String,
+    oauth2_client_id: String,
+    oauth2_client_secret: String,
+    oauth2_scope: String,
+    oauth2_username: String,
+    oauth2_password: String,
+    oauth2_redirect_uri: String,
+    oauth2_token_id: String,
+    oauth2_token_placement: TokenPlacement,
+    oauth2_token_prefix: String,
+    oauth2_token_param: String,
+    oauth2_auto_fetch: bool,
+    oauth2_auto_refresh: bool,
+    oauth2_access_token: String,
+    oauth2_refresh_token: String,
+    oauth2_expires_at: i64,
+    oauth2_extra_params: Vec<KeyValue>,
+    aws_access_key_id: String,
+    aws_secret_access_key: String,
+    aws_session_token: String,
+    aws_region: String,
+    aws_service: String,
+    aws_profile_name: String,
     body_type: BodyType,
     form_fields: Option<Vec<FormField>>,
     body: Option<Box<BodySnapshot>>,
@@ -384,6 +443,26 @@ impl EditSnapshot {
             &self.jwt_algo,
             &self.wsse_username,
             &self.wsse_password,
+            &self.oauth2_authorization_url,
+            &self.oauth2_access_token_url,
+            &self.oauth2_refresh_token_url,
+            &self.oauth2_client_id,
+            &self.oauth2_client_secret,
+            &self.oauth2_scope,
+            &self.oauth2_username,
+            &self.oauth2_password,
+            &self.oauth2_redirect_uri,
+            &self.oauth2_token_id,
+            &self.oauth2_token_prefix,
+            &self.oauth2_token_param,
+            &self.oauth2_access_token,
+            &self.oauth2_refresh_token,
+            &self.aws_access_key_id,
+            &self.aws_secret_access_key,
+            &self.aws_session_token,
+            &self.aws_region,
+            &self.aws_service,
+            &self.aws_profile_name,
         ];
         let form = self.form_fields.as_ref().map_or(0, |form| {
             form.iter()
@@ -396,7 +475,13 @@ impl EditSnapshot {
             .iter()
             .map(|v| v.key.len() + v.value.len() + v.description.len())
             .sum::<usize>();
-        fields.iter().map(|f| f.len()).sum::<usize>() + rows(&self.params) + rows(&self.headers) + form + body + vars
+        fields.iter().map(|f| f.len()).sum::<usize>()
+            + rows(&self.params)
+            + rows(&self.headers)
+            + rows(&self.oauth2_extra_params)
+            + form
+            + body
+            + vars
     }
 }
 
@@ -427,8 +512,8 @@ impl RequestTabState {
     /// model. Identity is the tab's own; saving sets the collection.
     pub fn to_request(&self) -> rustman_core::domain::model::Request {
         use rustman_core::domain::model::{
-            ApiKeyAuth, AuthSettings, BasicAuth, BearerAuth, BodySettings, CookieAuth, JwtAuth,
-            Request, Scripts, WsseAuth,
+            ApiKeyAuth, AuthSettings, AwsV4Settings, BasicAuth, BearerAuth, BodySettings,
+            CookieAuth, JwtAuth, OAuth2Settings, OAuth2Token, Request, Scripts, WsseAuth,
         };
         Request {
             id: self.id.clone().into(),
@@ -475,6 +560,38 @@ impl RequestTabState {
                 wsse: WsseAuth {
                     username: self.wsse_username.clone(),
                     password: self.wsse_password.clone(),
+                },
+                oauth2: OAuth2Settings {
+                    grant: self.oauth2_grant,
+                    authorization_url: self.oauth2_authorization_url.clone(),
+                    access_token_url: self.oauth2_access_token_url.clone(),
+                    refresh_token_url: self.oauth2_refresh_token_url.clone(),
+                    client_id: self.oauth2_client_id.clone(),
+                    client_secret: self.oauth2_client_secret.clone(),
+                    scope: self.oauth2_scope.clone(),
+                    username: self.oauth2_username.clone(),
+                    password: self.oauth2_password.clone(),
+                    redirect_uri: self.oauth2_redirect_uri.clone(),
+                    token_id: self.oauth2_token_id.clone(),
+                    placement: self.oauth2_token_placement,
+                    token_prefix: self.oauth2_token_prefix.clone(),
+                    token_param: self.oauth2_token_param.clone(),
+                    auto_fetch: self.oauth2_auto_fetch,
+                    auto_refresh: self.oauth2_auto_refresh,
+                    token: OAuth2Token {
+                        access_token: self.oauth2_access_token.clone(),
+                        refresh_token: self.oauth2_refresh_token.clone(),
+                        expires_at: self.oauth2_expires_at,
+                    },
+                    extra_params: self.oauth2_extra_params.clone(),
+                },
+                aws_v4: AwsV4Settings {
+                    access_key_id: self.aws_access_key_id.clone(),
+                    secret_access_key: self.aws_secret_access_key.clone(),
+                    session_token: self.aws_session_token.clone(),
+                    region: self.aws_region.clone(),
+                    service: self.aws_service.clone(),
+                    profile_name: self.aws_profile_name.clone(),
                 },
             },
             script_cookies: self.cookies.clone(),
@@ -572,6 +689,32 @@ impl RequestTabState {
             jwt_algo: "HS256".to_owned(),
             wsse_username: String::new(),
             wsse_password: String::new(),
+            oauth2_grant: OAuth2Grant::ClientCredentials,
+            oauth2_authorization_url: String::new(),
+            oauth2_access_token_url: String::new(),
+            oauth2_refresh_token_url: String::new(),
+            oauth2_client_id: String::new(),
+            oauth2_client_secret: String::new(),
+            oauth2_scope: String::new(),
+            oauth2_username: String::new(),
+            oauth2_password: String::new(),
+            oauth2_redirect_uri: String::new(),
+            oauth2_token_id: String::new(),
+            oauth2_token_placement: TokenPlacement::Header,
+            oauth2_token_prefix: String::new(),
+            oauth2_token_param: String::new(),
+            oauth2_auto_fetch: false,
+            oauth2_auto_refresh: false,
+            oauth2_access_token: String::new(),
+            oauth2_refresh_token: String::new(),
+            oauth2_expires_at: 0,
+            oauth2_extra_params: Vec::new(),
+            aws_access_key_id: String::new(),
+            aws_secret_access_key: String::new(),
+            aws_session_token: String::new(),
+            aws_region: String::new(),
+            aws_service: String::new(),
+            aws_profile_name: String::new(),
             pre_request_editor: make_code_editor(text.pre_request_script, "txt"),
             test_editor: make_code_editor(text.test_script, "txt"),
             active_request_tab: crate::message::RequestTab::Params,
@@ -652,6 +795,32 @@ impl RequestTabState {
             jwt_algo: self.jwt_algo.clone(),
             wsse_username: self.wsse_username.clone(),
             wsse_password: self.wsse_password.clone(),
+            oauth2_grant: self.oauth2_grant,
+            oauth2_authorization_url: self.oauth2_authorization_url.clone(),
+            oauth2_access_token_url: self.oauth2_access_token_url.clone(),
+            oauth2_refresh_token_url: self.oauth2_refresh_token_url.clone(),
+            oauth2_client_id: self.oauth2_client_id.clone(),
+            oauth2_client_secret: self.oauth2_client_secret.clone(),
+            oauth2_scope: self.oauth2_scope.clone(),
+            oauth2_username: self.oauth2_username.clone(),
+            oauth2_password: self.oauth2_password.clone(),
+            oauth2_redirect_uri: self.oauth2_redirect_uri.clone(),
+            oauth2_token_id: self.oauth2_token_id.clone(),
+            oauth2_token_placement: self.oauth2_token_placement,
+            oauth2_token_prefix: self.oauth2_token_prefix.clone(),
+            oauth2_token_param: self.oauth2_token_param.clone(),
+            oauth2_auto_fetch: self.oauth2_auto_fetch,
+            oauth2_auto_refresh: self.oauth2_auto_refresh,
+            oauth2_access_token: self.oauth2_access_token.clone(),
+            oauth2_refresh_token: self.oauth2_refresh_token.clone(),
+            oauth2_expires_at: self.oauth2_expires_at,
+            oauth2_extra_params: self.oauth2_extra_params.clone(),
+            aws_access_key_id: self.aws_access_key_id.clone(),
+            aws_secret_access_key: self.aws_secret_access_key.clone(),
+            aws_session_token: self.aws_session_token.clone(),
+            aws_region: self.aws_region.clone(),
+            aws_service: self.aws_service.clone(),
+            aws_profile_name: self.aws_profile_name.clone(),
             body_type: self.body_type.clone(),
             form_fields: (keeps != Keeps::Fields).then(|| self.form_fields.clone()),
             body: (keeps == Keeps::Body).then(|| {
@@ -702,6 +871,56 @@ impl RequestTabState {
             jwt_algo: replace(&mut self.jwt_algo, s.jwt_algo),
             wsse_username: replace(&mut self.wsse_username, s.wsse_username),
             wsse_password: replace(&mut self.wsse_password, s.wsse_password),
+            oauth2_grant: replace(&mut self.oauth2_grant, s.oauth2_grant),
+            oauth2_authorization_url: replace(
+                &mut self.oauth2_authorization_url,
+                s.oauth2_authorization_url,
+            ),
+            oauth2_access_token_url: replace(
+                &mut self.oauth2_access_token_url,
+                s.oauth2_access_token_url,
+            ),
+            oauth2_refresh_token_url: replace(
+                &mut self.oauth2_refresh_token_url,
+                s.oauth2_refresh_token_url,
+            ),
+            oauth2_client_id: replace(&mut self.oauth2_client_id, s.oauth2_client_id),
+            oauth2_client_secret: replace(
+                &mut self.oauth2_client_secret,
+                s.oauth2_client_secret,
+            ),
+            oauth2_scope: replace(&mut self.oauth2_scope, s.oauth2_scope),
+            oauth2_username: replace(&mut self.oauth2_username, s.oauth2_username),
+            oauth2_password: replace(&mut self.oauth2_password, s.oauth2_password),
+            oauth2_redirect_uri: replace(&mut self.oauth2_redirect_uri, s.oauth2_redirect_uri),
+            oauth2_token_id: replace(&mut self.oauth2_token_id, s.oauth2_token_id),
+            oauth2_token_placement: replace(
+                &mut self.oauth2_token_placement,
+                s.oauth2_token_placement,
+            ),
+            oauth2_token_prefix: replace(&mut self.oauth2_token_prefix, s.oauth2_token_prefix),
+            oauth2_token_param: replace(&mut self.oauth2_token_param, s.oauth2_token_param),
+            oauth2_auto_fetch: replace(&mut self.oauth2_auto_fetch, s.oauth2_auto_fetch),
+            oauth2_auto_refresh: replace(&mut self.oauth2_auto_refresh, s.oauth2_auto_refresh),
+            oauth2_access_token: replace(&mut self.oauth2_access_token, s.oauth2_access_token),
+            oauth2_refresh_token: replace(
+                &mut self.oauth2_refresh_token,
+                s.oauth2_refresh_token,
+            ),
+            oauth2_expires_at: replace(&mut self.oauth2_expires_at, s.oauth2_expires_at),
+            oauth2_extra_params: replace(
+                &mut self.oauth2_extra_params,
+                s.oauth2_extra_params,
+            ),
+            aws_access_key_id: replace(&mut self.aws_access_key_id, s.aws_access_key_id),
+            aws_secret_access_key: replace(
+                &mut self.aws_secret_access_key,
+                s.aws_secret_access_key,
+            ),
+            aws_session_token: replace(&mut self.aws_session_token, s.aws_session_token),
+            aws_region: replace(&mut self.aws_region, s.aws_region),
+            aws_service: replace(&mut self.aws_service, s.aws_service),
+            aws_profile_name: replace(&mut self.aws_profile_name, s.aws_profile_name),
             body_type,
             form_fields,
             body,
@@ -1027,6 +1246,32 @@ impl RequestTabState {
             jwt_algo: req.jwt_algo.clone(),
             wsse_username: req.wsse_username.clone(),
             wsse_password: req.wsse_password.clone(),
+            oauth2_grant: req.oauth2_grant,
+            oauth2_authorization_url: req.oauth2_authorization_url.clone(),
+            oauth2_access_token_url: req.oauth2_access_token_url.clone(),
+            oauth2_refresh_token_url: req.oauth2_refresh_token_url.clone(),
+            oauth2_client_id: req.oauth2_client_id.clone(),
+            oauth2_client_secret: req.oauth2_client_secret.clone(),
+            oauth2_scope: req.oauth2_scope.clone(),
+            oauth2_username: req.oauth2_username.clone(),
+            oauth2_password: req.oauth2_password.clone(),
+            oauth2_redirect_uri: req.oauth2_redirect_uri.clone(),
+            oauth2_token_id: req.oauth2_token_id.clone(),
+            oauth2_token_placement: req.oauth2_token_placement,
+            oauth2_token_prefix: req.oauth2_token_prefix.clone(),
+            oauth2_token_param: req.oauth2_token_param.clone(),
+            oauth2_auto_fetch: req.oauth2_auto_fetch,
+            oauth2_auto_refresh: req.oauth2_auto_refresh,
+            oauth2_access_token: req.oauth2_access_token.clone(),
+            oauth2_refresh_token: req.oauth2_refresh_token.clone(),
+            oauth2_expires_at: req.oauth2_expires_at,
+            oauth2_extra_params: req.oauth2_extra_params.clone(),
+            aws_access_key_id: req.aws_access_key_id.clone(),
+            aws_secret_access_key: req.aws_secret_access_key.clone(),
+            aws_session_token: req.aws_session_token.clone(),
+            aws_region: req.aws_region.clone(),
+            aws_service: req.aws_service.clone(),
+            aws_profile_name: req.aws_profile_name.clone(),
             timeout_ms: req.timeout_ms,
             timeout_text: req.timeout_ms.map(|v| v.to_string()).unwrap_or_default(),
             follow_redirects: req.follow_redirects,
@@ -1112,6 +1357,32 @@ impl RequestTabState {
             jwt_algo: snap.jwt_algo,
             wsse_username: snap.wsse_username,
             wsse_password: snap.wsse_password,
+            oauth2_grant: snap.oauth2_grant,
+            oauth2_authorization_url: snap.oauth2_authorization_url,
+            oauth2_access_token_url: snap.oauth2_access_token_url,
+            oauth2_refresh_token_url: snap.oauth2_refresh_token_url,
+            oauth2_client_id: snap.oauth2_client_id,
+            oauth2_client_secret: snap.oauth2_client_secret,
+            oauth2_scope: snap.oauth2_scope,
+            oauth2_username: snap.oauth2_username,
+            oauth2_password: snap.oauth2_password,
+            oauth2_redirect_uri: snap.oauth2_redirect_uri,
+            oauth2_token_id: snap.oauth2_token_id,
+            oauth2_token_placement: snap.oauth2_token_placement,
+            oauth2_token_prefix: snap.oauth2_token_prefix,
+            oauth2_token_param: snap.oauth2_token_param,
+            oauth2_auto_fetch: snap.oauth2_auto_fetch,
+            oauth2_auto_refresh: snap.oauth2_auto_refresh,
+            oauth2_access_token: snap.oauth2_access_token,
+            oauth2_refresh_token: snap.oauth2_refresh_token,
+            oauth2_expires_at: snap.oauth2_expires_at,
+            oauth2_extra_params: snap.oauth2_extra_params,
+            aws_access_key_id: snap.aws_access_key_id,
+            aws_secret_access_key: snap.aws_secret_access_key,
+            aws_session_token: snap.aws_session_token,
+            aws_region: snap.aws_region,
+            aws_service: snap.aws_service,
+            aws_profile_name: snap.aws_profile_name,
             timeout_ms: snap.timeout_ms,
             timeout_text: snap.timeout_ms.map(|v| v.to_string()).unwrap_or_default(),
             follow_redirects: snap.follow_redirects,
@@ -1613,6 +1884,58 @@ pub struct TabSnapshot {
     pub wsse_username: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub wsse_password: String,
+    #[serde(default, skip_serializing_if = "is_default_grant")]
+    pub oauth2_grant: OAuth2Grant,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_authorization_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_access_token_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_refresh_token_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_client_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_client_secret: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_scope: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_username: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_password: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_redirect_uri: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_token_id: String,
+    #[serde(default, skip_serializing_if = "is_default_placement")]
+    pub oauth2_token_placement: TokenPlacement,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_token_prefix: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_token_param: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub oauth2_auto_fetch: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub oauth2_auto_refresh: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_access_token: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_refresh_token: String,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub oauth2_expires_at: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub oauth2_extra_params: Vec<KeyValue>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aws_access_key_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aws_secret_access_key: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aws_session_token: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aws_region: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aws_service: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aws_profile_name: String,
     pub pre_request_script: String,
     pub test_script: String,
     pub saved_as: Option<(String, String)>,
@@ -1638,6 +1961,21 @@ pub struct TabSnapshot {
 
 fn default_jwt_algo() -> String {
     "HS256".to_owned()
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_default_grant(grant: &OAuth2Grant) -> bool {
+    *grant == OAuth2Grant::default()
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_default_placement(placement: &TokenPlacement) -> bool {
+    *placement == TokenPlacement::default()
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero_i64(value: &i64) -> bool {
+    *value == 0
 }
 
 impl From<&RequestTabState> for TabSnapshot {
@@ -1667,6 +2005,32 @@ impl From<&RequestTabState> for TabSnapshot {
             jwt_algo: t.jwt_algo.clone(),
             wsse_username: t.wsse_username.clone(),
             wsse_password: t.wsse_password.clone(),
+            oauth2_grant: t.oauth2_grant,
+            oauth2_authorization_url: t.oauth2_authorization_url.clone(),
+            oauth2_access_token_url: t.oauth2_access_token_url.clone(),
+            oauth2_refresh_token_url: t.oauth2_refresh_token_url.clone(),
+            oauth2_client_id: t.oauth2_client_id.clone(),
+            oauth2_client_secret: t.oauth2_client_secret.clone(),
+            oauth2_scope: t.oauth2_scope.clone(),
+            oauth2_username: t.oauth2_username.clone(),
+            oauth2_password: t.oauth2_password.clone(),
+            oauth2_redirect_uri: t.oauth2_redirect_uri.clone(),
+            oauth2_token_id: t.oauth2_token_id.clone(),
+            oauth2_token_placement: t.oauth2_token_placement,
+            oauth2_token_prefix: t.oauth2_token_prefix.clone(),
+            oauth2_token_param: t.oauth2_token_param.clone(),
+            oauth2_auto_fetch: t.oauth2_auto_fetch,
+            oauth2_auto_refresh: t.oauth2_auto_refresh,
+            oauth2_access_token: t.oauth2_access_token.clone(),
+            oauth2_refresh_token: t.oauth2_refresh_token.clone(),
+            oauth2_expires_at: t.oauth2_expires_at,
+            oauth2_extra_params: t.oauth2_extra_params.clone(),
+            aws_access_key_id: t.aws_access_key_id.clone(),
+            aws_secret_access_key: t.aws_secret_access_key.clone(),
+            aws_session_token: t.aws_session_token.clone(),
+            aws_region: t.aws_region.clone(),
+            aws_service: t.aws_service.clone(),
+            aws_profile_name: t.aws_profile_name.clone(),
             pre_request_script: t.pre_request_editor.content(),
             test_script: t.test_editor.content(),
             saved_as: t.saved_as.clone(),
@@ -2083,6 +2447,88 @@ mod session_round_trip_tests {
     fn json_with_escapes_survives_session_round_trip() {
         let raw = "{\n  \"body\": \"line1\\nline2\",\n  \"q\": \"say \\\"hi\\\"\"\n}";
         assert_eq!(restore(raw), raw);
+    }
+
+    #[test]
+    fn oauth2_and_aws_fields_survive_the_session_round_trip() {
+        let mut tab = RequestTabState::new();
+        tab.auth_type = AuthType::OAuth2;
+        tab.oauth2_grant = OAuth2Grant::Password;
+        tab.oauth2_authorization_url = "https://auth.test/authorize".into();
+        tab.oauth2_access_token_url = "https://auth.test/token".into();
+        tab.oauth2_refresh_token_url = "https://auth.test/refresh".into();
+        tab.oauth2_client_id = "client-id".into();
+        tab.oauth2_client_secret = "client-secret".into();
+        tab.oauth2_scope = "read write".into();
+        tab.oauth2_username = "alice".into();
+        tab.oauth2_password = "password".into();
+        tab.oauth2_redirect_uri = "https://app.test/cb".into();
+        tab.oauth2_token_id = "storefront".into();
+        tab.oauth2_token_placement = TokenPlacement::Url;
+        tab.oauth2_token_prefix = "Token".into();
+        tab.oauth2_token_param = "token".into();
+        tab.oauth2_auto_fetch = true;
+        tab.oauth2_auto_refresh = true;
+        tab.oauth2_access_token = "access-token".into();
+        tab.oauth2_refresh_token = "refresh-token".into();
+        tab.oauth2_expires_at = 42;
+        tab.oauth2_extra_params = vec![
+            KeyValue {
+                id: "row-on".into(),
+                key: "audience".into(),
+                value: "storefront".into(),
+                enabled: true,
+            },
+            KeyValue {
+                id: "row-off".into(),
+                key: "resource".into(),
+                value: "ignored".into(),
+                enabled: false,
+            },
+        ];
+        tab.aws_access_key_id = "AKIAEXAMPLE".into();
+        tab.aws_secret_access_key = "aws-secret".into();
+        tab.aws_session_token = "aws-session".into();
+        tab.aws_region = "us-east-1".into();
+        tab.aws_service = "execute-api".into();
+        tab.aws_profile_name = "dev".into();
+
+        let snap: TabSnapshot = (&tab).into();
+        let encoded = serde_json::to_string(&snap).unwrap();
+        let decoded: TabSnapshot = serde_json::from_str(&encoded).unwrap();
+        let restored = RequestTabState::from_snapshot(decoded);
+        assert_eq!(restored.auth_type, AuthType::OAuth2);
+        assert_eq!(restored.oauth2_grant, OAuth2Grant::Password);
+        assert_eq!(restored.oauth2_authorization_url, "https://auth.test/authorize");
+        assert_eq!(restored.oauth2_access_token_url, "https://auth.test/token");
+        assert_eq!(restored.oauth2_refresh_token_url, "https://auth.test/refresh");
+        assert_eq!(restored.oauth2_client_id, "client-id");
+        assert_eq!(restored.oauth2_client_secret, "client-secret");
+        assert_eq!(restored.oauth2_scope, "read write");
+        assert_eq!(restored.oauth2_username, "alice");
+        assert_eq!(restored.oauth2_password, "password");
+        assert_eq!(restored.oauth2_redirect_uri, "https://app.test/cb");
+        assert_eq!(restored.oauth2_token_id, "storefront");
+        assert_eq!(restored.oauth2_token_placement, TokenPlacement::Url);
+        assert_eq!(restored.oauth2_token_prefix, "Token");
+        assert_eq!(restored.oauth2_token_param, "token");
+        assert!(restored.oauth2_auto_fetch && restored.oauth2_auto_refresh);
+        assert_eq!(restored.oauth2_access_token, "access-token");
+        assert_eq!(restored.oauth2_refresh_token, "refresh-token");
+        assert_eq!(restored.oauth2_expires_at, 42);
+        assert_eq!(restored.oauth2_extra_params.len(), 2);
+        assert!(!restored.oauth2_extra_params[1].enabled, "disabled rows survive");
+        assert_eq!(restored.aws_access_key_id, "AKIAEXAMPLE");
+        assert_eq!(restored.aws_secret_access_key, "aws-secret");
+        assert_eq!(restored.aws_session_token, "aws-session");
+        assert_eq!(restored.aws_region, "us-east-1");
+        assert_eq!(restored.aws_service, "execute-api");
+        assert_eq!(restored.aws_profile_name, "dev");
+
+        let saved: SavedRequest = restored.to_request().into();
+        assert_eq!(saved.oauth2_extra_params.len(), 2);
+        let model = restored.to_request();
+        assert_eq!(model.auth.oauth2.extra_params.len(), 2);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Token-driven building blocks shared by every view. Views compose these
 //! instead of defining their own styles, so a theme is one `Tokens` value passed by reference.
 
+pub mod auth_forms;
 pub mod button;
 pub mod card;
 pub mod field;

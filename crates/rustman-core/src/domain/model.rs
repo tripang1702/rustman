@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use super::collection::SavedRequest;
 use super::ids::{CollectionId, GroupId, RequestId};
-use super::request::{ApiKeyLocation, AuthType, BodyType, FormField, HttpMethod, KeyValue};
+use super::request::{
+    ApiKeyLocation, AuthType, BodyType, FormField, HttpMethod, KeyValue, OAuth2Grant,
+    TokenPlacement,
+};
 use crate::jwt::make_jwt;
 
 /// The only JWT algorithm Rustman signs with.
@@ -124,6 +127,8 @@ pub enum AuthKind {
     Cookie,
     Jwt,
     Wsse,
+    OAuth2,
+    AwsV4,
 }
 
 /// The auth as edited: the active scheme plus what every scheme holds.
@@ -136,6 +141,8 @@ pub struct AuthSettings {
     pub cookie: CookieAuth,
     pub jwt: JwtAuth,
     pub wsse: WsseAuth,
+    pub oauth2: OAuth2Settings,
+    pub aws_v4: AwsV4Settings,
 }
 
 /// HTTP Basic credentials.
@@ -179,8 +186,86 @@ pub struct WsseAuth {
     pub password: String,
 }
 
+/// A cached OAuth 2.0 token. `expires_at` is milliseconds since the Unix
+/// epoch; `0` means the token server gave no lifetime.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OAuth2Token {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_at: i64,
+}
+
+/// OAuth 2.0 settings: the grant, client credentials and cached token.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OAuth2Settings {
+    pub grant: OAuth2Grant,
+    pub authorization_url: String,
+    pub access_token_url: String,
+    pub refresh_token_url: String,
+    pub client_id: String,
+    pub client_secret: String,
+    pub scope: String,
+    pub username: String,
+    pub password: String,
+    pub redirect_uri: String,
+    pub token_id: String,
+    pub placement: TokenPlacement,
+    pub token_prefix: String,
+    pub token_param: String,
+    pub auto_fetch: bool,
+    pub auto_refresh: bool,
+    pub token: OAuth2Token,
+    pub extra_params: Vec<KeyValue>,
+}
+
+/// AWS Signature Version 4 settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AwsV4Settings {
+    pub access_key_id: String,
+    pub secret_access_key: String,
+    pub session_token: String,
+    pub region: String,
+    pub service: String,
+    pub profile_name: String,
+}
+
+/// OAuth 2.0 auth over borrowed (`&str`) or resolved (`String`) text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OAuth2Auth<S> {
+    pub grant: OAuth2Grant,
+    pub authorization_url: S,
+    pub access_token_url: S,
+    pub refresh_token_url: S,
+    pub client_id: S,
+    pub client_secret: S,
+    pub scope: S,
+    pub username: S,
+    pub password: S,
+    pub redirect_uri: S,
+    pub token_id: S,
+    pub placement: TokenPlacement,
+    pub token_prefix: S,
+    pub token_param: S,
+    pub auto_fetch: bool,
+    pub auto_refresh: bool,
+    pub token: OAuth2Token,
+    pub extra_params: Vec<(S, S)>,
+}
+
+/// AWS Signature Version 4 auth over borrowed (`&str`) or resolved (`String`)
+/// text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AwsV4Auth<S> {
+    pub access_key_id: S,
+    pub secret_access_key: S,
+    pub session_token: S,
+    pub region: S,
+    pub service: S,
+    pub profile_name: S,
+}
+
 /// The auth that is sent, over borrowed (`&str`) or resolved (`String`) text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Auth<S> {
     None,
     Basic {
@@ -206,6 +291,8 @@ pub enum Auth<S> {
         username: S,
         password: S,
     },
+    OAuth2(OAuth2Auth<S>),
+    AwsV4(AwsV4Auth<S>),
 }
 
 impl<S> Auth<S> {
@@ -239,6 +326,38 @@ impl<S> Auth<S> {
                 username: f(username),
                 password: f(password),
             },
+            Self::OAuth2(auth) => Auth::OAuth2(OAuth2Auth {
+                grant: auth.grant,
+                authorization_url: f(auth.authorization_url),
+                access_token_url: f(auth.access_token_url),
+                refresh_token_url: f(auth.refresh_token_url),
+                client_id: f(auth.client_id),
+                client_secret: f(auth.client_secret),
+                scope: f(auth.scope),
+                username: f(auth.username),
+                password: f(auth.password),
+                redirect_uri: f(auth.redirect_uri),
+                token_id: f(auth.token_id),
+                placement: auth.placement,
+                token_prefix: f(auth.token_prefix),
+                token_param: f(auth.token_param),
+                auto_fetch: auth.auto_fetch,
+                auto_refresh: auth.auto_refresh,
+                token: auth.token,
+                extra_params: auth
+                    .extra_params
+                    .into_iter()
+                    .map(|(key, value)| (f(key), f(value)))
+                    .collect(),
+            }),
+            Self::AwsV4(auth) => Auth::AwsV4(AwsV4Auth {
+                access_key_id: f(auth.access_key_id),
+                secret_access_key: f(auth.secret_access_key),
+                session_token: f(auth.session_token),
+                region: f(auth.region),
+                service: f(auth.service),
+                profile_name: f(auth.profile_name),
+            }),
         }
     }
 }
@@ -275,6 +394,22 @@ impl Auth<String> {
                     crate::wsse::wsse_header(username, password).expect("credentials checked"),
                 )
             }
+            Self::OAuth2(auth)
+                if auth.placement == TokenPlacement::Header
+                    && !auth.token.access_token.is_empty() =>
+            {
+                let prefix = if auth.token_prefix.is_empty() {
+                    "Bearer"
+                } else {
+                    auth.token_prefix.as_str()
+                };
+                let value = if prefix.is_empty() {
+                    auth.token.access_token.clone()
+                } else {
+                    format!("{prefix} {}", auth.token.access_token)
+                };
+                ("Authorization", value)
+            }
             _ => return None,
         })
     }
@@ -283,27 +418,84 @@ impl Auth<String> {
 impl AuthSettings {
     /// The auth of the active scheme.
     pub fn effective(&self) -> Auth<&str> {
-        select_auth(
-            self.active,
-            AuthFields {
+        match self.active {
+            AuthKind::None | AuthKind::Inherit => Auth::None,
+            AuthKind::Basic => Auth::Basic {
                 user: &self.basic.user,
                 pass: &self.basic.pass,
-                token: &self.bearer.token,
-                key_name: &self.api_key.name,
-                key_value: &self.api_key.value,
-                key_location: self.api_key.location,
-                cookies: &self.cookie.cookies,
-                jwt_secret: &self.jwt.secret,
-                jwt_subject: &self.jwt.subject,
-                wsse_user: &self.wsse.username,
-                wsse_pass: &self.wsse.password,
             },
-        )
+            AuthKind::Bearer => Auth::Bearer {
+                token: &self.bearer.token,
+            },
+            AuthKind::ApiKey => Auth::ApiKey {
+                name: &self.api_key.name,
+                value: &self.api_key.value,
+                location: self.api_key.location,
+            },
+            AuthKind::Cookie => Auth::Cookie {
+                cookies: &self.cookie.cookies,
+            },
+            AuthKind::Jwt => Auth::Jwt {
+                secret: &self.jwt.secret,
+                subject: &self.jwt.subject,
+            },
+            AuthKind::Wsse => Auth::Wsse {
+                username: &self.wsse.username,
+                password: &self.wsse.password,
+            },
+            AuthKind::OAuth2 => Auth::OAuth2(self.oauth2.borrowed()),
+            AuthKind::AwsV4 => Auth::AwsV4(self.aws_v4.borrowed()),
+        }
     }
 
     /// Whether this auth defers to the nearest folder or the collection.
     pub fn is_inherit(&self) -> bool {
         self.active == AuthKind::Inherit
+    }
+}
+
+impl OAuth2Settings {
+    /// These settings borrowed for resolving and sending.
+    pub fn borrowed(&self) -> OAuth2Auth<&str> {
+        OAuth2Auth {
+            grant: self.grant,
+            authorization_url: &self.authorization_url,
+            access_token_url: &self.access_token_url,
+            refresh_token_url: &self.refresh_token_url,
+            client_id: &self.client_id,
+            client_secret: &self.client_secret,
+            scope: &self.scope,
+            username: &self.username,
+            password: &self.password,
+            redirect_uri: &self.redirect_uri,
+            token_id: &self.token_id,
+            placement: self.placement,
+            token_prefix: &self.token_prefix,
+            token_param: &self.token_param,
+            auto_fetch: self.auto_fetch,
+            auto_refresh: self.auto_refresh,
+            token: self.token.clone(),
+            extra_params: self
+                .extra_params
+                .iter()
+                .filter(|row| row.enabled && !row.is_blank())
+                .map(|row| (row.key.as_str(), row.value.as_str()))
+                .collect(),
+        }
+    }
+}
+
+impl AwsV4Settings {
+    /// These settings borrowed for resolving and sending.
+    pub fn borrowed(&self) -> AwsV4Auth<&str> {
+        AwsV4Auth {
+            access_key_id: &self.access_key_id,
+            secret_access_key: &self.secret_access_key,
+            session_token: &self.session_token,
+            region: &self.region,
+            service: &self.service,
+            profile_name: &self.profile_name,
+        }
     }
 }
 
@@ -367,66 +559,72 @@ pub fn resolve_auth_settings(
     AuthSettings::default()
 }
 
-/// Every scheme's settings, borrowed, for picking the active one.
-#[derive(Clone, Copy)]
-struct AuthFields<'a> {
-    user: &'a str,
-    pass: &'a str,
-    token: &'a str,
-    key_name: &'a str,
-    key_value: &'a str,
-    key_location: ApiKeyLocation,
-    cookies: &'a str,
-    jwt_secret: &'a str,
-    jwt_subject: &'a str,
-    wsse_user: &'a str,
-    wsse_pass: &'a str,
-}
-
-fn select_auth(kind: AuthKind, f: AuthFields<'_>) -> Auth<&str> {
-    match kind {
-        AuthKind::None | AuthKind::Inherit => Auth::None,
-        AuthKind::Basic => Auth::Basic {
-            user: f.user,
-            pass: f.pass,
-        },
-        AuthKind::Bearer => Auth::Bearer { token: f.token },
-        AuthKind::ApiKey => Auth::ApiKey {
-            name: f.key_name,
-            value: f.key_value,
-            location: f.key_location,
-        },
-        AuthKind::Cookie => Auth::Cookie { cookies: f.cookies },
-        AuthKind::Jwt => Auth::Jwt {
-            secret: f.jwt_secret,
-            subject: f.jwt_subject,
-        },
-        AuthKind::Wsse => Auth::Wsse {
-            username: f.wsse_user,
-            password: f.wsse_pass,
-        },
-    }
-}
-
 impl SavedRequest {
     /// The auth of the active scheme; see [`AuthSettings::effective`].
     pub fn effective_auth(&self) -> Auth<&str> {
-        select_auth(
-            AuthKind::from(self.auth_type.clone()),
-            AuthFields {
+        match AuthKind::from(self.auth_type.clone()) {
+            AuthKind::None | AuthKind::Inherit => Auth::None,
+            AuthKind::Basic => Auth::Basic {
                 user: &self.basic_user,
                 pass: &self.basic_pass,
-                token: &self.bearer_token,
-                key_name: &self.api_key_name,
-                key_value: &self.api_key_value,
-                key_location: self.api_key_location,
-                cookies: &self.cookie_string,
-                jwt_secret: &self.jwt_secret,
-                jwt_subject: &self.jwt_subject,
-                wsse_user: &self.wsse_username,
-                wsse_pass: &self.wsse_password,
             },
-        )
+            AuthKind::Bearer => Auth::Bearer {
+                token: &self.bearer_token,
+            },
+            AuthKind::ApiKey => Auth::ApiKey {
+                name: &self.api_key_name,
+                value: &self.api_key_value,
+                location: self.api_key_location,
+            },
+            AuthKind::Cookie => Auth::Cookie {
+                cookies: &self.cookie_string,
+            },
+            AuthKind::Jwt => Auth::Jwt {
+                secret: &self.jwt_secret,
+                subject: &self.jwt_subject,
+            },
+            AuthKind::Wsse => Auth::Wsse {
+                username: &self.wsse_username,
+                password: &self.wsse_password,
+            },
+            AuthKind::OAuth2 => Auth::OAuth2(OAuth2Auth {
+                grant: self.oauth2_grant,
+                authorization_url: &self.oauth2_authorization_url,
+                access_token_url: &self.oauth2_access_token_url,
+                refresh_token_url: &self.oauth2_refresh_token_url,
+                client_id: &self.oauth2_client_id,
+                client_secret: &self.oauth2_client_secret,
+                scope: &self.oauth2_scope,
+                username: &self.oauth2_username,
+                password: &self.oauth2_password,
+                redirect_uri: &self.oauth2_redirect_uri,
+                token_id: &self.oauth2_token_id,
+                placement: self.oauth2_token_placement,
+                token_prefix: &self.oauth2_token_prefix,
+                token_param: &self.oauth2_token_param,
+                auto_fetch: self.oauth2_auto_fetch,
+                auto_refresh: self.oauth2_auto_refresh,
+                token: OAuth2Token {
+                    access_token: self.oauth2_access_token.clone(),
+                    refresh_token: self.oauth2_refresh_token.clone(),
+                    expires_at: self.oauth2_expires_at,
+                },
+                extra_params: self
+                    .oauth2_extra_params
+                    .iter()
+                    .filter(|row| row.enabled && !row.is_blank())
+                    .map(|row| (row.key.as_str(), row.value.as_str()))
+                    .collect(),
+            }),
+            AuthKind::AwsV4 => Auth::AwsV4(AwsV4Auth {
+                access_key_id: &self.aws_access_key_id,
+                secret_access_key: &self.aws_secret_access_key,
+                session_token: &self.aws_session_token,
+                region: &self.aws_region,
+                service: &self.aws_service,
+                profile_name: &self.aws_profile_name,
+            }),
+        }
     }
 
     /// The body of the active kind; see [`BodySettings::effective`].
@@ -454,6 +652,8 @@ impl Default for AuthSettings {
             cookie: CookieAuth::default(),
             jwt: JwtAuth::default(),
             wsse: WsseAuth::default(),
+            oauth2: OAuth2Settings::default(),
+            aws_v4: AwsV4Settings::default(),
         }
     }
 }
@@ -485,6 +685,38 @@ impl super::collection::CollectionAuth {
             wsse: WsseAuth {
                 username: self.wsse_username.clone(),
                 password: self.wsse_password.clone(),
+            },
+            oauth2: OAuth2Settings {
+                grant: self.oauth2_grant,
+                authorization_url: self.oauth2_authorization_url.clone(),
+                access_token_url: self.oauth2_access_token_url.clone(),
+                refresh_token_url: self.oauth2_refresh_token_url.clone(),
+                client_id: self.oauth2_client_id.clone(),
+                client_secret: self.oauth2_client_secret.clone(),
+                scope: self.oauth2_scope.clone(),
+                username: self.oauth2_username.clone(),
+                password: self.oauth2_password.clone(),
+                redirect_uri: self.oauth2_redirect_uri.clone(),
+                token_id: self.oauth2_token_id.clone(),
+                placement: self.oauth2_token_placement,
+                token_prefix: self.oauth2_token_prefix.clone(),
+                token_param: self.oauth2_token_param.clone(),
+                auto_fetch: self.oauth2_auto_fetch,
+                auto_refresh: self.oauth2_auto_refresh,
+                token: OAuth2Token {
+                    access_token: self.oauth2_access_token.clone(),
+                    refresh_token: self.oauth2_refresh_token.clone(),
+                    expires_at: self.oauth2_expires_at,
+                },
+                extra_params: self.oauth2_extra_params.clone(),
+            },
+            aws_v4: AwsV4Settings {
+                access_key_id: self.aws_access_key_id.clone(),
+                secret_access_key: self.aws_secret_access_key.clone(),
+                session_token: self.aws_session_token.clone(),
+                region: self.aws_region.clone(),
+                service: self.aws_service.clone(),
+                profile_name: self.aws_profile_name.clone(),
             },
         }
     }
@@ -525,6 +757,8 @@ impl From<AuthType> for AuthKind {
             AuthType::Cookie => Self::Cookie,
             AuthType::JwtUser => Self::Jwt,
             AuthType::Wsse => Self::Wsse,
+            AuthType::OAuth2 => Self::OAuth2,
+            AuthType::AwsV4 => Self::AwsV4,
         }
     }
 }
@@ -540,6 +774,8 @@ impl From<AuthKind> for AuthType {
             AuthKind::Cookie => Self::Cookie,
             AuthKind::Jwt => Self::JwtUser,
             AuthKind::Wsse => Self::Wsse,
+            AuthKind::OAuth2 => Self::OAuth2,
+            AuthKind::AwsV4 => Self::AwsV4,
         }
     }
 }
@@ -587,6 +823,38 @@ impl From<SavedRequest> for Request {
                     username: r.wsse_username,
                     password: r.wsse_password,
                 },
+                oauth2: OAuth2Settings {
+                    grant: r.oauth2_grant,
+                    authorization_url: r.oauth2_authorization_url,
+                    access_token_url: r.oauth2_access_token_url,
+                    refresh_token_url: r.oauth2_refresh_token_url,
+                    client_id: r.oauth2_client_id,
+                    client_secret: r.oauth2_client_secret,
+                    scope: r.oauth2_scope,
+                    username: r.oauth2_username,
+                    password: r.oauth2_password,
+                    redirect_uri: r.oauth2_redirect_uri,
+                    token_id: r.oauth2_token_id,
+                    placement: r.oauth2_token_placement,
+                    token_prefix: r.oauth2_token_prefix,
+                    token_param: r.oauth2_token_param,
+                    auto_fetch: r.oauth2_auto_fetch,
+                    auto_refresh: r.oauth2_auto_refresh,
+                    token: OAuth2Token {
+                        access_token: r.oauth2_access_token,
+                        refresh_token: r.oauth2_refresh_token,
+                        expires_at: r.oauth2_expires_at,
+                    },
+                    extra_params: r.oauth2_extra_params,
+                },
+                aws_v4: AwsV4Settings {
+                    access_key_id: r.aws_access_key_id,
+                    secret_access_key: r.aws_secret_access_key,
+                    session_token: r.aws_session_token,
+                    region: r.aws_region,
+                    service: r.aws_service,
+                    profile_name: r.aws_profile_name,
+                },
             },
             script_cookies: r.cookies,
             scripts: Scripts {
@@ -612,6 +880,8 @@ impl From<Request> for SavedRequest {
             cookie,
             jwt,
             wsse,
+            oauth2,
+            aws_v4,
         } = r.auth;
         Self {
             id: r.id.into(),
@@ -641,6 +911,32 @@ impl From<Request> for SavedRequest {
             jwt_algo: JWT_ALGO.to_owned(),
             wsse_username: wsse.username,
             wsse_password: wsse.password,
+            oauth2_grant: oauth2.grant,
+            oauth2_authorization_url: oauth2.authorization_url,
+            oauth2_access_token_url: oauth2.access_token_url,
+            oauth2_refresh_token_url: oauth2.refresh_token_url,
+            oauth2_client_id: oauth2.client_id,
+            oauth2_client_secret: oauth2.client_secret,
+            oauth2_scope: oauth2.scope,
+            oauth2_username: oauth2.username,
+            oauth2_password: oauth2.password,
+            oauth2_redirect_uri: oauth2.redirect_uri,
+            oauth2_token_id: oauth2.token_id,
+            oauth2_token_placement: oauth2.placement,
+            oauth2_token_prefix: oauth2.token_prefix,
+            oauth2_token_param: oauth2.token_param,
+            oauth2_auto_fetch: oauth2.auto_fetch,
+            oauth2_auto_refresh: oauth2.auto_refresh,
+            oauth2_access_token: oauth2.token.access_token,
+            oauth2_refresh_token: oauth2.token.refresh_token,
+            oauth2_expires_at: oauth2.token.expires_at,
+            oauth2_extra_params: oauth2.extra_params,
+            aws_access_key_id: aws_v4.access_key_id,
+            aws_secret_access_key: aws_v4.secret_access_key,
+            aws_session_token: aws_v4.session_token,
+            aws_region: aws_v4.region,
+            aws_service: aws_v4.service,
+            aws_profile_name: aws_v4.profile_name,
             pre_request_script: r.scripts.pre_request,
             test_script: r.scripts.test,
             timeout_ms: r.timeout_ms,
@@ -686,6 +982,58 @@ struct SavedRequestRef<'a> {
     wsse_username: &'a str,
     #[serde(default, skip_serializing_if = "is_empty_str")]
     wsse_password: &'a str,
+    #[serde(default, skip_serializing_if = "is_default_grant")]
+    oauth2_grant: OAuth2Grant,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    oauth2_authorization_url: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    oauth2_access_token_url: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    oauth2_refresh_token_url: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    oauth2_client_id: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    oauth2_client_secret: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    oauth2_scope: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    oauth2_username: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    oauth2_password: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    oauth2_redirect_uri: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    oauth2_token_id: &'a str,
+    #[serde(default, skip_serializing_if = "is_default_placement")]
+    oauth2_token_placement: TokenPlacement,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    oauth2_token_prefix: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    oauth2_token_param: &'a str,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    oauth2_auto_fetch: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    oauth2_auto_refresh: bool,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    oauth2_access_token: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    oauth2_refresh_token: &'a str,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    oauth2_expires_at: i64,
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    oauth2_extra_params: &'a [KeyValue],
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    aws_access_key_id: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    aws_secret_access_key: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    aws_session_token: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    aws_region: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    aws_service: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    aws_profile_name: &'a str,
     pre_request_script: &'a str,
     test_script: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -702,6 +1050,21 @@ struct SavedRequestRef<'a> {
 
 fn is_empty_str(s: &&str) -> bool {
     s.is_empty()
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_default_grant(grant: &OAuth2Grant) -> bool {
+    *grant == OAuth2Grant::default()
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_default_placement(placement: &TokenPlacement) -> bool {
+    *placement == TokenPlacement::default()
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero_i64(value: &i64) -> bool {
+    *value == 0
 }
 
 impl Serialize for Request {
@@ -735,6 +1098,32 @@ impl Serialize for Request {
             jwt_algo: JWT_ALGO,
             wsse_username: &auth.wsse.username,
             wsse_password: &auth.wsse.password,
+            oauth2_grant: auth.oauth2.grant,
+            oauth2_authorization_url: &auth.oauth2.authorization_url,
+            oauth2_access_token_url: &auth.oauth2.access_token_url,
+            oauth2_refresh_token_url: &auth.oauth2.refresh_token_url,
+            oauth2_client_id: &auth.oauth2.client_id,
+            oauth2_client_secret: &auth.oauth2.client_secret,
+            oauth2_scope: &auth.oauth2.scope,
+            oauth2_username: &auth.oauth2.username,
+            oauth2_password: &auth.oauth2.password,
+            oauth2_redirect_uri: &auth.oauth2.redirect_uri,
+            oauth2_token_id: &auth.oauth2.token_id,
+            oauth2_token_placement: auth.oauth2.placement,
+            oauth2_token_prefix: &auth.oauth2.token_prefix,
+            oauth2_token_param: &auth.oauth2.token_param,
+            oauth2_auto_fetch: auth.oauth2.auto_fetch,
+            oauth2_auto_refresh: auth.oauth2.auto_refresh,
+            oauth2_access_token: &auth.oauth2.token.access_token,
+            oauth2_refresh_token: &auth.oauth2.token.refresh_token,
+            oauth2_expires_at: auth.oauth2.token.expires_at,
+            oauth2_extra_params: &auth.oauth2.extra_params,
+            aws_access_key_id: &auth.aws_v4.access_key_id,
+            aws_secret_access_key: &auth.aws_v4.secret_access_key,
+            aws_session_token: &auth.aws_v4.session_token,
+            aws_region: &auth.aws_v4.region,
+            aws_service: &auth.aws_v4.service,
+            aws_profile_name: &auth.aws_v4.profile_name,
             pre_request_script: &self.scripts.pre_request,
             test_script: &self.scripts.test,
             timeout_ms: self.timeout_ms,
@@ -775,6 +1164,38 @@ mod tests {
                 username: "wu".into(),
                 password: "wp".into(),
             },
+            oauth2: OAuth2Settings {
+                grant: OAuth2Grant::Password,
+                authorization_url: "https://x/authorize".into(),
+                access_token_url: "https://x/token".into(),
+                refresh_token_url: "https://x/refresh".into(),
+                client_id: "cid".into(),
+                client_secret: "csecret".into(),
+                scope: "read".into(),
+                username: "ou".into(),
+                password: "op".into(),
+                redirect_uri: "https://x/cb".into(),
+                token_id: "tok".into(),
+                placement: TokenPlacement::Url,
+                token_prefix: "Token".into(),
+                token_param: "token".into(),
+                auto_fetch: true,
+                auto_refresh: true,
+                token: OAuth2Token {
+                    access_token: "at".into(),
+                    refresh_token: "rt".into(),
+                    expires_at: 42,
+                },
+                extra_params: Vec::new(),
+            },
+            aws_v4: AwsV4Settings {
+                access_key_id: "AKIA".into(),
+                secret_access_key: "aws-secret".into(),
+                session_token: "aws-session".into(),
+                region: "us-east-1".into(),
+                service: "s3".into(),
+                profile_name: "dev".into(),
+            },
         }
     }
 
@@ -814,11 +1235,88 @@ mod tests {
                     password: "wp",
                 },
             ),
+            (
+                AuthKind::OAuth2,
+                Auth::OAuth2({
+                    let mut oauth = oauth2_auth::<&str>();
+                    oauth.placement = TokenPlacement::Url;
+                    oauth.token_prefix = "Token";
+                    oauth.token_param = "token";
+                    oauth
+                }),
+            ),
+            (
+                AuthKind::AwsV4,
+                Auth::AwsV4(AwsV4Auth {
+                    access_key_id: "AKIA",
+                    secret_access_key: "aws-secret",
+                    session_token: "aws-session",
+                    region: "us-east-1",
+                    service: "s3",
+                    profile_name: "dev",
+                }),
+            ),
         ];
         for (kind, expected) in cases {
             auth.active = kind;
             assert_eq!(auth.effective(), expected, "{kind:?}");
         }
+    }
+
+    fn oauth2_auth<S: From<&'static str>>() -> OAuth2Auth<S> {
+        OAuth2Auth {
+            grant: OAuth2Grant::Password,
+            authorization_url: "https://x/authorize".into(),
+            access_token_url: "https://x/token".into(),
+            refresh_token_url: "https://x/refresh".into(),
+            client_id: "cid".into(),
+            client_secret: "csecret".into(),
+            scope: "read".into(),
+            username: "ou".into(),
+            password: "op".into(),
+            redirect_uri: "https://x/cb".into(),
+            token_id: "tok".into(),
+            placement: TokenPlacement::Header,
+            token_prefix: "".into(),
+            token_param: "".into(),
+            auto_fetch: true,
+            auto_refresh: true,
+            token: OAuth2Token {
+                access_token: "at".into(),
+                refresh_token: "rt".into(),
+                expires_at: 42,
+            },
+            extra_params: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn oauth2_header_uses_the_prefix_and_url_placement_sends_none() {
+        let mut auth: OAuth2Auth<String> = oauth2_auth();
+        assert_eq!(
+            Auth::OAuth2(auth.clone()).header(),
+            Some(("Authorization", "Bearer at".to_owned()))
+        );
+        auth.token_prefix = "Token".into();
+        assert_eq!(
+            Auth::OAuth2(auth.clone()).header(),
+            Some(("Authorization", "Token at".to_owned()))
+        );
+        auth.placement = TokenPlacement::Url;
+        assert_eq!(Auth::OAuth2(auth.clone()).header(), None);
+        auth.placement = TokenPlacement::Header;
+        auth.token.access_token.clear();
+        assert_eq!(Auth::OAuth2(auth).header(), None);
+
+        let aws = Auth::AwsV4(AwsV4Auth {
+            access_key_id: "AKIA".into(),
+            secret_access_key: "secret".into(),
+            session_token: String::new(),
+            region: "us-east-1".into(),
+            service: "s3".into(),
+            profile_name: String::new(),
+        });
+        assert_eq!(aws.header(), None);
     }
 
     #[test]
@@ -960,6 +1458,8 @@ mod tests {
             AuthKind::Cookie,
             AuthKind::Jwt,
             AuthKind::Wsse,
+            AuthKind::OAuth2,
+            AuthKind::AwsV4,
         ] {
             assert_eq!(AuthKind::from(AuthType::from(kind)), kind);
         }

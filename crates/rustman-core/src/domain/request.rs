@@ -85,6 +85,8 @@ pub enum AuthType {
     JwtUser,
     Cookie,
     Wsse,
+    OAuth2,
+    AwsV4,
 }
 
 impl AuthType {
@@ -99,6 +101,8 @@ impl AuthType {
             Self::JwtUser => "jwt-user",
             Self::Cookie => "cookie",
             Self::Wsse => "wsse",
+            Self::OAuth2 => "oauth2",
+            Self::AwsV4 => "awsv4",
         }
     }
 }
@@ -116,8 +120,86 @@ impl FromStr for AuthType {
             "jwt-user" => Self::JwtUser,
             "cookie" => Self::Cookie,
             "wsse" => Self::Wsse,
+            "oauth2" => Self::OAuth2,
+            "awsv4" => Self::AwsV4,
             _ => Self::None,
         })
+    }
+}
+
+/// The OAuth 2.0 grants Rustman offers. Client Credentials and Password are
+/// sent; Authorization Code is carried in the model for later.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OAuth2Grant {
+    #[default]
+    ClientCredentials,
+    Password,
+    AuthorizationCode,
+}
+
+impl OAuth2Grant {
+    /// The id the grant picker uses.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::ClientCredentials => "client_credentials",
+            Self::Password => "password",
+            Self::AuthorizationCode => "authorization_code",
+        }
+    }
+
+    /// The label people read.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::ClientCredentials => "Client Credentials",
+            Self::Password => "Password",
+            Self::AuthorizationCode => "Authorization Code",
+        }
+    }
+}
+
+impl fmt::Display for OAuth2Grant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+impl FromStr for OAuth2Grant {
+    type Err = ();
+
+    /// Unknown ids parse as [`OAuth2Grant::ClientCredentials`].
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(match s {
+            "password" => Self::Password,
+            "authorization_code" => Self::AuthorizationCode,
+            _ => Self::ClientCredentials,
+        })
+    }
+}
+
+/// Where an OAuth 2.0 access token is sent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TokenPlacement {
+    #[default]
+    Header,
+    Url,
+}
+
+impl TokenPlacement {
+    /// The id the placement picker uses.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Header => "header",
+            Self::Url => "url",
+        }
+    }
+}
+
+impl FromStr for TokenPlacement {
+    type Err = ();
+
+    /// Anything but `url` parses as [`TokenPlacement::Header`].
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(if s == "url" { Self::Url } else { Self::Header })
     }
 }
 

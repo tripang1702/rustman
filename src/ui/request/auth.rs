@@ -8,6 +8,10 @@ use crate::{
     message::{Message, RequestMsg},
     state::tabs::RequestTabState,
     ui::{
+        components::auth_forms::{
+            self, AwsV4Form, AwsV4FormMsg, FormStyle, OAuth2Form, OAuth2FormMsg,
+        },
+        components::{Surface, scroll},
         icons::{self, eye, eye_closed},
         styles::{self, tip},
         theme::{ICON_SM, Palette, TEXT_CAPTION, TEXT_MD, TEXT_SM},
@@ -64,6 +68,14 @@ const AUTH_TYPES: &[Choice] = &[
     Choice {
         id: "wsse",
         label: "WSSE",
+    },
+    Choice {
+        id: "oauth2",
+        label: "OAuth 2.0",
+    },
+    Choice {
+        id: "awsv4",
+        label: "AWS SigV4",
     },
 ];
 
@@ -220,6 +232,28 @@ pub fn view<'a>(tab: &'a RequestTabState, state: &'a crate::app::AppState) -> El
         .spacing(6)
         .into(),
 
+        AuthType::OAuth2 => auth_forms::oauth2_form(
+            FormStyle {
+                tokens: state.tokens(),
+                label_color: state.tokens().text_muted,
+                hint_color: state.tokens().text_subtle,
+                surface: Surface::Canvas,
+            },
+            OAuth2Form::from_tab(tab),
+            oauth2_message,
+        ),
+
+        AuthType::AwsV4 => auth_forms::aws_v4_form(
+            FormStyle {
+                tokens: state.tokens(),
+                label_color: state.tokens().text_muted,
+                hint_color: state.tokens().text_subtle,
+                surface: Surface::Canvas,
+            },
+            AwsV4Form::from_tab(tab),
+            aws_v4_message,
+        ),
+
         AuthType::Inherit => no_auth_with(
             "This request inherits authorization from its folder or collection",
             "Pick a type above to override it for this request only.",
@@ -238,7 +272,29 @@ pub fn view<'a>(tab: &'a RequestTabState, state: &'a crate::app::AppState) -> El
         None => column![type_picker, fields].spacing(10),
     };
 
-    container(col).padding([12, 14]).width(Length::Fill).into()
+    scroll::vertical(state.tokens(), container(col).padding([12, 14]).width(Length::Fill))
+        .height(Length::Fill)
+        .into()
+}
+
+fn oauth2_message(msg: OAuth2FormMsg) -> Message {
+    use RequestMsg as R;
+    Message::Request(match msg {
+        OAuth2FormMsg::GrantChanged(v) => R::OAuth2GrantChanged(v),
+        OAuth2FormMsg::FieldChanged(field, v) => R::OAuth2FieldChanged(field, v),
+        OAuth2FormMsg::PlacementChanged(v) => R::OAuth2PlacementChanged(v),
+        OAuth2FormMsg::AutoFetchToggled => R::OAuth2AutoFetchToggled,
+        OAuth2FormMsg::AutoRefreshToggled => R::OAuth2AutoRefreshToggled,
+        OAuth2FormMsg::ExtraParams(a) => R::OAuth2ExtraParams(a),
+        OAuth2FormMsg::FetchToken => R::OAuth2FetchToken,
+        OAuth2FormMsg::ClearCache => R::OAuth2ClearCache,
+    })
+}
+
+fn aws_v4_message(msg: AwsV4FormMsg) -> Message {
+    Message::Request(match msg {
+        AwsV4FormMsg::FieldChanged(field, v) => RequestMsg::AwsV4FieldChanged(field, v),
+    })
 }
 
 /// Where this request's inherited auth actually comes from, resolved the
@@ -279,6 +335,8 @@ fn inherit_banner<'a>(tab: &'a RequestTabState, state: &'a crate::app::AppState)
         AuthKind::Cookie => "Cookie",
         AuthKind::Jwt => "JWT (HS256)",
         AuthKind::Wsse => "WSSE",
+        AuthKind::OAuth2 => "OAuth 2.0",
+        AuthKind::AwsV4 => "AWS SigV4",
         AuthKind::Inherit => "Inherit",
     };
     let banner_text = match &source {

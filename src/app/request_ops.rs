@@ -140,7 +140,8 @@ pub(crate) fn send_request(state: &mut AppState) -> Task<Message> {
 
     let tab_id = tab.id.clone();
     let options = options_for(state.request_timeout(), &model);
-    let runner = Runner::new(ReqwestTransport::new(client), options);
+    let transport = ReqwestTransport::with_token_cache(client, state.token_cache.clone());
+    let runner = Runner::new(transport, options);
 
     Task::perform(
         async move {

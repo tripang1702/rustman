@@ -198,6 +198,52 @@ fn adopt_auth(theirs: &mut SavedRequest, mine: &SavedRequest) {
     theirs.jwt_secret.clone_from(&mine.jwt_secret);
     theirs.jwt_subject.clone_from(&mine.jwt_subject);
     theirs.jwt_algo.clone_from(&mine.jwt_algo);
+    theirs.wsse_username.clone_from(&mine.wsse_username);
+    theirs.wsse_password.clone_from(&mine.wsse_password);
+    theirs.oauth2_grant = mine.oauth2_grant;
+    theirs
+        .oauth2_authorization_url
+        .clone_from(&mine.oauth2_authorization_url);
+    theirs
+        .oauth2_access_token_url
+        .clone_from(&mine.oauth2_access_token_url);
+    theirs
+        .oauth2_refresh_token_url
+        .clone_from(&mine.oauth2_refresh_token_url);
+    theirs.oauth2_client_id.clone_from(&mine.oauth2_client_id);
+    theirs
+        .oauth2_client_secret
+        .clone_from(&mine.oauth2_client_secret);
+    theirs.oauth2_scope.clone_from(&mine.oauth2_scope);
+    theirs.oauth2_username.clone_from(&mine.oauth2_username);
+    theirs.oauth2_password.clone_from(&mine.oauth2_password);
+    theirs.oauth2_redirect_uri.clone_from(&mine.oauth2_redirect_uri);
+    theirs.oauth2_token_id.clone_from(&mine.oauth2_token_id);
+    theirs.oauth2_token_placement = mine.oauth2_token_placement;
+    theirs.oauth2_token_prefix.clone_from(&mine.oauth2_token_prefix);
+    theirs.oauth2_token_param.clone_from(&mine.oauth2_token_param);
+    theirs.oauth2_auto_fetch = mine.oauth2_auto_fetch;
+    theirs.oauth2_auto_refresh = mine.oauth2_auto_refresh;
+    theirs
+        .oauth2_access_token
+        .clone_from(&mine.oauth2_access_token);
+    theirs
+        .oauth2_refresh_token
+        .clone_from(&mine.oauth2_refresh_token);
+    theirs.oauth2_expires_at = mine.oauth2_expires_at;
+    theirs
+        .oauth2_extra_params
+        .clone_from(&mine.oauth2_extra_params);
+    theirs
+        .aws_access_key_id
+        .clone_from(&mine.aws_access_key_id);
+    theirs
+        .aws_secret_access_key
+        .clone_from(&mine.aws_secret_access_key);
+    theirs.aws_session_token.clone_from(&mine.aws_session_token);
+    theirs.aws_region.clone_from(&mine.aws_region);
+    theirs.aws_service.clone_from(&mine.aws_service);
+    theirs.aws_profile_name.clone_from(&mine.aws_profile_name);
 }
 
 /// A table row, matched across versions by its name.
@@ -401,6 +447,77 @@ mod tests {
         let headers: Vec<(&str, &str, &str)> = me.headers.iter().map(|h| (h.id.as_str(), h.key.as_str(), h.value.as_str())).collect();
         assert_eq!(headers, [("h2", "x-api-key", "k3y"), ("t2", "X-Trace", "1"), ("h1", "Authorization", "Bearer abc")]);
         assert_eq!(by_name(&merged, "Keys").bearer_token, "real-token");
+    }
+
+    #[test]
+    fn imported_auth_never_overwrites_oauth2_and_aws_fields() {
+        use crate::domain::request::{OAuth2Grant, TokenPlacement};
+        let mut mine = request("a", "OAuth", HttpMethod::Get, "https://x.io/oauth", None);
+        mine.auth_type = AuthType::OAuth2;
+        mine.oauth2_grant = OAuth2Grant::Password;
+        mine.oauth2_authorization_url = "https://auth.test/authorize".into();
+        mine.oauth2_access_token_url = "https://auth.test/token".into();
+        mine.oauth2_refresh_token_url = "https://auth.test/refresh".into();
+        mine.oauth2_client_id = "local-id".into();
+        mine.oauth2_client_secret = "local-secret".into();
+        mine.oauth2_scope = "read".into();
+        mine.oauth2_username = "alice".into();
+        mine.oauth2_password = "password".into();
+        mine.oauth2_redirect_uri = "https://app.test/cb".into();
+        mine.oauth2_token_id = "storefront".into();
+        mine.oauth2_token_placement = TokenPlacement::Url;
+        mine.oauth2_token_prefix = "Token".into();
+        mine.oauth2_token_param = "token".into();
+        mine.oauth2_auto_fetch = true;
+        mine.oauth2_auto_refresh = true;
+        mine.oauth2_access_token = "access".into();
+        mine.oauth2_refresh_token = "refresh".into();
+        mine.oauth2_expires_at = 42;
+        mine.oauth2_extra_params =
+            vec![rustman_testkit::kv("e1", "audience", "storefront", true)];
+        mine.aws_access_key_id = "AKIAEXAMPLE".into();
+        mine.aws_secret_access_key = "aws-secret".into();
+        mine.aws_session_token = "aws-session".into();
+        mine.aws_region = "us-east-1".into();
+        mine.aws_service = "execute-api".into();
+        mine.aws_profile_name = "dev".into();
+        let local = collection("c", vec![mine], Vec::new(), &[]);
+        let upstream = collection(
+            "fresh",
+            vec![request("a2", "OAuth", HttpMethod::Get, "https://x.io/oauth", None)],
+            Vec::new(),
+            &[],
+        );
+
+        let (merged, _) = merge(&local, upstream);
+        let merged = by_name(&merged, "OAuth");
+        assert_eq!(merged.auth_type, AuthType::OAuth2);
+        assert_eq!(merged.oauth2_grant, OAuth2Grant::Password);
+        assert_eq!(merged.oauth2_authorization_url, "https://auth.test/authorize");
+        assert_eq!(merged.oauth2_access_token_url, "https://auth.test/token");
+        assert_eq!(merged.oauth2_refresh_token_url, "https://auth.test/refresh");
+        assert_eq!(merged.oauth2_client_id, "local-id");
+        assert_eq!(merged.oauth2_client_secret, "local-secret");
+        assert_eq!(merged.oauth2_scope, "read");
+        assert_eq!(merged.oauth2_username, "alice");
+        assert_eq!(merged.oauth2_password, "password");
+        assert_eq!(merged.oauth2_redirect_uri, "https://app.test/cb");
+        assert_eq!(merged.oauth2_token_id, "storefront");
+        assert_eq!(merged.oauth2_token_placement, TokenPlacement::Url);
+        assert_eq!(merged.oauth2_token_prefix, "Token");
+        assert_eq!(merged.oauth2_token_param, "token");
+        assert!(merged.oauth2_auto_fetch && merged.oauth2_auto_refresh);
+        assert_eq!(merged.oauth2_access_token, "access");
+        assert_eq!(merged.oauth2_refresh_token, "refresh");
+        assert_eq!(merged.oauth2_expires_at, 42);
+        assert_eq!(merged.oauth2_extra_params.len(), 1);
+        assert_eq!(merged.oauth2_extra_params[0].value, "storefront");
+        assert_eq!(merged.aws_access_key_id, "AKIAEXAMPLE");
+        assert_eq!(merged.aws_secret_access_key, "aws-secret");
+        assert_eq!(merged.aws_session_token, "aws-session");
+        assert_eq!(merged.aws_region, "us-east-1");
+        assert_eq!(merged.aws_service, "execute-api");
+        assert_eq!(merged.aws_profile_name, "dev");
     }
 
     #[test]

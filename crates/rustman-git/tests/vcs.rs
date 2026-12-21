@@ -885,6 +885,95 @@ fn working_diff_is_capped() {
 }
 
 #[test]
+fn oauth2_and_aws_secrets_stay_out_of_git_and_keep_local_values() {
+    use rustman_core::domain::collection::{CollectionAuth, CollectionSettings};
+    use rustman_core::domain::group::Group;
+    use rustman_core::domain::request::AuthType;
+
+    let auth = || CollectionAuth {
+        auth_type: AuthType::OAuth2,
+        oauth2_client_id: "client-id".into(),
+        oauth2_client_secret: "client-secret".into(),
+        oauth2_password: "oauth-pass".into(),
+        oauth2_access_token: "access-token".into(),
+        oauth2_refresh_token: "refresh-token".into(),
+        aws_access_key_id: "AKIAEXAMPLE".into(),
+        aws_secret_access_key: "aws-secret".into(),
+        aws_session_token: "aws-session".into(),
+        ..CollectionAuth::default()
+    };
+
+    let mut local = sample_collection();
+    local.collection.settings = Some(Box::new(CollectionSettings {
+        auth: auth(),
+        ..CollectionSettings::default()
+    }));
+    local.groups[0].auth = Some(auth());
+    local.requests[0].oauth2_client_secret = "request-client-secret".into();
+    local.requests[0].oauth2_access_token = "request-access".into();
+    local.requests[0].oauth2_refresh_token = "request-refresh".into();
+    local.requests[0].aws_secret_access_key = "request-aws-secret".into();
+    local.requests[0].aws_session_token = "request-aws-session".into();
+
+    let mut pulled = without_secrets(&local);
+    let stripped_settings = pulled.collection.settings.as_ref().unwrap();
+    assert_eq!(stripped_settings.auth.oauth2_client_secret, "");
+    assert_eq!(stripped_settings.auth.oauth2_password, "");
+    assert_eq!(stripped_settings.auth.oauth2_access_token, "");
+    assert_eq!(stripped_settings.auth.oauth2_refresh_token, "");
+    assert_eq!(stripped_settings.auth.aws_secret_access_key, "");
+    assert_eq!(stripped_settings.auth.aws_session_token, "");
+    assert_eq!(stripped_settings.auth.oauth2_client_id, "client-id");
+    assert_eq!(stripped_settings.auth.aws_access_key_id, "AKIAEXAMPLE");
+    let stripped_group = pulled.groups[0].auth.as_ref().unwrap();
+    assert_eq!(stripped_group.oauth2_client_secret, "");
+    assert_eq!(stripped_group.oauth2_password, "");
+    assert_eq!(stripped_group.aws_secret_access_key, "");
+    let stripped_request = &pulled.requests[0];
+    assert_eq!(stripped_request.oauth2_client_secret, "");
+    assert_eq!(stripped_request.oauth2_access_token, "");
+    assert_eq!(stripped_request.oauth2_refresh_token, "");
+    assert_eq!(stripped_request.aws_secret_access_key, "");
+    assert_eq!(stripped_request.aws_session_token, "");
+
+    let local_requests: Vec<SavedRequest> = local.all_requests().into_iter().cloned().collect();
+    keep_local_secrets(&mut pulled, &local_requests);
+    keep_local_collection_secrets(&mut pulled, &local.collection);
+    let local_groups: Vec<Group> = local.all_groups().into_iter().map(Group::from).collect();
+    keep_local_group_secrets(&mut pulled, &local_groups);
+
+    let settings = &pulled.collection.settings.as_ref().unwrap().auth;
+    assert_eq!(
+        (
+            settings.oauth2_client_secret.as_str(),
+            settings.oauth2_password.as_str(),
+            settings.oauth2_access_token.as_str(),
+            settings.oauth2_refresh_token.as_str(),
+            settings.aws_secret_access_key.as_str(),
+            settings.aws_session_token.as_str(),
+        ),
+        (
+            "client-secret",
+            "oauth-pass",
+            "access-token",
+            "refresh-token",
+            "aws-secret",
+            "aws-session",
+        )
+    );
+    let group = pulled.groups[0].auth.as_ref().unwrap();
+    assert_eq!(group.oauth2_client_secret, "client-secret");
+    assert_eq!(group.oauth2_password, "oauth-pass");
+    assert_eq!(group.aws_secret_access_key, "aws-secret");
+    let request = &pulled.requests[0];
+    assert_eq!(request.oauth2_client_secret, "request-client-secret");
+    assert_eq!(request.oauth2_access_token, "request-access");
+    assert_eq!(request.oauth2_refresh_token, "request-refresh");
+    assert_eq!(request.aws_secret_access_key, "request-aws-secret");
+    assert_eq!(request.aws_session_token, "request-aws-session");
+}
+
+#[test]
 fn blank_incoming_folder_auth_secrets_keep_the_local_ones() {
     use rustman_core::domain::collection::CollectionAuth;
     use rustman_core::domain::group::Group;

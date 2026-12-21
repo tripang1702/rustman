@@ -15,6 +15,7 @@ use crate::{
 };
 
 mod boot;
+mod oauth2;
 mod request_ops;
 mod scripting;
 mod session;
@@ -96,6 +97,9 @@ pub struct AppState {
     /// Workspace-wide variables, the lowest file scope (below collection).
     pub global_variables: std::collections::BTreeMap<String, String>,
     pub http_client: OnceCell<reqwest::Client>,
+    /// OAuth 2.0 tokens fetched in this run, shared by the request, collection
+    /// and folder auth forms and by every send's transport.
+    pub token_cache: crate::services::http::TokenCache,
     /// The storage thread; `None` when the database couldn't be opened.
     pub store: Option<store::Store>,
     /// Keeps other Rustman processes from writing `data_dir` while this one

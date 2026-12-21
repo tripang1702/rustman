@@ -524,7 +524,7 @@ impl Importer {
         };
         Auth::from_postman(own).unwrap_or_else(|| {
             self.warnings.push(format!(
-                "\"{item}\" uses {} auth, which Rustman can't send, so it was imported without auth",
+                "\"{item}\" uses {} auth, which Rustman doesn't import yet, so it was imported without auth",
                 own.kind
             ));
             Auth::None
@@ -984,8 +984,14 @@ fn export_form(fields: &[FormField]) -> Value {
 fn export_auth(req: &SavedRequest) -> Value {
     let setting = |key: &str, value: &str| json!({ "key": key, "value": value, "type": "string" });
     match req.auth_type {
-        // Cookie auth travels as a header; see `export_request`.
-        AuthType::None | AuthType::Inherit | AuthType::Cookie | AuthType::Wsse => {
+        // Cookie auth travels as a header; see `export_request`. WSSE,
+        // OAuth 2.0 and AWS SigV4 have no faithful Postman equivalent here.
+        AuthType::None
+        | AuthType::Inherit
+        | AuthType::Cookie
+        | AuthType::Wsse
+        | AuthType::OAuth2
+        | AuthType::AwsV4 => {
             json!({ "type": "noauth" })
         }
         AuthType::Bearer => json!({
@@ -1672,6 +1678,17 @@ mod import_export_tests {
             ],
             AuthType::Cookie => vec![r.cookie_string.as_str()],
             AuthType::Wsse => vec![r.wsse_username.as_str(), r.wsse_password.as_str()],
+            AuthType::OAuth2 => vec![
+                r.oauth2_grant.as_str(),
+                r.oauth2_access_token_url.as_str(),
+                r.oauth2_client_id.as_str(),
+                r.oauth2_access_token.as_str(),
+            ],
+            AuthType::AwsV4 => vec![
+                r.aws_access_key_id.as_str(),
+                r.aws_region.as_str(),
+                r.aws_service.as_str(),
+            ],
         };
         (r.auth_type.clone(), settings)
     }
@@ -1682,9 +1699,13 @@ mod import_export_tests {
         for want in request_variants() {
             if matches!(
                 want.auth_type,
-                AuthType::Cookie | AuthType::Inherit | AuthType::Wsse
+                AuthType::Cookie
+                    | AuthType::Inherit
+                    | AuthType::Wsse
+                    | AuthType::OAuth2
+                    | AuthType::AwsV4
             ) {
-                continue; // Postman has no cookie, inherited or WSSE auth here.
+                continue; // Postman has no cookie, inherited, WSSE, OAuth 2.0 or SigV4 auth here.
             }
             let got = round_trip(want.clone());
             assert_eq!(active_auth(&got), active_auth(&want), "{}", want.name);
@@ -1833,7 +1854,7 @@ mod import_export_tests {
         );
         let dropped = |item: &str, kind: &str| {
             format!(
-                "\"{item}\" uses {kind} auth, which Rustman can't send, so it was imported without auth"
+                "\"{item}\" uses {kind} auth, which Rustman doesn't import yet, so it was imported without auth"
             )
         };
         assert_eq!(

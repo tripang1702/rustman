@@ -7,7 +7,10 @@ use iced::{Alignment, Element, Length};
 use crate::state::collection_page::CollectionPageState;
 use crate::domain::request::AuthType;
 use crate::message::{CollectionMsg, Message};
-use crate::ui::components::{field, scroll};
+use crate::ui::components::auth_forms::{
+    self, AwsV4Form, AwsV4FormMsg, FormStyle, OAuth2Form, OAuth2FormMsg,
+};
+use crate::ui::components::{Surface, field, scroll};
 use crate::ui::icons;
 use crate::ui::styles;
 use crate::ui::theme::{
@@ -58,6 +61,14 @@ const AUTH_TYPES: &[Choice] = &[
     Choice {
         id: "wsse",
         label: "WSSE",
+    },
+    Choice {
+        id: "oauth2",
+        label: "OAuth 2.0",
+    },
+    Choice {
+        id: "awsv4",
+        label: "AWS SigV4",
     },
 ];
 
@@ -246,6 +257,28 @@ pub fn view<'a>(page: &'a CollectionPageState, t: &'a Tokens) -> Element<'a, Mes
         .spacing(6)
         .into(),
 
+        AuthType::OAuth2 => auth_forms::oauth2_form(
+            FormStyle {
+                tokens: t,
+                label_color: t.text_muted,
+                hint_color: t.text_subtle,
+                surface: Surface::Canvas,
+            },
+            OAuth2Form::from_collection(auth),
+            collection_oauth2_message,
+        ),
+
+        AuthType::AwsV4 => auth_forms::aws_v4_form(
+            FormStyle {
+                tokens: t,
+                label_color: t.text_muted,
+                hint_color: t.text_subtle,
+                surface: Surface::Canvas,
+            },
+            AwsV4Form::from_collection(auth),
+            collection_aws_v4_message,
+        ),
+
         AuthType::Inherit | AuthType::None => no_auth(t),
     };
 
@@ -330,4 +363,24 @@ fn labeled_input<'a>(
     .spacing(SPACE_MD)
     .align_y(Alignment::Center)
     .into()
+}
+
+fn collection_oauth2_message(msg: OAuth2FormMsg) -> Message {
+    use CollectionMsg as C;
+    Message::Collection(match msg {
+        OAuth2FormMsg::GrantChanged(v) => C::OAuth2GrantChanged(v),
+        OAuth2FormMsg::FieldChanged(field, v) => C::OAuth2FieldChanged(field, v),
+        OAuth2FormMsg::PlacementChanged(v) => C::OAuth2PlacementChanged(v),
+        OAuth2FormMsg::AutoFetchToggled => C::OAuth2AutoFetchToggled,
+        OAuth2FormMsg::AutoRefreshToggled => C::OAuth2AutoRefreshToggled,
+        OAuth2FormMsg::ExtraParams(a) => C::OAuth2ExtraParams(a),
+        OAuth2FormMsg::FetchToken => C::OAuth2FetchToken,
+        OAuth2FormMsg::ClearCache => C::OAuth2ClearCache,
+    })
+}
+
+fn collection_aws_v4_message(msg: AwsV4FormMsg) -> Message {
+    Message::Collection(match msg {
+        AwsV4FormMsg::FieldChanged(field, v) => CollectionMsg::AwsV4FieldChanged(field, v),
+    })
 }

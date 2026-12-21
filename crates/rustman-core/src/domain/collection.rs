@@ -3,7 +3,10 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 
 use super::environment::EnvVariable;
-use super::request::{ApiKeyLocation, AuthType, BodyType, FormField, HttpMethod, KeyValue};
+use super::request::{
+    ApiKeyLocation, AuthType, BodyType, FormField, HttpMethod, KeyValue, OAuth2Grant,
+    TokenPlacement,
+};
 
 fn default_jwt_algo() -> String {
     "HS256".to_owned()
@@ -85,6 +88,58 @@ pub struct CollectionAuth {
     pub wsse_username: String,
     #[serde(default)]
     pub wsse_password: String,
+    #[serde(default, skip_serializing_if = "is_default_grant")]
+    pub oauth2_grant: OAuth2Grant,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_authorization_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_access_token_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_refresh_token_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_client_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_client_secret: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_scope: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_username: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_password: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_redirect_uri: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_token_id: String,
+    #[serde(default, skip_serializing_if = "is_default_placement")]
+    pub oauth2_token_placement: TokenPlacement,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_token_prefix: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_token_param: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub oauth2_auto_fetch: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub oauth2_auto_refresh: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_access_token: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_refresh_token: String,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub oauth2_expires_at: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub oauth2_extra_params: Vec<KeyValue>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aws_access_key_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aws_secret_access_key: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aws_session_token: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aws_region: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aws_service: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aws_profile_name: String,
 }
 
 impl Default for CollectionAuth {
@@ -103,8 +158,49 @@ impl Default for CollectionAuth {
             jwt_algo: default_jwt_algo(),
             wsse_username: String::new(),
             wsse_password: String::new(),
+            oauth2_grant: OAuth2Grant::default(),
+            oauth2_authorization_url: String::new(),
+            oauth2_access_token_url: String::new(),
+            oauth2_refresh_token_url: String::new(),
+            oauth2_client_id: String::new(),
+            oauth2_client_secret: String::new(),
+            oauth2_scope: String::new(),
+            oauth2_username: String::new(),
+            oauth2_password: String::new(),
+            oauth2_redirect_uri: String::new(),
+            oauth2_token_id: String::new(),
+            oauth2_token_placement: TokenPlacement::default(),
+            oauth2_token_prefix: String::new(),
+            oauth2_token_param: String::new(),
+            oauth2_auto_fetch: false,
+            oauth2_auto_refresh: false,
+            oauth2_access_token: String::new(),
+            oauth2_refresh_token: String::new(),
+            oauth2_expires_at: 0,
+            oauth2_extra_params: Vec::new(),
+            aws_access_key_id: String::new(),
+            aws_secret_access_key: String::new(),
+            aws_session_token: String::new(),
+            aws_region: String::new(),
+            aws_service: String::new(),
+            aws_profile_name: String::new(),
         }
     }
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_default_grant(grant: &OAuth2Grant) -> bool {
+    *grant == OAuth2Grant::default()
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_default_placement(placement: &TokenPlacement) -> bool {
+    *placement == TokenPlacement::default()
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero_i64(value: &i64) -> bool {
+    *value == 0
 }
 
 impl CollectionAuth {
@@ -446,6 +542,61 @@ pub struct SavedRequest {
     pub wsse_username: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub wsse_password: String,
+    /// OAuth 2.0 settings and cached token; empty/default unless the scheme
+    /// is used. The token cache is a secret.
+    #[serde(default, skip_serializing_if = "is_default_grant")]
+    pub oauth2_grant: OAuth2Grant,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_authorization_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_access_token_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_refresh_token_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_client_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_client_secret: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_scope: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_username: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_password: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_redirect_uri: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_token_id: String,
+    #[serde(default, skip_serializing_if = "is_default_placement")]
+    pub oauth2_token_placement: TokenPlacement,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_token_prefix: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_token_param: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub oauth2_auto_fetch: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub oauth2_auto_refresh: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_access_token: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub oauth2_refresh_token: String,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub oauth2_expires_at: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub oauth2_extra_params: Vec<KeyValue>,
+    /// AWS Signature Version 4 settings; empty unless the scheme is used.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aws_access_key_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aws_secret_access_key: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aws_session_token: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aws_region: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aws_service: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aws_profile_name: String,
     pub pre_request_script: String,
     pub test_script: String,
     /// Per-request timeout; `None` uses the global one.
@@ -516,6 +667,32 @@ impl SavedRequest {
             jwt_algo: default_jwt_algo(),
             wsse_username: String::new(),
             wsse_password: String::new(),
+            oauth2_grant: OAuth2Grant::default(),
+            oauth2_authorization_url: String::new(),
+            oauth2_access_token_url: String::new(),
+            oauth2_refresh_token_url: String::new(),
+            oauth2_client_id: String::new(),
+            oauth2_client_secret: String::new(),
+            oauth2_scope: String::new(),
+            oauth2_username: String::new(),
+            oauth2_password: String::new(),
+            oauth2_redirect_uri: String::new(),
+            oauth2_token_id: String::new(),
+            oauth2_token_placement: TokenPlacement::default(),
+            oauth2_token_prefix: String::new(),
+            oauth2_token_param: String::new(),
+            oauth2_auto_fetch: false,
+            oauth2_auto_refresh: false,
+            oauth2_access_token: String::new(),
+            oauth2_refresh_token: String::new(),
+            oauth2_expires_at: 0,
+            oauth2_extra_params: Vec::new(),
+            aws_access_key_id: String::new(),
+            aws_secret_access_key: String::new(),
+            aws_session_token: String::new(),
+            aws_region: String::new(),
+            aws_service: String::new(),
+            aws_profile_name: String::new(),
             pre_request_script: String::new(),
             test_script: String::new(),
             timeout_ms: None,

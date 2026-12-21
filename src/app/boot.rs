@@ -174,6 +174,7 @@ pub(crate) fn load(data_dir: PathBuf) -> AppState {
         environments,
         global_variables,
         http_client: std::cell::OnceCell::new(),
+        token_cache: crate::services::http::TokenCache::default(),
         store,
         _data_lock: data_lock,
         data_dir,

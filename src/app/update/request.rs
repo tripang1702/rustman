@@ -8,7 +8,10 @@ use crate::app::request_ops::{apply_collection_request, format_body, send_reques
 use crate::consts::{IMPORT_FILE_LIMIT, PASTE_GUARD_LEN, URL_GUARD_LEN};
 use crate::domain::request::{BodyType, sync_params_from_url, sync_url_from_params};
 use crate::jobs::JobKind;
-use crate::message::{AppMsg, FormatTarget, Message, PickedFile, RequestMsg};
+use crate::message::{
+    AppMsg, FormatTarget, KvField, Message, OAuth2Field, OAuth2TokenTarget, PickedFile,
+    RequestMsg,
+};
 use crate::services::curl;
 use crate::services::import::{PastedCommand, classify_pasted_command, httpie};
 use crate::state::tabs::{
@@ -385,6 +388,73 @@ fn walk_history(state: &mut AppState, forward: bool) {
             None => !tab.matches_saved(None),
         };
         show_rows_in_bulk_editors(tab);
+    }
+}
+
+fn oauth2_field_mut(
+    tab: &mut RequestTabState,
+    field: OAuth2Field,
+) -> &mut String {
+    use OAuth2Field as F;
+    match field {
+        F::AuthorizationUrl => &mut tab.oauth2_authorization_url,
+        F::AccessTokenUrl => &mut tab.oauth2_access_token_url,
+        F::RefreshTokenUrl => &mut tab.oauth2_refresh_token_url,
+        F::ClientId => &mut tab.oauth2_client_id,
+        F::ClientSecret => &mut tab.oauth2_client_secret,
+        F::Scope => &mut tab.oauth2_scope,
+        F::Username => &mut tab.oauth2_username,
+        F::Password => &mut tab.oauth2_password,
+        F::RedirectUri => &mut tab.oauth2_redirect_uri,
+        F::TokenId => &mut tab.oauth2_token_id,
+        F::TokenPrefix => &mut tab.oauth2_token_prefix,
+        F::TokenParam => &mut tab.oauth2_token_param,
+        F::AccessToken => &mut tab.oauth2_access_token,
+        F::RefreshToken => &mut tab.oauth2_refresh_token,
+    }
+}
+
+fn oauth2_field_value(tab: &RequestTabState, field: OAuth2Field) -> &str {
+    use OAuth2Field as F;
+    match field {
+        F::AuthorizationUrl => &tab.oauth2_authorization_url,
+        F::AccessTokenUrl => &tab.oauth2_access_token_url,
+        F::RefreshTokenUrl => &tab.oauth2_refresh_token_url,
+        F::ClientId => &tab.oauth2_client_id,
+        F::ClientSecret => &tab.oauth2_client_secret,
+        F::Scope => &tab.oauth2_scope,
+        F::Username => &tab.oauth2_username,
+        F::Password => &tab.oauth2_password,
+        F::RedirectUri => &tab.oauth2_redirect_uri,
+        F::TokenId => &tab.oauth2_token_id,
+        F::TokenPrefix => &tab.oauth2_token_prefix,
+        F::TokenParam => &tab.oauth2_token_param,
+        F::AccessToken => &tab.oauth2_access_token,
+        F::RefreshToken => &tab.oauth2_refresh_token,
+    }
+}
+
+fn aws_v4_field_mut(tab: &mut RequestTabState, field: crate::message::AwsV4Field) -> &mut String {
+    use crate::message::AwsV4Field as F;
+    match field {
+        F::AccessKeyId => &mut tab.aws_access_key_id,
+        F::SecretAccessKey => &mut tab.aws_secret_access_key,
+        F::SessionToken => &mut tab.aws_session_token,
+        F::Region => &mut tab.aws_region,
+        F::Service => &mut tab.aws_service,
+        F::ProfileName => &mut tab.aws_profile_name,
+    }
+}
+
+fn aws_v4_field_value(tab: &RequestTabState, field: crate::message::AwsV4Field) -> &str {
+    use crate::message::AwsV4Field as F;
+    match field {
+        F::AccessKeyId => &tab.aws_access_key_id,
+        F::SecretAccessKey => &tab.aws_secret_access_key,
+        F::SessionToken => &tab.aws_session_token,
+        F::Region => &tab.aws_region,
+        F::Service => &tab.aws_service,
+        F::ProfileName => &tab.aws_profile_name,
     }
 }
 
@@ -869,6 +939,103 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
             tab.wsse_password = v;
             tab.modified = true;
         }
+        RequestMsg::OAuth2GrantChanged(v) => {
+            let grant = v.parse().unwrap_or_default();
+            if tab.oauth2_grant != grant {
+                tab.oauth2_grant = grant;
+                tab.modified = true;
+            }
+        }
+        RequestMsg::OAuth2FieldChanged(field, v) => {
+            *oauth2_field_mut(tab, field) = v;
+            tab.modified = true;
+        }
+        RequestMsg::OAuth2PlacementChanged(v) => {
+            let placement = v.parse().unwrap_or_default();
+            if tab.oauth2_token_placement != placement {
+                tab.oauth2_token_placement = placement;
+                tab.modified = true;
+            }
+        }
+        RequestMsg::OAuth2AutoFetchToggled => {
+            tab.oauth2_auto_fetch = !tab.oauth2_auto_fetch;
+            tab.modified = true;
+        }
+        RequestMsg::OAuth2AutoRefreshToggled => {
+            tab.oauth2_auto_refresh = !tab.oauth2_auto_refresh;
+            tab.modified = true;
+        }
+        RequestMsg::OAuth2ExtraParams(action) => {
+            use crate::message::OAuth2ExtraParamAction as A;
+            match action {
+                A::Appended(field, text) => {
+                    tab.oauth2_extra_params
+                        .push(crate::domain::request::KeyValue::new_empty());
+                    let row = tab.oauth2_extra_params.last_mut().expect("just pushed");
+                    match field {
+                        KvField::Key => row.key = text,
+                        KvField::Value => row.value = text,
+                    }
+                    let id = row.id.clone();
+                    tab.last_edit = Some(match field {
+                        KvField::Key => EditKind::OAuth2ExtraKey(id.clone()),
+                        KvField::Value => EditKind::OAuth2ExtraValue(id.clone()),
+                    });
+                    tab.modified = true;
+                    return crate::app::oauth2::focus_row(&id, field);
+                }
+                A::Toggled(id) => {
+                    if let Some(row) = row_mut(&mut tab.oauth2_extra_params, &id) {
+                        row.enabled = !row.enabled;
+                        tab.modified = true;
+                    }
+                }
+                A::KeyChanged(id, v) => {
+                    if let Some(row) = row_mut(&mut tab.oauth2_extra_params, &id) {
+                        row.key = v;
+                        tab.modified = true;
+                    }
+                }
+                A::ValueChanged(id, v) => {
+                    if let Some(row) = row_mut(&mut tab.oauth2_extra_params, &id) {
+                        row.value = v;
+                        tab.modified = true;
+                    }
+                }
+                A::Removed(id) => {
+                    if let Some(i) = tab.oauth2_extra_params.iter().position(|r| r.id == id) {
+                        tab.oauth2_extra_params.remove(i);
+                        tab.modified = true;
+                    }
+                }
+            }
+        }
+        RequestMsg::OAuth2FetchToken => {
+            let tab_id = state.tabs.active_tab().id.clone();
+            let resolved = crate::app::oauth2::resolved_tab_oauth2(state, state.tabs.active_tab());
+            let Some(resolved) = resolved else {
+                state.status_message = Some("Fill in the OAuth 2.0 settings first.".to_owned());
+                return Task::none();
+            };
+            return crate::app::oauth2::fetch_task(
+                state,
+                resolved,
+                OAuth2TokenTarget::Request(tab_id),
+            );
+        }
+        RequestMsg::OAuth2ClearCache => {
+            crate::app::oauth2::forget_tab_token(state, state.tabs.active_tab());
+            let tab = state.tabs.active_tab_mut();
+            tab.oauth2_access_token.clear();
+            tab.oauth2_refresh_token.clear();
+            tab.oauth2_expires_at = 0;
+            tab.modified = true;
+            state.status_message = Some("OAuth 2.0 token cache cleared".to_owned());
+        }
+        RequestMsg::AwsV4FieldChanged(field, v) => {
+            *aws_v4_field_mut(tab, field) = v;
+            tab.modified = true;
+        }
         RequestMsg::FormFieldTypeToggled(id) => {
             use crate::domain::request::FormFieldType;
             if let Some(field) = tab.form_fields.iter_mut().find(|f| f.id == id) {
@@ -1258,7 +1425,7 @@ fn type_into_added_row(state: &mut AppState, edit: RequestMsg) -> Task<Message> 
 }
 
 fn edit_class(tab: &RequestTabState, msg: &RequestMsg) -> EditClass {
-    use crate::domain::request::{ApiKeyLocation, AuthType, KeyValue};
+    use crate::domain::request::{ApiKeyLocation, AuthType, KeyValue, OAuth2Grant, TokenPlacement};
     use EditClass::{Break, Coalesce, Discrete, Skip};
     use EditKind as K;
     use RequestMsg as M;
@@ -1303,6 +1470,42 @@ fn edit_class(tab: &RequestTabState, msg: &RequestMsg) -> EditClass {
         M::JwtAlgoChanged(v) => picked(tab.jwt_algo != *v, Keeps::Fields),
         M::WsseUsernameChanged(v) => field(&tab.wsse_username, v, K::WsseUsername),
         M::WssePasswordChanged(v) => field(&tab.wsse_password, v, K::WssePassword),
+        M::OAuth2GrantChanged(v) => {
+            picked(v.parse::<OAuth2Grant>().is_ok_and(|g| g != tab.oauth2_grant), Keeps::Fields)
+        }
+        M::OAuth2FieldChanged(which, v) => {
+            field(oauth2_field_value(tab, *which), v, K::OAuth2(*which))
+        }
+        M::OAuth2PlacementChanged(v) => picked(
+            v.parse::<TokenPlacement>().is_ok_and(|p| p != tab.oauth2_token_placement),
+            Keeps::Fields,
+        ),
+        M::OAuth2AutoFetchToggled | M::OAuth2AutoRefreshToggled => Discrete(Keeps::Fields),
+        M::OAuth2ExtraParams(action) => {
+            use crate::message::OAuth2ExtraParamAction as A;
+            match action {
+                A::Toggled(id) | A::Removed(id) => {
+                    picked(row(&tab.oauth2_extra_params, id).is_some(), Keeps::Fields)
+                }
+                A::KeyChanged(id, v) => row(&tab.oauth2_extra_params, id).map_or(Skip, |r| {
+                    typed(&r.key, v, K::OAuth2ExtraKey(id.clone()), Keeps::Fields)
+                }),
+                A::ValueChanged(id, v) => row(&tab.oauth2_extra_params, id).map_or(Skip, |r| {
+                    typed(&r.value, v, K::OAuth2ExtraValue(id.clone()), Keeps::Fields)
+                }),
+                A::Appended(..) => Discrete(Keeps::Fields),
+            }
+        }
+        M::OAuth2FetchToken => Break,
+        M::OAuth2ClearCache => picked(
+            !tab.oauth2_access_token.is_empty()
+                || !tab.oauth2_refresh_token.is_empty()
+                || tab.oauth2_expires_at != 0,
+            Keeps::Fields,
+        ),
+        M::AwsV4FieldChanged(which, v) => {
+            field(aws_v4_field_value(tab, *which), v, K::AwsV4(*which))
+        }
         M::AuthTypeChanged(v) => picked(v.parse::<AuthType>().is_ok_and(|a| a != tab.auth_type), Keeps::Fields),
         M::ApiKeyLocationChanged(v) => {
             picked(v.parse::<ApiKeyLocation>().is_ok_and(|l| l != tab.api_key_location), Keeps::Fields)
@@ -3718,5 +3921,198 @@ mod bulk_edit_tests {
         assert_eq!(restored.max_redirects_text, "4");
         assert_eq!(restored.encode_url, Some(true));
         assert_eq!(restored.follow_redirects, Some(false));
+    }
+}
+
+#[cfg(test)]
+mod auth_form_tests {
+    use super::*;
+    use crate::domain::request::{AuthType, OAuth2Grant, TokenPlacement};
+    use rustman_core::domain::model::{Auth, AuthKind};
+    use crate::message::{
+        AwsV4Field, KvField, OAuth2ExtraParamAction as Extra, OAuth2Field,
+    };
+
+    fn app() -> (crate::test_support::TempDir, AppState) {
+        let dir = crate::test_support::TempDir::new("request-auth-form");
+        let state = crate::app::scratch_state(dir.path().to_path_buf());
+        (dir, state)
+    }
+
+    fn send(state: &mut AppState, msg: RequestMsg) {
+        let _ = handle(state, msg);
+    }
+
+    #[test]
+    fn oauth2_and_aws_fields_reach_the_request_model() {
+        let (_dir, mut state) = app();
+        send(&mut state, RequestMsg::AuthTypeChanged("oauth2".into()));
+        send(&mut state, RequestMsg::OAuth2GrantChanged("password".into()));
+        for (field, value) in [
+            (OAuth2Field::AuthorizationUrl, "https://auth.test/authorize"),
+            (OAuth2Field::AccessTokenUrl, "https://auth.test/token"),
+            (OAuth2Field::RefreshTokenUrl, "https://auth.test/refresh"),
+            (OAuth2Field::ClientId, "client-id"),
+            (OAuth2Field::ClientSecret, "client-secret"),
+            (OAuth2Field::Scope, "read"),
+            (OAuth2Field::Username, "alice"),
+            (OAuth2Field::Password, "password"),
+            (OAuth2Field::RedirectUri, "https://app.test/cb"),
+            (OAuth2Field::TokenId, "storefront"),
+            (OAuth2Field::TokenPrefix, "Token"),
+            (OAuth2Field::TokenParam, "token"),
+            (OAuth2Field::AccessToken, "access-token"),
+            (OAuth2Field::RefreshToken, "refresh-token"),
+        ] {
+            send(&mut state, RequestMsg::OAuth2FieldChanged(field, value.into()));
+        }
+        send(&mut state, RequestMsg::OAuth2PlacementChanged("url".into()));
+        send(&mut state, RequestMsg::OAuth2AutoFetchToggled);
+        send(&mut state, RequestMsg::OAuth2AutoRefreshToggled);
+        for (field, value) in [
+            (AwsV4Field::AccessKeyId, "AKIAEXAMPLE"),
+            (AwsV4Field::SecretAccessKey, "aws-secret"),
+            (AwsV4Field::SessionToken, "aws-session"),
+            (AwsV4Field::Region, "us-east-1"),
+            (AwsV4Field::Service, "execute-api"),
+            (AwsV4Field::ProfileName, "dev"),
+        ] {
+            send(&mut state, RequestMsg::AwsV4FieldChanged(field, value.into()));
+        }
+        let auth = state.tabs.active_tab().to_request().auth;
+        assert_eq!(auth.active, AuthKind::OAuth2);
+        assert_eq!(auth.oauth2.grant, OAuth2Grant::Password);
+        assert_eq!(auth.oauth2.authorization_url, "https://auth.test/authorize");
+        assert_eq!(auth.oauth2.access_token_url, "https://auth.test/token");
+        assert_eq!(auth.oauth2.refresh_token_url, "https://auth.test/refresh");
+        assert_eq!(auth.oauth2.client_id, "client-id");
+        assert_eq!(auth.oauth2.client_secret, "client-secret");
+        assert_eq!(auth.oauth2.scope, "read");
+        assert_eq!(auth.oauth2.username, "alice");
+        assert_eq!(auth.oauth2.password, "password");
+        assert_eq!(auth.oauth2.redirect_uri, "https://app.test/cb");
+        assert_eq!(auth.oauth2.token_id, "storefront");
+        assert_eq!(auth.oauth2.placement, TokenPlacement::Url);
+        assert_eq!(auth.oauth2.token_prefix, "Token");
+        assert_eq!(auth.oauth2.token_param, "token");
+        assert!(auth.oauth2.auto_fetch && auth.oauth2.auto_refresh);
+        assert_eq!(auth.oauth2.token.access_token, "access-token");
+        assert_eq!(auth.oauth2.token.refresh_token, "refresh-token");
+        assert_eq!(auth.aws_v4.access_key_id, "AKIAEXAMPLE");
+        assert_eq!(auth.aws_v4.secret_access_key, "aws-secret");
+        assert_eq!(auth.aws_v4.session_token, "aws-session");
+        assert_eq!(auth.aws_v4.region, "us-east-1");
+        assert_eq!(auth.aws_v4.service, "execute-api");
+        assert_eq!(auth.aws_v4.profile_name, "dev");
+    }
+
+    #[test]
+    fn oauth2_and_aws_typing_coalesces_and_pastes_stand_alone() {
+        let (_dir, mut state) = app();
+        let edit = |text: &str| RequestMsg::OAuth2FieldChanged(OAuth2Field::ClientId, text.into());
+        send(&mut state, edit("a"));
+        send(&mut state, edit("ab"));
+        assert_eq!(state.tabs.active_tab().undo.len(), 1, "same field coalesces");
+        send(&mut state, RequestMsg::Pasted(Box::new(edit("abc"))));
+        assert_eq!(state.tabs.active_tab().undo.len(), 2, "a paste is its own step");
+        send(&mut state, RequestMsg::AwsV4FieldChanged(AwsV4Field::Region, "eu".into()));
+        assert_eq!(state.tabs.active_tab().undo.len(), 3);
+
+        send(&mut state, RequestMsg::Undo);
+        assert_eq!(state.tabs.active_tab().aws_region, "");
+        send(&mut state, RequestMsg::Undo);
+        assert_eq!(state.tabs.active_tab().oauth2_client_id, "ab");
+        send(&mut state, RequestMsg::Undo);
+        assert_eq!(state.tabs.active_tab().oauth2_client_id, "");
+    }
+
+    #[test]
+    fn oauth2_extra_params_undo_in_steps_and_preserve_disabled_rows() {
+        let (_dir, mut state) = app();
+        state.tabs.active_tab_mut().auth_type = AuthType::OAuth2;
+        send(
+            &mut state,
+            RequestMsg::OAuth2ExtraParams(Extra::Appended(KvField::Key, "aud".into())),
+        );
+        let id = state.tabs.active_tab().oauth2_extra_params[0].id.clone();
+        send(
+            &mut state,
+            RequestMsg::OAuth2ExtraParams(Extra::KeyChanged(id.clone(), "audience".into())),
+        );
+        assert_eq!(state.tabs.active_tab().undo.len(), 1, "row and typing one step");
+        send(
+            &mut state,
+            RequestMsg::OAuth2ExtraParams(Extra::ValueChanged(id.clone(), "storefront".into())),
+        );
+        send(
+            &mut state,
+            RequestMsg::OAuth2ExtraParams(Extra::Toggled(id.clone())),
+        );
+        assert_eq!(state.tabs.active_tab().undo.len(), 3);
+
+        let tab = state.tabs.active_tab();
+        assert_eq!(tab.oauth2_extra_params.len(), 1);
+        let row = &tab.oauth2_extra_params[0];
+        assert_eq!((row.key.as_str(), row.value.as_str(), row.enabled), ("audience", "storefront", false));
+        assert_eq!(tab.to_request().auth.oauth2.extra_params.len(), 1, "disabled rows stay stored");
+        let resolved = tab.to_request().resolve(None).auth;
+        let Auth::OAuth2(oauth) = resolved else { panic!("oauth2 auth") };
+        assert!(oauth.extra_params.is_empty(), "disabled rows do not reach resolution");
+
+        send(&mut state, RequestMsg::Undo);
+        assert!(state.tabs.active_tab().oauth2_extra_params[0].enabled);
+        send(&mut state, RequestMsg::Undo);
+        let row = &state.tabs.active_tab().oauth2_extra_params[0];
+        assert_eq!((row.key.as_str(), row.value.as_str()), ("audience", ""));
+        send(&mut state, RequestMsg::Undo);
+        assert!(state.tabs.active_tab().oauth2_extra_params.is_empty());
+
+        send(
+            &mut state,
+            RequestMsg::OAuth2ExtraParams(Extra::Appended(KvField::Key, "audience".into())),
+        );
+        let id = state.tabs.active_tab().oauth2_extra_params[0].id.clone();
+        send(
+            &mut state,
+            RequestMsg::OAuth2ExtraParams(Extra::Removed(id.clone())),
+        );
+        assert!(state.tabs.active_tab().oauth2_extra_params.is_empty());
+        send(&mut state, RequestMsg::Undo);
+        assert_eq!(state.tabs.active_tab().oauth2_extra_params.len(), 1, "undo brings the row back");
+    }
+
+    #[test]
+    fn clearing_the_oauth2_cache_is_undoable() {
+        let (_dir, mut state) = app();
+        {
+            let tab = state.tabs.active_tab_mut();
+            tab.oauth2_access_token = "tok".into();
+            tab.oauth2_refresh_token = "refresh".into();
+            tab.oauth2_expires_at = 42;
+        }
+        send(&mut state, RequestMsg::OAuth2ClearCache);
+        {
+            let tab = state.tabs.active_tab();
+            assert_eq!(
+                (tab.oauth2_access_token.as_str(), tab.oauth2_refresh_token.as_str(), tab.oauth2_expires_at),
+                ("", "", 0)
+            );
+            assert!(tab.modified);
+        }
+        assert_eq!(
+            state.status_message.as_deref(),
+            Some("OAuth 2.0 token cache cleared")
+        );
+        send(&mut state, RequestMsg::Undo);
+        let tab = state.tabs.active_tab();
+        assert_eq!(
+            (tab.oauth2_access_token.as_str(), tab.oauth2_refresh_token.as_str(), tab.oauth2_expires_at),
+            ("tok", "refresh", 42)
+        );
+
+        send(&mut state, RequestMsg::OAuth2ClearCache);
+        let undo_len = state.tabs.active_tab().undo.len();
+        send(&mut state, RequestMsg::OAuth2ClearCache);
+        assert_eq!(state.tabs.active_tab().undo.len(), undo_len, "clearing an empty cache changes nothing");
     }
 }

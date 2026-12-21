@@ -139,6 +139,55 @@ pub enum VariablesTarget {
     Global,
 }
 
+
+/// A text field of the OAuth 2.0 auth form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OAuth2Field {
+    AuthorizationUrl,
+    AccessTokenUrl,
+    RefreshTokenUrl,
+    ClientId,
+    ClientSecret,
+    Scope,
+    Username,
+    Password,
+    RedirectUri,
+    TokenId,
+    TokenPrefix,
+    TokenParam,
+    AccessToken,
+    RefreshToken,
+}
+
+/// A text field of the AWS SigV4 auth form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AwsV4Field {
+    AccessKeyId,
+    SecretAccessKey,
+    SessionToken,
+    Region,
+    Service,
+    ProfileName,
+}
+
+/// One edit to an OAuth 2.0 extra-params row.
+#[derive(Debug, Clone)]
+pub enum OAuth2ExtraParamAction {
+    Toggled(String),
+    KeyChanged(String, String),
+    ValueChanged(String, String),
+    Removed(String),
+    Appended(KvField, String),
+}
+
+/// Which OAuth 2.0 auth a fetched token came back for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OAuth2TokenTarget {
+    Request(String),
+    Collection(String),
+    Folder(String),
+}
+
 /// Messages from the folder auth dialog.
 #[derive(Debug, Clone)]
 pub enum FolderAuthDialogMsg {
@@ -154,6 +203,15 @@ pub enum FolderAuthDialogMsg {
     JwtSubjectChanged(String),
     WsseUsernameChanged(String),
     WssePasswordChanged(String),
+    OAuth2GrantChanged(String),
+    OAuth2FieldChanged(OAuth2Field, String),
+    OAuth2PlacementChanged(String),
+    OAuth2AutoFetchToggled,
+    OAuth2AutoRefreshToggled,
+    OAuth2ExtraParams(OAuth2ExtraParamAction),
+    OAuth2FetchToken,
+    OAuth2ClearCache,
+    AwsV4FieldChanged(AwsV4Field, String),
     Closed,
 }
 
@@ -223,6 +281,15 @@ pub enum CollectionMsg {
     JwtSubjectChanged(String),
     WsseUsernameChanged(String),
     WssePasswordChanged(String),
+    OAuth2GrantChanged(String),
+    OAuth2FieldChanged(OAuth2Field, String),
+    OAuth2PlacementChanged(String),
+    OAuth2AutoFetchToggled,
+    OAuth2AutoRefreshToggled,
+    OAuth2ExtraParams(OAuth2ExtraParamAction),
+    OAuth2FetchToken,
+    OAuth2ClearCache,
+    AwsV4FieldChanged(AwsV4Field, String),
     // Script and Tests editors
     PreRequestEdited(iced::widget::text_editor::Action),
     PostResponseEdited(iced::widget::text_editor::Action),
@@ -359,6 +426,15 @@ pub enum RequestMsg {
     JwtAlgoChanged(String),
     WsseUsernameChanged(String),
     WssePasswordChanged(String),
+    OAuth2GrantChanged(String),
+    OAuth2FieldChanged(OAuth2Field, String),
+    OAuth2PlacementChanged(String),
+    OAuth2AutoFetchToggled,
+    OAuth2AutoRefreshToggled,
+    OAuth2ExtraParams(OAuth2ExtraParamAction),
+    OAuth2FetchToken,
+    OAuth2ClearCache,
+    AwsV4FieldChanged(AwsV4Field, String),
     // Form file upload
     FormFieldTypeToggled(String),
     FormFieldPickFile(String),
@@ -904,6 +980,11 @@ pub enum AppMsg {
     RequestSaveFailed { tab_id: String, error: String },
     /// Reveal (or mask again) the secret variable with this id.
     VariableRevealToggled(String),
+    /// A manual "Get Access Token" request finished.
+    OAuth2TokenFetched {
+        target: OAuth2TokenTarget,
+        result: Result<rustman_core::domain::model::OAuth2Token, String>,
+    },
     Noop,
 }
 

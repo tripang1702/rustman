@@ -47,6 +47,27 @@ pub fn keep_local_collection_secrets(incoming: &mut ImportedCollection, local: &
     keep(&mut theirs.auth.jwt_secret, &mine.auth.jwt_secret);
     keep(&mut theirs.auth.cookie_string, &mine.auth.cookie_string);
     keep(&mut theirs.auth.wsse_password, &mine.auth.wsse_password);
+    keep(
+        &mut theirs.auth.oauth2_client_secret,
+        &mine.auth.oauth2_client_secret,
+    );
+    keep(&mut theirs.auth.oauth2_password, &mine.auth.oauth2_password);
+    keep(
+        &mut theirs.auth.oauth2_access_token,
+        &mine.auth.oauth2_access_token,
+    );
+    keep(
+        &mut theirs.auth.oauth2_refresh_token,
+        &mine.auth.oauth2_refresh_token,
+    );
+    keep(
+        &mut theirs.auth.aws_secret_access_key,
+        &mine.auth.aws_secret_access_key,
+    );
+    keep(
+        &mut theirs.auth.aws_session_token,
+        &mine.auth.aws_session_token,
+    );
     keep(&mut theirs.proxy.password, &mine.proxy.password);
     keep_rows(&mut theirs.headers, &mine.headers, &stripped.headers);
     for (index, cert) in theirs.client_certificates.iter_mut().enumerate() {
@@ -91,6 +112,32 @@ fn keep_auth(theirs: &mut CollectionAuth, mine: &CollectionAuth) {
     keep(&mut theirs.jwt_secret, &mine.jwt_secret);
     keep(&mut theirs.cookie_string, &mine.cookie_string);
     keep(&mut theirs.wsse_password, &mine.wsse_password);
+    keep_oauth2_aws(
+        &mut theirs.oauth2_client_secret,
+        &mut theirs.oauth2_password,
+        &mut theirs.oauth2_access_token,
+        &mut theirs.oauth2_refresh_token,
+        &mut theirs.aws_secret_access_key,
+        &mut theirs.aws_session_token,
+        mine,
+    );
+}
+
+fn keep_oauth2_aws(
+    client_secret: &mut String,
+    password: &mut String,
+    access_token: &mut String,
+    refresh_token: &mut String,
+    secret_access_key: &mut String,
+    session_token: &mut String,
+    mine: &CollectionAuth,
+) {
+    keep(client_secret, &mine.oauth2_client_secret);
+    keep(password, &mine.oauth2_password);
+    keep(access_token, &mine.oauth2_access_token);
+    keep(refresh_token, &mine.oauth2_refresh_token);
+    keep(secret_access_key, &mine.aws_secret_access_key);
+    keep(session_token, &mine.aws_session_token);
 }
 
 fn merge(theirs: &mut SavedRequest, mine: &SavedRequest) {
@@ -102,6 +149,15 @@ fn merge(theirs: &mut SavedRequest, mine: &SavedRequest) {
     keep(&mut theirs.jwt_secret, &mine.jwt_secret);
     keep(&mut theirs.cookie_string, &mine.cookie_string);
     keep(&mut theirs.wsse_password, &mine.wsse_password);
+    keep(&mut theirs.oauth2_client_secret, &mine.oauth2_client_secret);
+    keep(&mut theirs.oauth2_password, &mine.oauth2_password);
+    keep(&mut theirs.oauth2_access_token, &mine.oauth2_access_token);
+    keep(&mut theirs.oauth2_refresh_token, &mine.oauth2_refresh_token);
+    keep(
+        &mut theirs.aws_secret_access_key,
+        &mine.aws_secret_access_key,
+    );
+    keep(&mut theirs.aws_session_token, &mine.aws_session_token);
     keep_rows(&mut theirs.headers, &mine.headers, &stripped.headers);
     keep_rows(&mut theirs.cookies, &mine.cookies, &stripped.cookies);
     if theirs.url == stripped.url {

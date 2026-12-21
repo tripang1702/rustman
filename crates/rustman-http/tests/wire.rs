@@ -10,6 +10,7 @@ use base64::{Engine as _, engine::general_purpose};
 use rustman_core::domain::collection::SavedRequest;
 use rustman_core::domain::request::{
     ApiKeyLocation, AuthType, BodyType, FormField, FormFieldType, HttpMethod, KeyValue,
+    OAuth2Grant, TokenPlacement,
 };
 use rustman_core::domain::response::{HttpResponse, Redirect};
 use rustman_core::run::{Runner, SendOptions};
@@ -614,4 +615,204 @@ async fn loopback_skips_the_environment_s_proxy_and_other_hosts_use_it() {
         proxied.join().unwrap().target(),
         "http://proxied.invalid/remote"
     );
+}
+
+// ── OAuth 2.0 and AWS SigV4 ──────────────────────────────────────────────────
+
+fn oauth2_request(url: String) -> SavedRequest {
+    let mut req = SavedRequest::new_in("c".into(), "oauth".into());
+    req.method = HttpMethod::Get;
+    req.url = url;
+    req.auth_type = AuthType::OAuth2;
+    req
+}
+
+fn fast_options() -> SendOptions {
+    SendOptions {
+        timeout: Duration::from_secs(5),
+        ..SendOptions::default()
+    }
+}
+
+#[tokio::test]
+async fn oauth2_client_credentials_fetch_once_and_send_the_bearer_token() {
+    let (url, server) = serve(vec![
+        ok_saying(r#"{"access_token":"tok-1","token_type":"Bearer","expires_in":3600}"#),
+        ok(),
+        ok(),
+    ]);
+    let mut req = oauth2_request(format!("{url}/resource"));
+    req.oauth2_access_token_url = format!("{url}/token");
+    req.oauth2_client_id = "client-id".into();
+    req.oauth2_client_secret = "client-secret".into();
+    req.oauth2_scope = "read write".into();
+    req.oauth2_auto_fetch = true;
+
+    let transport = ReqwestTransport::new(build_client_with(TlsOptions::default()).unwrap());
+    let runner = Runner::new(transport, fast_options());
+    let first = HttpResponse::from(runner.execute(req.resolve(None)).await);
+    let second = HttpResponse::from(runner.execute(req.resolve(None)).await);
+    assert_eq!(first.error, None, "{:?}", first.error);
+    assert_eq!(second.error, None, "{:?}", second.error);
+
+    let calls = server.join().unwrap();
+    assert_eq!(calls.len(), 3, "one token POST for two sends");
+    assert!(
+        calls[0].head.starts_with("POST /token "),
+        "{}",
+        calls[0].head
+    );
+    let form = calls[0].body_text();
+    assert!(form.contains("grant_type=client_credentials"), "{form}");
+    assert!(form.contains("client_id=client-id"), "{form}");
+    assert!(form.contains("client_secret=client-secret"), "{form}");
+    assert!(form.contains("scope=read+write"), "{form}");
+    assert_eq!(calls[1].header("authorization"), ["Bearer tok-1"]);
+    assert!(
+        calls[1].head.starts_with("GET /resource "),
+        "{}",
+        calls[1].head
+    );
+    assert_eq!(calls[2].header("authorization"), ["Bearer tok-1"]);
+}
+
+#[tokio::test]
+async fn oauth2_password_grant_posts_the_resource_owner_and_uses_the_token() {
+    let (url, server) = serve(vec![ok_saying(r#"{"access_token":"pw-tok"}"#), ok()]);
+    let mut req = oauth2_request(format!("{url}/resource"));
+    req.oauth2_grant = OAuth2Grant::Password;
+    req.oauth2_access_token_url = format!("{url}/token");
+    req.oauth2_client_id = "client-id".into();
+    req.oauth2_client_secret = "client-secret".into();
+    req.oauth2_username = "alice".into();
+    req.oauth2_password = "s3cret".into();
+    req.oauth2_auto_fetch = true;
+
+    let response = send(&req).await;
+    assert_eq!(response.error, None, "{:?}", response.error);
+    let calls = server.join().unwrap();
+    assert!(
+        calls[0].head.starts_with("POST /token "),
+        "{}",
+        calls[0].head
+    );
+    let form = calls[0].body_text();
+    assert!(form.contains("grant_type=password"), "{form}");
+    assert!(form.contains("username=alice"), "{form}");
+    assert!(form.contains("password=s3cret"), "{form}");
+    assert_eq!(calls[1].header("authorization"), ["Bearer pw-tok"]);
+}
+
+#[tokio::test]
+async fn oauth2_auto_refresh_posts_the_refresh_token_and_uses_the_new_token() {
+    let (url, server) = serve(vec![ok_saying(r#"{"access_token":"fresh-tok"}"#), ok()]);
+    let mut req = oauth2_request(format!("{url}/resource"));
+    req.oauth2_access_token_url = format!("{url}/token");
+    req.oauth2_refresh_token_url = format!("{url}/refresh");
+    req.oauth2_client_id = "client-id".into();
+    req.oauth2_access_token = "expired-tok".into();
+    req.oauth2_refresh_token = "refresh-tok".into();
+    req.oauth2_expires_at = 1;
+    req.oauth2_auto_refresh = true;
+    req.oauth2_auto_fetch = false;
+
+    let response = send(&req).await;
+    assert_eq!(response.error, None, "{:?}", response.error);
+    let calls = server.join().unwrap();
+    assert!(
+        calls[0].head.starts_with("POST /refresh "),
+        "{}",
+        calls[0].head
+    );
+    let form = calls[0].body_text();
+    assert!(form.contains("grant_type=refresh_token"), "{form}");
+    assert!(form.contains("refresh_token=refresh-tok"), "{form}");
+    assert_eq!(calls[1].header("authorization"), ["Bearer fresh-tok"]);
+}
+
+#[tokio::test]
+async fn oauth2_query_placement_adds_the_configured_param_to_the_url() {
+    let (url, server) = serve_once(ok());
+    let mut req = oauth2_request(format!("{url}/search"));
+    req.params = vec![KeyValue {
+        id: "p".into(),
+        key: "q".into(),
+        value: "1".into(),
+        enabled: true,
+    }];
+    req.oauth2_access_token = "tok value".into();
+    req.oauth2_token_placement = TokenPlacement::Url;
+    req.oauth2_token_param = "api_token".into();
+
+    let response = send(&req).await;
+    assert_eq!(response.error, None, "{:?}", response.error);
+    let wire = server.join().unwrap();
+    assert_eq!(wire.target(), "/search?q=1&api_token=tok%20value");
+    assert!(wire.header("authorization").is_empty());
+}
+
+#[tokio::test]
+async fn oauth2_authorization_code_is_refused_before_sending() {
+    let req = {
+        let mut req = oauth2_request("http://127.0.0.1:1/never".into());
+        req.oauth2_grant = OAuth2Grant::AuthorizationCode;
+        req.oauth2_access_token_url = "http://127.0.0.1:1/token".into();
+        req.oauth2_auto_fetch = true;
+        req
+    };
+    let response = send(&req).await;
+    let error = response.error.expect("authorization code is not wired yet");
+    assert!(error.contains("Authorization Code"), "{error}");
+}
+
+#[tokio::test]
+async fn aws_sigv4_signs_the_final_request_with_a_fixed_clock() {
+    let (url, server) = serve(vec![ok(), ok()]);
+    let mut req = post(format!("{url}/a?b=2&a=1"), BodyType::Json);
+    req.body = "{\"a\":1}".into();
+    req.auth_type = AuthType::AwsV4;
+    req.aws_access_key_id = "AKIDEXAMPLE".into();
+    req.aws_secret_access_key = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY".into();
+    req.aws_session_token = "session-token".into();
+    req.aws_region = "us-east-1".into();
+    req.aws_service = "execute-api".into();
+
+    let client = build_client_with(TlsOptions::default()).unwrap();
+    let options = SendOptions {
+        timeout: Duration::from_secs(5),
+        ..SendOptions::default()
+    };
+    let transport = ReqwestTransport::with_signing_time(client.clone(), 1_440_938_160);
+    let runner = Runner::new(transport, options);
+    let first = HttpResponse::from(runner.execute(req.resolve(None)).await);
+    let second = HttpResponse::from(runner.execute(req.resolve(None)).await);
+    assert_eq!(first.error, None, "{:?}", first.error);
+    assert_eq!(second.error, None, "{:?}", second.error);
+
+    let calls = server.join().unwrap();
+    let first_auth = calls[0].header("authorization");
+    assert_eq!(first_auth.len(), 1);
+    assert_eq!(
+        first_auth,
+        calls[1].header("authorization"),
+        "the same clock and request sign the same way"
+    );
+    let auth = first_auth[0];
+    assert!(
+        auth.starts_with(
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/execute-api/aws4_request, SignedHeaders="
+        ),
+        "{auth}"
+    );
+    assert!(auth.contains("x-amz-date"), "{auth}");
+    assert!(auth.contains("x-amz-security-token"), "{auth}");
+    assert!(auth.contains("Signature="), "{auth}");
+    assert_eq!(calls[0].header("x-amz-date"), ["20150830T123600Z"]);
+    assert_eq!(
+        calls[0].header("x-amz-content-sha256"),
+        ["015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862"]
+    );
+    assert_eq!(calls[0].header("x-amz-security-token"), ["session-token"]);
+    assert_eq!(calls[0].target(), "/a?b=2&a=1");
+    assert_eq!(calls[0].body_text(), "{\"a\":1}");
 }

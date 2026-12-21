@@ -49,11 +49,13 @@ pub fn is_credential_name(name: &str) -> bool {
 }
 
 /// Blanks every credential [`is_secret_value`] flags in `request`: the
-/// bearer token, Basic password, API key value, JWT secret and Cookie auth
-/// string whichever auth is active, every cookie row's value, the value of
-/// each header row [`is_credential_name`] flags, and the password in the
-/// URL's `user:password@`. Names, enabled flags and row order stay. Params
-/// are left alone, so a value typed into one stays.
+/// bearer token, Basic password, API key value, JWT secret, Cookie auth
+/// string, WSSE password, OAuth 2.0 client secret, password and cached
+/// tokens, and AWS secret key and session token whichever auth is active,
+/// every cookie row's value, the value of each header row
+/// [`is_credential_name`] flags, and the password in the URL's
+/// `user:password@`. Names, enabled flags and row order stay. Params are
+/// left alone, so a value typed into one stays.
 pub fn strip_secrets(request: &mut SavedRequest) {
     let auth = [
         &mut request.bearer_token,
@@ -62,6 +64,12 @@ pub fn strip_secrets(request: &mut SavedRequest) {
         &mut request.jwt_secret,
         &mut request.cookie_string,
         &mut request.wsse_password,
+        &mut request.oauth2_client_secret,
+        &mut request.oauth2_password,
+        &mut request.oauth2_access_token,
+        &mut request.oauth2_refresh_token,
+        &mut request.aws_secret_access_key,
+        &mut request.aws_session_token,
     ];
     let cookies = request.cookies.iter_mut().map(|row| &mut row.value);
     let headers = request
@@ -145,6 +153,12 @@ pub fn strip_collection_settings_secrets(settings: &mut CollectionSettings) {
         &mut settings.auth.jwt_secret,
         &mut settings.auth.cookie_string,
         &mut settings.auth.wsse_password,
+        &mut settings.auth.oauth2_client_secret,
+        &mut settings.auth.oauth2_password,
+        &mut settings.auth.oauth2_access_token,
+        &mut settings.auth.oauth2_refresh_token,
+        &mut settings.auth.aws_secret_access_key,
+        &mut settings.auth.aws_session_token,
     ];
     let headers = settings
         .headers
@@ -191,6 +205,12 @@ pub fn strip_group_auth_secrets(auth: &mut CollectionAuth) {
         &mut auth.jwt_secret,
         &mut auth.cookie_string,
         &mut auth.wsse_password,
+        &mut auth.oauth2_client_secret,
+        &mut auth.oauth2_password,
+        &mut auth.oauth2_access_token,
+        &mut auth.oauth2_refresh_token,
+        &mut auth.aws_secret_access_key,
+        &mut auth.aws_session_token,
     ] {
         if is_secret_value(value) {
             value.clear();
@@ -249,6 +269,15 @@ mod tests {
         request.cookie_string = "sid=abc".into();
         request.wsse_username = "wsse-user".into();
         request.wsse_password = "wsse-pass".into();
+        request.oauth2_client_id = "client-id".into();
+        request.oauth2_client_secret = "client-secret".into();
+        request.oauth2_username = "oauth-user".into();
+        request.oauth2_password = "{{oauth_password}}".into();
+        request.oauth2_access_token = "access-token".into();
+        request.oauth2_refresh_token = "refresh-token".into();
+        request.aws_access_key_id = "AKIAEXAMPLE".into();
+        request.aws_secret_access_key = "aws-secret".into();
+        request.aws_session_token = "aws-session".into();
 
         strip_secrets(&mut request);
 
@@ -259,6 +288,15 @@ mod tests {
         assert_eq!(request.cookie_string, "");
         assert_eq!(request.wsse_password, "");
         assert_eq!(request.wsse_username, "wsse-user");
+        assert_eq!(request.oauth2_client_id, "client-id");
+        assert_eq!(request.oauth2_client_secret, "");
+        assert_eq!(request.oauth2_username, "oauth-user");
+        assert_eq!(request.oauth2_password, "{{oauth_password}}");
+        assert_eq!(request.oauth2_access_token, "");
+        assert_eq!(request.oauth2_refresh_token, "");
+        assert_eq!(request.aws_access_key_id, "AKIAEXAMPLE");
+        assert_eq!(request.aws_secret_access_key, "");
+        assert_eq!(request.aws_session_token, "");
         assert_eq!(
             (
                 request.basic_user.as_str(),
@@ -266,6 +304,45 @@ mod tests {
                 request.jwt_subject.as_str()
             ),
             ("admin", "X-Key", "user-1")
+        );
+    }
+
+    #[test]
+    fn folder_auth_credentials_are_blanked_and_references_kept() {
+        use crate::domain::collection::CollectionAuth;
+        let mut auth = CollectionAuth {
+            auth_type: crate::domain::request::AuthType::OAuth2,
+            oauth2_client_id: "client-id".into(),
+            oauth2_client_secret: "client-secret".into(),
+            oauth2_username: "oauth-user".into(),
+            oauth2_password: "oauth-pass".into(),
+            oauth2_access_token: "access".into(),
+            oauth2_refresh_token: "refresh".into(),
+            aws_access_key_id: "AKIAEXAMPLE".into(),
+            aws_secret_access_key: "aws-secret".into(),
+            aws_session_token: "aws-session".into(),
+            ..CollectionAuth::default()
+        };
+        auth.oauth2_password = "{{oauth_password}}".into();
+        strip_group_auth_secrets(&mut auth);
+        assert_eq!(
+            (
+                auth.oauth2_client_id.as_str(),
+                auth.oauth2_client_secret.as_str(),
+                auth.oauth2_username.as_str(),
+                auth.oauth2_password.as_str(),
+                auth.oauth2_access_token.as_str(),
+                auth.oauth2_refresh_token.as_str(),
+            ),
+            ("client-id", "", "oauth-user", "{{oauth_password}}", "", "")
+        );
+        assert_eq!(
+            (
+                auth.aws_access_key_id.as_str(),
+                auth.aws_secret_access_key.as_str(),
+                auth.aws_session_token.as_str(),
+            ),
+            ("AKIAEXAMPLE", "", "")
         );
     }
 
@@ -285,6 +362,14 @@ mod tests {
                 jwt_subject: "user-1".into(),
                 wsse_username: "wsse-user".into(),
                 wsse_password: "wsse-pass".into(),
+                oauth2_client_id: "client-id".into(),
+                oauth2_client_secret: "client-secret".into(),
+                oauth2_password: "{{oauth_password}}".into(),
+                oauth2_access_token: "access-token".into(),
+                oauth2_refresh_token: "refresh-token".into(),
+                aws_access_key_id: "AKIAEXAMPLE".into(),
+                aws_secret_access_key: "aws-secret".into(),
+                aws_session_token: "aws-session".into(),
                 ..CollectionAuth::default()
             },
             headers: vec![
@@ -328,6 +413,28 @@ mod tests {
                 settings.auth.wsse_username.as_str(),
             ),
             ("", "{{password}}", "", "", "", "user-1", "", "wsse-user")
+        );
+        assert_eq!(
+            (
+                settings.auth.oauth2_client_id.as_str(),
+                settings.auth.oauth2_client_secret.as_str(),
+                settings.auth.oauth2_password.as_str(),
+                settings.auth.oauth2_access_token.as_str(),
+                settings.auth.oauth2_refresh_token.as_str(),
+                settings.auth.aws_access_key_id.as_str(),
+                settings.auth.aws_secret_access_key.as_str(),
+                settings.auth.aws_session_token.as_str(),
+            ),
+            (
+                "client-id",
+                "",
+                "{{oauth_password}}",
+                "",
+                "",
+                "AKIAEXAMPLE",
+                "",
+                "",
+            )
         );
         assert_eq!(
             rows(&settings.headers),

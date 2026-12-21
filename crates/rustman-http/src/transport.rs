@@ -6,6 +6,7 @@ use rustman_core::domain::response::Redirect;
 use rustman_core::run::{HttpTransport, Response, SendOptions, TransportError};
 
 use crate::error::SendError;
+use crate::oauth2::{TokenCache, ensure_oauth2_token};
 use crate::request::Built;
 use crate::{redirect, request, response};
 
@@ -14,11 +15,44 @@ use crate::{redirect, request, response};
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
     client: Client,
+    tokens: TokenCache,
+    /// Fixed Unix time for `SigV4` signing, for deterministic tests; `None`
+    /// uses the system clock.
+    signing_time: Option<u64>,
 }
 
 impl ReqwestTransport {
     pub fn new(client: Client) -> Self {
-        Self { client }
+        Self {
+            client,
+            tokens: TokenCache::default(),
+            signing_time: None,
+        }
+    }
+
+    /// A transport sharing `tokens` with the app, so fetched OAuth 2.0 tokens
+    /// outlive a single send.
+    pub fn with_token_cache(client: Client, tokens: TokenCache) -> Self {
+        Self {
+            client,
+            tokens,
+            signing_time: None,
+        }
+    }
+
+    /// A transport that signs AWS `SigV4` requests at `unix_seconds` instead of
+    /// the system clock. For deterministic tests.
+    pub fn with_signing_time(client: Client, unix_seconds: u64) -> Self {
+        Self {
+            client,
+            tokens: TokenCache::default(),
+            signing_time: Some(unix_seconds),
+        }
+    }
+
+    /// The cache this transport shares.
+    pub fn token_cache(&self) -> TokenCache {
+        self.tokens.clone()
     }
 }
 
@@ -28,9 +62,15 @@ impl HttpTransport for ReqwestTransport {
         request: ResolvedRequest<'_>,
         options: &SendOptions,
     ) -> Result<Response, TransportError> {
-        exchange(&self.client, request, options)
-            .await
-            .map_err(|e| TransportError::new(e.to_string()))
+        exchange(
+            &self.client,
+            request,
+            options,
+            &self.tokens,
+            self.signing_time,
+        )
+        .await
+        .map_err(|e| TransportError::new(e.to_string()))
     }
 }
 
@@ -38,14 +78,24 @@ impl HttpTransport for ReqwestTransport {
 /// all within one timeout.
 async fn exchange(
     client: &Client,
-    request: ResolvedRequest<'_>,
+    mut request: ResolvedRequest<'_>,
     options: &SendOptions,
+    tokens: &TokenCache,
+    signing_time: Option<u64>,
 ) -> Result<Response, SendError> {
     let deadline = Instant::now() + options.timeout;
+    ensure_oauth2_token(
+        client,
+        &mut request.auth,
+        tokens,
+        rustman_core::time::now_millis(),
+    )
+    .await
+    .map_err(SendError::OAuth2)?;
     let Built {
         request: mut next,
         has_payload,
-    } = request::build(client, request, options.encode_url)?;
+    } = request::build(client, request, options.encode_url, signing_time)?;
     let mut redirects = Vec::new();
     loop {
         // A streamed body (a multipart upload) can't be sent twice, so its

@@ -8,8 +8,10 @@ use rustman_core::store::Change;
 use crate::app::AppState;
 use crate::domain::collection::{ClientCertificate, ProtobufImportPath};
 use crate::domain::environment::EnvVariable;
-use crate::domain::request::{ApiKeyLocation, AuthType, KeyValue};
-use crate::message::{CollectionMsg, KvField, Message};
+use crate::domain::request::{ApiKeyLocation, AuthType, KeyValue, OAuth2Grant, TokenPlacement};
+use crate::message::{
+    CollectionMsg, KvField, Message, OAuth2ExtraParamAction, OAuth2TokenTarget,
+};
 use crate::state::collection_page::{CollectionPageState, CollectionTab, CollectionVarsPart};
 
 /// Opens the collection page on `id`, optionally jumping to a tab. Clicking
@@ -196,6 +198,126 @@ pub(super) fn handle(state: &mut AppState, msg: CollectionMsg) -> Task<Message> 
         CollectionMsg::JwtSubjectChanged(v) => edit_auth(state, |a| a.jwt_subject = v),
         CollectionMsg::WsseUsernameChanged(v) => edit_auth(state, |a| a.wsse_username = v),
         CollectionMsg::WssePasswordChanged(v) => edit_auth(state, |a| a.wsse_password = v),
+        CollectionMsg::OAuth2GrantChanged(v) => {
+            let grant: OAuth2Grant = v.parse().unwrap_or_default();
+            edit_auth(state, move |a| a.oauth2_grant = grant);
+        }
+        CollectionMsg::OAuth2FieldChanged(field, v) => {
+            edit_auth(state, move |a| crate::app::oauth2::apply_oauth2_field(a, field, v));
+        }
+        CollectionMsg::OAuth2PlacementChanged(v) => {
+            let placement: TokenPlacement = v.parse().unwrap_or_default();
+            edit_auth(state, move |a| a.oauth2_token_placement = placement);
+        }
+        CollectionMsg::OAuth2AutoFetchToggled => {
+            edit_auth(state, |a| a.oauth2_auto_fetch = !a.oauth2_auto_fetch);
+        }
+        CollectionMsg::OAuth2AutoRefreshToggled => {
+            edit_auth(state, |a| a.oauth2_auto_refresh = !a.oauth2_auto_refresh);
+        }
+        CollectionMsg::OAuth2ExtraParams(action) => {
+            use OAuth2ExtraParamAction as A;
+            let Some(page) = state.collection_page.as_mut() else {
+                return Task::none();
+            };
+            match action {
+                A::Appended(field, text) => {
+                    page.draft.auth.oauth2_extra_params.push(KeyValue::new_empty());
+                    let row = page
+                        .draft
+                        .auth
+                        .oauth2_extra_params
+                        .last_mut()
+                        .expect("just pushed");
+                    match field {
+                        KvField::Key => row.key = text,
+                        KvField::Value => row.value = text,
+                    }
+                    let id = row.id.clone();
+                    page.dirty = true;
+                    return crate::app::oauth2::focus_row(&id, field);
+                }
+                A::Toggled(id) => {
+                    if let Some(row) = page
+                        .draft
+                        .auth
+                        .oauth2_extra_params
+                        .iter_mut()
+                        .find(|r| r.id == id)
+                    {
+                        row.enabled = !row.enabled;
+                        page.dirty = true;
+                    }
+                }
+                A::KeyChanged(id, v) => {
+                    if let Some(row) = page
+                        .draft
+                        .auth
+                        .oauth2_extra_params
+                        .iter_mut()
+                        .find(|r| r.id == id)
+                    {
+                        row.key = v;
+                        page.dirty = true;
+                    }
+                }
+                A::ValueChanged(id, v) => {
+                    if let Some(row) = page
+                        .draft
+                        .auth
+                        .oauth2_extra_params
+                        .iter_mut()
+                        .find(|r| r.id == id)
+                    {
+                        row.value = v;
+                        page.dirty = true;
+                    }
+                }
+                A::Removed(id) => {
+                    let before = page.draft.auth.oauth2_extra_params.len();
+                    page.draft.auth.oauth2_extra_params.retain(|r| r.id != id);
+                    if page.draft.auth.oauth2_extra_params.len() != before {
+                        page.dirty = true;
+                    }
+                }
+            }
+        }
+        CollectionMsg::OAuth2FetchToken => {
+            let Some((id, auth)) = state
+                .collection_page
+                .as_ref()
+                .map(|p| (p.collection_id.clone(), p.draft.auth.clone()))
+            else {
+                return Task::none();
+            };
+            let Some(resolved) =
+                crate::app::oauth2::resolved_collection_oauth2(state, &id, None, &auth)
+            else {
+                state.status_message =
+                    Some("Choose OAuth 2.0 auth and fill in its fields first.".to_owned());
+                return Task::none();
+            };
+            return crate::app::oauth2::fetch_task(
+                state,
+                resolved,
+                OAuth2TokenTarget::Collection(id),
+            );
+        }
+        CollectionMsg::OAuth2ClearCache => {
+            let Some((id, auth)) = state
+                .collection_page
+                .as_ref()
+                .map(|p| (p.collection_id.clone(), p.draft.auth.clone()))
+            else {
+                return Task::none();
+            };
+            crate::app::oauth2::forget_collection_token(state, &id, None, &auth);
+            edit_auth(state, crate::app::oauth2::clear_oauth2_token);
+            state.status_message = Some("OAuth 2.0 token cache cleared".to_owned());
+        }
+        CollectionMsg::AwsV4FieldChanged(field, v) => {
+            edit_auth(state, move |a| crate::app::oauth2::apply_aws_v4_field(a, field, v));
+        }
         CollectionMsg::PreRequestEdited(action) => {
             edit_script(state, ScriptSlot::PreRequest, action);
         }
@@ -605,6 +727,148 @@ mod tests {
         assert!(open_collection(&mut reloaded, &id, None));
         send(&mut reloaded, CollectionMsg::Closed);
         assert!(reloaded.collection_page.is_none());
+    }
+
+    #[test]
+    fn collection_oauth2_and_aws_auth_edits_persist() {
+        use crate::domain::request::{OAuth2Grant, TokenPlacement};
+        use crate::message::{
+            AwsV4Field, KvField, OAuth2ExtraParamAction as Extra, OAuth2Field,
+        };
+
+        let dir = crate::test_support::TempDir::new("collection-auth-oauth2");
+        let mut state = crate::app::boot::load(dir.path().to_path_buf());
+        let id = push_collection(&mut state, "API");
+        assert!(open_collection(&mut state, &id, None));
+
+        send(&mut state, CollectionMsg::AuthTypeChanged("oauth2".into()));
+        send(&mut state, CollectionMsg::OAuth2GrantChanged("password".into()));
+        for (field, value) in [
+            (OAuth2Field::AuthorizationUrl, "https://auth.test/authorize"),
+            (OAuth2Field::AccessTokenUrl, "https://auth.test/token"),
+            (OAuth2Field::RefreshTokenUrl, "https://auth.test/refresh"),
+            (OAuth2Field::ClientId, "client-id"),
+            (OAuth2Field::ClientSecret, "client-secret"),
+            (OAuth2Field::Scope, "read write"),
+            (OAuth2Field::Username, "alice"),
+            (OAuth2Field::Password, "password"),
+            (OAuth2Field::RedirectUri, "https://app.test/cb"),
+            (OAuth2Field::TokenId, "storefront"),
+            (OAuth2Field::TokenPrefix, "Token"),
+            (OAuth2Field::TokenParam, "token"),
+            (OAuth2Field::AccessToken, "access-token"),
+            (OAuth2Field::RefreshToken, "refresh-token"),
+        ] {
+            send(
+                &mut state,
+                CollectionMsg::OAuth2FieldChanged(field, value.into()),
+            );
+        }
+        send(&mut state, CollectionMsg::OAuth2PlacementChanged("url".into()));
+        send(&mut state, CollectionMsg::OAuth2AutoFetchToggled);
+        send(&mut state, CollectionMsg::OAuth2AutoRefreshToggled);
+
+        send(
+            &mut state,
+            CollectionMsg::OAuth2ExtraParams(Extra::Appended(KvField::Key, "audience".into())),
+        );
+        let extra_id = state.collection_page.as_ref().unwrap().draft.auth.oauth2_extra_params[0]
+            .id
+            .clone();
+        send(
+            &mut state,
+            CollectionMsg::OAuth2ExtraParams(Extra::ValueChanged(
+                extra_id.clone(),
+                "storefront".into(),
+            )),
+        );
+        send(
+            &mut state,
+            CollectionMsg::OAuth2ExtraParams(Extra::Appended(KvField::Key, "drop".into())),
+        );
+        let drop_id = state.collection_page.as_ref().unwrap().draft.auth.oauth2_extra_params[1]
+            .id
+            .clone();
+        send(
+            &mut state,
+            CollectionMsg::OAuth2ExtraParams(Extra::Removed(drop_id)),
+        );
+        assert_eq!(
+            state.collection_page.as_ref().unwrap().draft.auth.oauth2_extra_params.len(),
+            1
+        );
+
+        send(&mut state, CollectionMsg::OAuth2ClearCache);
+        {
+            let draft = &state.collection_page.as_ref().unwrap().draft.auth;
+            assert_eq!(draft.oauth2_access_token, "");
+            assert_eq!(draft.oauth2_refresh_token, "");
+        }
+        send(
+            &mut state,
+            CollectionMsg::OAuth2FieldChanged(OAuth2Field::AccessToken, "access-token".into()),
+        );
+        send(
+            &mut state,
+            CollectionMsg::OAuth2FieldChanged(OAuth2Field::RefreshToken, "refresh-token".into()),
+        );
+
+        for (field, value) in [
+            (AwsV4Field::AccessKeyId, "AKIAEXAMPLE"),
+            (AwsV4Field::SecretAccessKey, "aws-secret"),
+            (AwsV4Field::SessionToken, "aws-session"),
+            (AwsV4Field::Region, "us-east-1"),
+            (AwsV4Field::Service, "execute-api"),
+            (AwsV4Field::ProfileName, "dev"),
+        ] {
+            send(
+                &mut state,
+                CollectionMsg::AwsV4FieldChanged(field, value.into()),
+            );
+        }
+
+        send(&mut state, CollectionMsg::Saved);
+        drop(state);
+
+        let reloaded = crate::app::boot::load(dir.path().to_path_buf());
+        let auth = &reloaded.collections[0]
+            .settings
+            .as_ref()
+            .expect("settings persisted")
+            .auth;
+        assert_eq!(auth.auth_type, AuthType::OAuth2);
+        assert_eq!(auth.oauth2_grant, OAuth2Grant::Password);
+        assert_eq!(auth.oauth2_authorization_url, "https://auth.test/authorize");
+        assert_eq!(auth.oauth2_access_token_url, "https://auth.test/token");
+        assert_eq!(auth.oauth2_refresh_token_url, "https://auth.test/refresh");
+        assert_eq!(auth.oauth2_client_id, "client-id");
+        assert_eq!(auth.oauth2_client_secret, "client-secret");
+        assert_eq!(auth.oauth2_scope, "read write");
+        assert_eq!(auth.oauth2_username, "alice");
+        assert_eq!(auth.oauth2_password, "password");
+        assert_eq!(auth.oauth2_redirect_uri, "https://app.test/cb");
+        assert_eq!(auth.oauth2_token_id, "storefront");
+        assert_eq!(auth.oauth2_token_placement, TokenPlacement::Url);
+        assert_eq!(auth.oauth2_token_prefix, "Token");
+        assert_eq!(auth.oauth2_token_param, "token");
+        assert!(auth.oauth2_auto_fetch && auth.oauth2_auto_refresh);
+        assert_eq!(auth.oauth2_access_token, "access-token");
+        assert_eq!(auth.oauth2_refresh_token, "refresh-token");
+        assert_eq!(auth.oauth2_extra_params.len(), 1);
+        assert_eq!(
+            (
+                auth.oauth2_extra_params[0].key.as_str(),
+                auth.oauth2_extra_params[0].value.as_str(),
+                auth.oauth2_extra_params[0].enabled,
+            ),
+            ("audience", "storefront", true)
+        );
+        assert_eq!(auth.aws_access_key_id, "AKIAEXAMPLE");
+        assert_eq!(auth.aws_secret_access_key, "aws-secret");
+        assert_eq!(auth.aws_session_token, "aws-session");
+        assert_eq!(auth.aws_region, "us-east-1");
+        assert_eq!(auth.aws_service, "execute-api");
+        assert_eq!(auth.aws_profile_name, "dev");
     }
 
     #[test]

@@ -6,7 +6,7 @@ use super::environment::AppEnvironment;
 use super::headers::Headers;
 use super::model::{Auth, Body, Request};
 use super::request::{
-    ApiKeyLocation, FormField, FormFieldType, HttpMethod, KeyValue, graphql_body,
+    ApiKeyLocation, FormField, FormFieldType, HttpMethod, KeyValue, TokenPlacement, graphql_body,
 };
 use crate::template::resolve_url_in;
 use crate::url::{encode_query_component, split_fragment};
@@ -122,7 +122,8 @@ impl<'a> Sendable<'a> {
             .collect();
         let auth = self.auth.map(sub);
         let carries_query = !query.is_empty()
-            || matches!(&auth, Auth::ApiKey { name, location: ApiKeyLocation::Query, .. } if !name.is_empty());
+            || matches!(&auth, Auth::ApiKey { name, location: ApiKeyLocation::Query, .. } if !name.is_empty())
+            || matches!(&auth, Auth::OAuth2(oauth) if oauth.placement == TokenPlacement::Url);
         let mut url = resolve_url_in(self.url, scope);
         // The query is sent from the params; a URL that still carries one
         // would send every value twice, which servers read as an array.
@@ -220,22 +221,38 @@ impl ResolvedBody<'_> {
 }
 
 impl ResolvedRequest<'_> {
-    /// The URL with the query, and an API key sent in the query, added the
-    /// way the URL bar writes them: after any query the URL already has and
-    /// before its `#fragment`.
+    /// The URL with the query, an API key or OAuth 2.0 token sent in the
+    /// query, added the way the URL bar writes them: after any query the URL
+    /// already has and before its `#fragment`.
     pub fn full_url(&self) -> String {
-        let api_key = match &self.auth {
+        let auth_query = match &self.auth {
             Auth::ApiKey {
                 name,
                 value,
                 location: ApiKeyLocation::Query,
-            } if !name.is_empty() => Some((name, value)),
+            } if !name.is_empty() => Some((name.as_str(), value.as_str())),
+            Auth::OAuth2(oauth)
+                if oauth.placement == TokenPlacement::Url
+                    && !oauth.token.access_token.is_empty() =>
+            {
+                let param = if oauth.token_param.is_empty() {
+                    "access_token"
+                } else {
+                    oauth.token_param.as_str()
+                };
+                Some((param, oauth.token.access_token.as_str()))
+            }
             _ => None,
         };
         let (base, fragment) = split_fragment(&self.url);
         let mut url = base.to_owned();
         let mut has_query = base.contains('?');
-        for (key, value) in self.query.iter().map(|(k, v)| (k, v)).chain(api_key) {
+        for (key, value) in self
+            .query
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .chain(auth_query)
+        {
             if !has_query {
                 url.push('?');
                 has_query = true;
@@ -365,6 +382,35 @@ mod tests {
         let resolved = req.resolve(None);
         assert_eq!(resolved.url, "https://x.io/a");
         assert_eq!(resolved.full_url(), "https://x.io/a?key=a%20b");
+    }
+
+    #[test]
+    fn an_oauth2_token_can_go_in_the_query() {
+        let mut req = request();
+        req.url = "https://x.io/a?stale=1#top".into();
+        req.auth.active = AuthKind::OAuth2;
+        req.auth.oauth2.token.access_token = "a b".into();
+        req.auth.oauth2.placement = TokenPlacement::Url;
+        let resolved = req.resolve(None);
+        assert_eq!(resolved.url, "https://x.io/a#top");
+        assert_eq!(resolved.full_url(), "https://x.io/a?access_token=a%20b#top");
+
+        req.auth.oauth2.token_param = "token".into();
+        let resolved = req.resolve(None);
+        assert_eq!(resolved.full_url(), "https://x.io/a?token=a%20b#top");
+
+        req.auth.oauth2.placement = TokenPlacement::Header;
+        let resolved = req.resolve(None);
+        assert_eq!(
+            resolved.full_url(),
+            "https://x.io/a?stale=1#top",
+            "header placement leaves the URL alone"
+        );
+
+        req.auth.oauth2.placement = TokenPlacement::Url;
+        req.auth.oauth2.token.access_token.clear();
+        let resolved = req.resolve(None);
+        assert_eq!(resolved.full_url(), "https://x.io/a#top");
     }
 
     #[test]

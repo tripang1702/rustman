@@ -8,6 +8,11 @@ use iced::{Alignment, Element, Length, Padding};
 use crate::app::AppState;
 use crate::domain::request::AuthType;
 use crate::message::{FolderAuthDialogMsg, Message, SidebarMsg};
+use crate::ui::components::Surface;
+use crate::ui::components::auth_forms::{
+    self, AwsV4Form, AwsV4FormMsg, FormStyle, OAuth2Form, OAuth2FormMsg,
+};
+use crate::ui::components::scroll;
 use crate::ui::styles;
 use crate::ui::theme::{SPACE_MD, SPACE_XS, TEXT_CAPTION, TEXT_SM, Tokens};
 
@@ -60,6 +65,14 @@ const AUTH_TYPES: &[Choice] = &[
     Choice {
         id: "wsse",
         label: "WSSE",
+    },
+    Choice {
+        id: "oauth2",
+        label: "OAuth 2.0",
+    },
+    Choice {
+        id: "awsv4",
+        label: "AWS SigV4",
     },
 ];
 
@@ -181,6 +194,31 @@ pub(in crate::ui::layout) fn folder_auth_dialog(state: &AppState) -> Element<'_,
         ]
         .spacing(6)
         .into(),
+        AuthType::OAuth2 => scroll::vertical(
+            t,
+            auth_forms::oauth2_form(
+                FormStyle {
+                    tokens: t,
+                    label_color: t.on_raised.text_muted,
+                    hint_color: t.text_subtle,
+                    surface: Surface::Raised,
+                },
+                OAuth2Form::from_collection(auth),
+                folder_oauth2_message,
+            ),
+        )
+        .height(Length::Fixed(360.0))
+        .into(),
+        AuthType::AwsV4 => auth_forms::aws_v4_form(
+            FormStyle {
+                tokens: t,
+                label_color: t.on_raised.text_muted,
+                hint_color: t.text_subtle,
+                surface: Surface::Raised,
+            },
+            AwsV4Form::from_collection(auth),
+            folder_aws_v4_message,
+        ),
         AuthType::Inherit => container(
             text("This folder defers to its parent folder, then the collection.")
                 .size(TEXT_SM)
@@ -251,4 +289,24 @@ fn labeled_input<'a>(
     .spacing(8)
     .align_y(Alignment::Center)
     .into()
+}
+
+fn folder_oauth2_message(msg: OAuth2FormMsg) -> Message {
+    use FolderAuthDialogMsg as F;
+    send(match msg {
+        OAuth2FormMsg::GrantChanged(v) => F::OAuth2GrantChanged(v),
+        OAuth2FormMsg::FieldChanged(field, v) => F::OAuth2FieldChanged(field, v),
+        OAuth2FormMsg::PlacementChanged(v) => F::OAuth2PlacementChanged(v),
+        OAuth2FormMsg::AutoFetchToggled => F::OAuth2AutoFetchToggled,
+        OAuth2FormMsg::AutoRefreshToggled => F::OAuth2AutoRefreshToggled,
+        OAuth2FormMsg::ExtraParams(a) => F::OAuth2ExtraParams(a),
+        OAuth2FormMsg::FetchToken => F::OAuth2FetchToken,
+        OAuth2FormMsg::ClearCache => F::OAuth2ClearCache,
+    })
+}
+
+fn folder_aws_v4_message(msg: AwsV4FormMsg) -> Message {
+    send(match msg {
+        AwsV4FormMsg::FieldChanged(field, v) => FolderAuthDialogMsg::AwsV4FieldChanged(field, v),
+    })
 }

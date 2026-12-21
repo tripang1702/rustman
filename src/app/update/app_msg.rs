@@ -316,6 +316,51 @@ pub(super) fn handle(state: &mut AppState, msg: AppMsg) -> Task<Message> {
                 state.chrome.revealed_variables.insert(id);
             }
         }
+        AppMsg::OAuth2TokenFetched { target, result } => match result {
+            Ok(token) => {
+                let applied = match target {
+                    crate::message::OAuth2TokenTarget::Request(tab_id) => {
+                        if let Some(tab) = state.tabs.get_mut(&tab_id) {
+                            tab.oauth2_access_token = token.access_token;
+                            if !token.refresh_token.is_empty() {
+                                tab.oauth2_refresh_token = token.refresh_token;
+                            }
+                            tab.oauth2_expires_at = token.expires_at;
+                            tab.modified = true;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    crate::message::OAuth2TokenTarget::Collection(id) => {
+                        if let Some(page) = state.collection_page.as_mut()
+                            && page.collection_id == id
+                        {
+                            crate::app::oauth2::store_oauth2_token(&mut page.draft.auth, token);
+                            page.dirty = true;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    crate::message::OAuth2TokenTarget::Folder(id) => {
+                        if let Some(dialog) = state.sidebar.folder_auth_dialog.as_mut()
+                            && dialog.id == id
+                        {
+                            crate::app::oauth2::store_oauth2_token(&mut dialog.auth, token);
+                            super::sidebar::folder_auth::persist(state);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if applied {
+                    state.status_message = Some("OAuth 2.0 access token fetched".to_owned());
+                }
+            }
+            Err(error) => state.status_message = Some(error),
+        },
         AppMsg::TabStripScrolled { offset, viewport, content } => {
             state.chrome.strip = crate::app::StripScroll { offset, viewport, content };
         }

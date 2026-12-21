@@ -50,13 +50,21 @@ fn answer(mut stream: TcpStream, heads: &Sender<String>) {
             break String::from_utf8_lossy(&raw[..end]).into_owned();
         }
     };
-    let status = if head.starts_with("GET /fail ") {
-        "500 Internal Server Error"
+    let (status, body) = if head.starts_with("GET /fail ") {
+        ("500 Internal Server Error", "ok")
+    } else if head.starts_with("POST /token ") {
+        (
+            "200 OK",
+            r#"{"access_token":"cli-token","expires_in":3600}"#,
+        )
     } else {
-        "200 OK"
+        ("200 OK", "ok")
     };
     heads.send(head).unwrap();
-    let reply = format!("HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+    let reply = format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
     stream.write_all(reply.as_bytes()).unwrap();
 }
 
@@ -702,4 +710,118 @@ fn inherited_auth_resolves_folder_first_then_collection() {
             .any(|w| w.contains("authorization: Bearer collection-token")),
         "collection auth applies at the root: {wire:?}"
     );
+}
+
+#[test]
+fn oauth2_auto_fetch_gets_a_token_before_the_request() {
+    use rustman_core::domain::request::{AuthType, OAuth2Grant};
+
+    let dir = TempDir::new("cli-oauth2");
+    let (base, server) = serve();
+    let (collection, mut requests) = collection();
+    let mut req = requests.remove(0);
+    req.id = "req-oauth".into();
+    req.name = "OAuth".into();
+    req.url = "{{base}}/resource".into();
+    req.headers.clear();
+    req.auth_type = AuthType::OAuth2;
+    req.oauth2_grant = OAuth2Grant::ClientCredentials;
+    req.oauth2_access_token_url = "{{base}}/token".into();
+    req.oauth2_client_id = "cli-id".into();
+    req.oauth2_client_secret = "cli-secret".into();
+    req.oauth2_auto_fetch = true;
+    let file = ImportedCollection {
+        collection,
+        requests: vec![req],
+        groups: Vec::new(),
+    };
+    let path = dir.path().join("oauth.json");
+    std::fs::write(
+        &path,
+        native_export(
+            &file,
+            ExportOptions {
+                include_secrets: true,
+            },
+        ),
+    )
+    .unwrap();
+
+    let output = cli(&[
+        "run",
+        &path.to_string_lossy(),
+        "--var",
+        &format!("base={base}"),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let wire = heads(&server);
+    assert_eq!(wire.len(), 2, "token POST then the request: {wire:?}");
+    assert!(
+        wire[0].starts_with("POST /token "),
+        "the token POST comes first: {}",
+        wire[0]
+    );
+    assert!(
+        wire[1].starts_with("GET /resource "),
+        "the request follows: {}",
+        wire[1]
+    );
+    assert!(
+        wire[1].contains("authorization: Bearer cli-token"),
+        "the fetched token is sent: {}",
+        wire[1]
+    );
+}
+
+#[test]
+fn aws_sigv4_signs_requests_from_the_cli() {
+    use rustman_core::domain::request::AuthType;
+
+    let dir = TempDir::new("cli-awsv4");
+    let (base, server) = serve();
+    let (collection, mut requests) = collection();
+    let mut req = requests.remove(0);
+    req.id = "req-aws".into();
+    req.name = "Signed".into();
+    req.url = "{{base}}/signed".into();
+    req.headers.clear();
+    req.auth_type = AuthType::AwsV4;
+    req.aws_access_key_id = "AKIAEXAMPLE".into();
+    req.aws_secret_access_key = "aws-secret".into();
+    req.aws_region = "us-east-1".into();
+    req.aws_service = "execute-api".into();
+    let file = ImportedCollection {
+        collection,
+        requests: vec![req],
+        groups: Vec::new(),
+    };
+    let path = dir.path().join("aws.json");
+    std::fs::write(
+        &path,
+        native_export(
+            &file,
+            ExportOptions {
+                include_secrets: true,
+            },
+        ),
+    )
+    .unwrap();
+
+    let output = cli(&[
+        "run",
+        &path.to_string_lossy(),
+        "--var",
+        &format!("base={base}"),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let wire = heads(&server);
+    assert_eq!(wire.len(), 1);
+    let lower = wire[0].to_ascii_lowercase();
+    assert!(
+        lower.contains("authorization: aws4-hmac-sha256 credential=akiaexample/",),
+        "{}",
+        wire[0]
+    );
+    assert!(lower.contains("x-amz-date: "), "{}", wire[0]);
+    assert!(lower.contains("x-amz-content-sha256: "), "{}", wire[0]);
 }
