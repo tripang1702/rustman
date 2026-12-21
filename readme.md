@@ -68,6 +68,7 @@ The app makes no network call you didn't ask for. The one you can turn on is the
 - **Auth.** Bearer, Basic, API key (header or query), Cookie, and JWT (HS256).
 - **Bodies.** JSON, Text, GraphQL (query and variables), and forms. A form goes out URL-encoded, or as multipart once a field holds a file; the file gets a Content-Type guessed from its extension. A text body is sent as `text/plain` unless you set a `Content-Type`.
 - **Environment variables.** `{{variable}}` from the active environment works in the URL, params, headers, auth fields, form fields, the body and WebSocket URLs. The URL bar shows the expanded URL under the field.
+- **Collection runner.** Run a collection from the title bar or a collection's menu with a request checklist, environment, iterations, CSV/JSON data rows, tag filters, parallel concurrency, pause/stop, live per-iteration results and request/response detail, and JSON, JUnit or HTML reports. `rustman-cli run` uses the same runner.
 - **WebSocket.** Type a `ws://` or `wss://` URL and the panel switches to WebSocket mode. Binary frames show as size and hex, and the message list keeps the newest 1,000.
 - **Code editor.** Syntax highlighting and line numbers for the request body and the response, with full text selection.
 - **Scripting.** Pre-request and test scripts in a small language written in Rust. See [Scripting](#scripting).

@@ -14,6 +14,7 @@ pub enum Message {
     Import(ImportMsg),
     App(AppMsg),
     Collection(CollectionMsg),
+    Runner(RunnerMsg),
     Settings(SettingsMsg),
     Layout(LayoutMsg),
     Window(WindowMsg),
@@ -32,6 +33,7 @@ pub enum Message {
 pub enum FolderDialogMsg {
     Opened,
     NameChanged(String),
+    TagsChanged(String),
     /// A collection or folder id.
     ParentSelected(String),
     NewCollectionToggled,
@@ -213,6 +215,7 @@ pub enum FolderAuthDialogMsg {
     OAuth2FetchToken,
     OAuth2ClearCache,
     AwsV4FieldChanged(AwsV4Field, String),
+    TagsChanged(String),
     Closed,
 }
 
@@ -245,6 +248,7 @@ pub enum SidebarPanel {
 pub enum CollectionMsg {
     TabSelected(crate::state::collection_page::CollectionTab),
     SettingsTabSelected(crate::state::collection_page::CollectionSettingsTab),
+    TagsChanged(String),
     Saved,
     Closed,
     // Headers
@@ -490,6 +494,7 @@ pub enum RequestMsg {
     // Settings (per-request)
     TimeoutChanged(String),
     FollowRedirectsToggled,
+    TagsChanged(String),
     MaxRedirectsChanged(String),
     EncodeUrlToggled,
     // WebSocket
@@ -914,6 +919,47 @@ pub enum RefreshMsg {
     /// Replace the collection with what was fetched.
     Confirmed,
     Closed,
+}
+
+// ── Collection runner ─────────────────────────────────────────────────────────
+
+/// The collection runner dialog and its background run.
+#[derive(Debug, Clone)]
+pub enum RunnerMsg {
+    /// Open the runner on the active tab's collection, or the first one.
+    Open,
+    /// Open the runner on a specific collection (the tree row's menu).
+    OpenCollection(String),
+    /// Close the dialog, or stop the running collection first.
+    Closed,
+    CollectionChanged(String),
+    RequestToggled(String),
+    /// `None` selects "No environment".
+    EnvironmentChanged(Option<String>),
+    IterationsChanged(String),
+    PickDataFile,
+    /// `None` when the file picker was cancelled.
+    DataFilePicked(Option<Result<(std::path::PathBuf, Vec<rustman_core::runner::DataRow>), String>>),
+    DataFileCleared,
+    TagsChanged(String),
+    ExcludeTagsChanged(String),
+    ParallelToggled,
+    ConcurrencyChanged(String),
+    Run,
+    Pause,
+    Resume,
+    Stop,
+    Progress {
+        generation: u64,
+        outcome: Box<rustman_core::runner::RequestOutcome>,
+    },
+    Finished {
+        generation: u64,
+        outcome: Result<crate::state::runner::RunnerFinished, String>,
+    },
+    OutcomeSelected(usize),
+    SaveReport(crate::state::runner::ReportFormat),
+    ReportSaved(Result<String, String>),
 }
 
 // ── App-level ─────────────────────────────────────────────────────────────────

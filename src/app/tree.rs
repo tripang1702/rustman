@@ -470,6 +470,7 @@ mod drop_tests {
             source: None,
             variables: Vec::new(),
             settings: None,
+            tags: Vec::new(),
         }
     }
 
@@ -482,6 +483,7 @@ mod drop_tests {
             sort_order: order,
             variables: Vec::new(),
             auth: None,
+            tags: Vec::new(),
         }
     }
 

@@ -27,7 +27,7 @@ pub(super) fn handle(state: &mut AppState, msg: SidebarMsg) -> Task<Message> {
         SidebarMsg::NewGroupIn {
             parent_id,
             parent_is_collection,
-        } => new_group(state, &parent_id, parent_is_collection, NEW_FOLDER),
+        } => new_group(state, &parent_id, parent_is_collection, NEW_FOLDER, Vec::new()),
         SidebarMsg::CloneRequest { id, collection_id } => return clone_request(state, &id, &collection_id),
         SidebarMsg::RenameStarted(target) => return start_rename(state, target),
         SidebarMsg::RenameEdited(name) => {
@@ -189,6 +189,7 @@ pub(in crate::app::update) fn new_collection(state: &mut AppState, name: &str) -
         source: None,
         variables: Vec::new(),
         settings: None,
+        tags: Vec::new(),
     };
     state.write(vec![Change::PutCollection(collection.clone())]);
     let id = collection.id.clone();
@@ -216,9 +217,16 @@ fn new_request(state: &mut AppState, parent_id: &str, parent_is_collection: bool
     state.requests.entry(collection_id).or_default().push(request);
 }
 
-pub(super) fn new_group(state: &mut AppState, parent_id: &str, parent_is_collection: bool, name: &str) {
+pub(super) fn new_group(
+    state: &mut AppState,
+    parent_id: &str,
+    parent_is_collection: bool,
+    name: &str,
+    tags: Vec<String>,
+) {
     let order = workspace::next_group_order(&state.groups, parent_id, parent_is_collection);
-    let group = Group::new(parent_id.to_owned(), parent_is_collection, name.to_owned(), order);
+    let mut group = Group::new(parent_id.to_owned(), parent_is_collection, name.to_owned(), order);
+    group.tags = tags;
     state.write(vec![Change::AddGroup(group.clone())]);
     state.groups.push(group);
     expand_to(state, parent_id, parent_is_collection);

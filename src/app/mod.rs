@@ -154,6 +154,8 @@ pub struct AppState {
     pub url_import: crate::state::source::UrlImport,
     /// The Refresh dialog of a collection imported from a URL.
     pub refresh: Option<crate::state::source::SourceRefresh>,
+    /// The collection runner dialog and the state of its last or running run.
+    pub runner: crate::state::runner::RunnerState,
     pub git_user_name: String,
     pub git_user_email: String,
     pub git_history_search: String,
@@ -240,6 +242,7 @@ impl AppState {
             || self.sidebar.confirm_delete.is_some()
             || self.sidebar.import_clash.is_some()
             || self.refresh.is_some()
+            || self.runner.open
             || self.curl_modal_open
             || self.import_dialog_open
             || self.settings_page.is_some()

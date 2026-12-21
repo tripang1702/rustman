@@ -724,6 +724,10 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
             tab.timeout_ms = parse_ms(&tab.timeout_text);
             tab.modified = true;
         }
+        RequestMsg::TagsChanged(v) => {
+            tab.tags_text = v;
+            tab.modified = true;
+        }
         RequestMsg::FollowRedirectsToggled => {
             // `None` (inherit the app's "follow") → off; off → inherit; a
             // pinned on → off.
@@ -1527,6 +1531,7 @@ fn edit_class(tab: &RequestTabState, msg: &RequestMsg) -> EditClass {
         M::FormValueEdited(id, m) if editor_message_edits_content(m) => {
             form(id).map_or(Skip, |_| Coalesce(K::FormValue(id.clone()), Keeps::Form))
         }
+        M::TagsChanged(v) => field(&tab.tags_text, v, K::Tags),
         M::TimeoutChanged(v) => {
             let parsed = parse_ms(v);
             if tab.timeout_text == *v {
@@ -1906,6 +1911,7 @@ mod curl_export_tests {
             source: None,
             variables: Vec::new(),
             settings: Some(Box::new(settings)),
+            tags: Vec::new(),
         }];
         (dir, state)
     }
@@ -3875,8 +3881,10 @@ mod bulk_edit_tests {
         let _ = handle(&mut state, RequestMsg::FollowRedirectsToggled);
         let _ = handle(&mut state, RequestMsg::FollowRedirectsToggled);
         let _ = handle(&mut state, RequestMsg::FollowRedirectsToggled);
+        let _ = handle(&mut state, RequestMsg::TagsChanged(" smoke , auth ".into()));
 
         let tab = state.tabs.active_tab();
+        assert_eq!(tab.tags_text, " smoke , auth ");
         assert_eq!(tab.timeout_ms, Some(5000));
         assert_eq!(tab.max_redirects, Some(3));
         assert_eq!(tab.encode_url, Some(true));
@@ -3888,6 +3896,7 @@ mod bulk_edit_tests {
         assert_eq!(model.max_redirects, Some(3));
         assert_eq!(model.encode_url, Some(true));
         assert_eq!(model.follow_redirects, Some(false));
+        assert_eq!(model.tags, ["smoke", "auth"]);
 
         // Clearing a field goes back to inheriting the app default.
         let _ = handle(&mut state, RequestMsg::TimeoutChanged(String::new()));
@@ -3908,8 +3917,10 @@ mod bulk_edit_tests {
         let _ = handle(&mut state, RequestMsg::MaxRedirectsChanged("4".into()));
         let _ = handle(&mut state, RequestMsg::EncodeUrlToggled);
         let _ = handle(&mut state, RequestMsg::FollowRedirectsToggled);
+        let _ = handle(&mut state, RequestMsg::TagsChanged("smoke, auth".into()));
 
         let snap = crate::state::tabs::TabSnapshot::from(state.tabs.active_tab());
+        assert_eq!(snap.tags, ["smoke", "auth"]);
         assert_eq!(snap.timeout_ms, Some(7000));
         assert_eq!(snap.max_redirects, Some(4));
         assert_eq!(snap.encode_url, Some(true));
@@ -3922,6 +3933,7 @@ mod bulk_edit_tests {
         assert_eq!(restored.max_redirects_text, "4");
         assert_eq!(restored.encode_url, Some(true));
         assert_eq!(restored.follow_redirects, Some(false));
+        assert_eq!(restored.tags_text, "smoke, auth");
     }
 }
 

@@ -78,11 +78,13 @@ fn apply(conn: &Connection, change: &Change) -> Result<(), DbError> {
         Change::SetCollectionSettings { id, settings } => {
             collections::set_settings(conn, id, settings.as_deref())
         }
+        Change::SetCollectionTags { id, tags } => collections::set_tags(conn, id, tags),
         Change::RenameCollection { id, name } => collections::rename(conn, id, name),
         Change::DeleteCollection { id } => collections::delete(conn, id),
         Change::AddGroup(group) => groups::insert(conn, group),
         Change::SetGroupVariables { id, variables } => groups::set_variables(conn, id, variables),
         Change::SetGroupAuth { id, auth } => groups::set_auth(conn, id, auth.as_ref()),
+        Change::SetGroupTags { id, tags } => groups::set_tags(conn, id, tags),
         Change::RenameGroup { id, name } => groups::rename(conn, id, name),
         Change::PlaceGroup {
             id,

@@ -69,6 +69,7 @@ fn collections_round_trip_in_creation_order() {
         source: None,
         variables: Vec::new(),
         settings: None,
+        tags: Vec::new(),
     };
     let older = Collection {
         id: "a".into(),
@@ -77,6 +78,7 @@ fn collections_round_trip_in_creation_order() {
         source: None,
         variables: Vec::new(),
         settings: None,
+        tags: Vec::new(),
     };
     create_collection(&conn, &newer).unwrap();
     create_collection(&conn, &older).unwrap();
@@ -847,4 +849,42 @@ fn opening_fails_when_the_data_dir_cannot_be_created() {
     std::fs::write(&blocked, "").unwrap();
     let err = open(&blocked.join("data")).unwrap_err();
     assert!(err.to_string().contains("cannot create"), "{err}");
+}
+
+#[test]
+fn a_pre_tags_database_gains_the_collection_tags_column_and_keeps_its_rows() {
+    let dir = TempDir::new("tags-migration");
+    let path = dir.path().join("rustman.db");
+    {
+        let conn = open(dir.path()).expect("fresh db");
+        create_collection(
+            &conn,
+            &Collection {
+                id: "old".into(),
+                name: "Old".into(),
+                created_at: 1,
+                source: None,
+                variables: Vec::new(),
+                settings: None,
+                tags: Vec::new(),
+            },
+        )
+        .unwrap();
+        conn.execute_batch("ALTER TABLE collections DROP COLUMN tags; PRAGMA user_version = 9;")
+            .unwrap();
+    }
+    assert!(path.is_file());
+    let conn = open(dir.path()).expect("migrates");
+    let collections = get_collections(&conn).unwrap();
+    assert_eq!(collections.len(), 1);
+    assert_eq!(collections[0].id, "old");
+    assert!(collections[0].tags.is_empty());
+    let tags_column: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('collections') WHERE name = 'tags'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tags_column, 1);
 }

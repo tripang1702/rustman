@@ -23,6 +23,9 @@ pub struct Group {
     /// `None` defers to the parent folder, then the collection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<CollectionAuth>,
+    /// Tags inherited by requests in this folder and below.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 impl Group {
@@ -41,6 +44,7 @@ impl Group {
             sort_order,
             variables: Vec::new(),
             auth: None,
+            tags: Vec::new(),
         }
     }
 }
@@ -83,6 +87,9 @@ pub struct ImportedGroup {
     /// Auth requests in this folder inherit when they choose `Inherit`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<CollectionAuth>,
+    /// Tags inherited by requests in this folder and below.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 impl From<&ImportedGroup> for Group {
@@ -96,6 +103,7 @@ impl From<&ImportedGroup> for Group {
             sort_order: g.sort_order,
             variables: g.variables.clone(),
             auth: g.auth.clone(),
+            tags: g.tags.clone(),
         }
     }
 }
@@ -197,6 +205,7 @@ fn subtree(
             groups: subtree(groups, requests, &g.id, false),
             variables: g.variables.clone(),
             auth: g.auth.clone(),
+            tags: g.tags.clone(),
         })
         .collect()
 }
@@ -230,6 +239,7 @@ mod tests {
             sort_order: order,
             variables: Vec::new(),
             auth: None,
+            tags: Vec::new(),
         }
     }
 
@@ -285,6 +295,7 @@ mod tests {
             source: None,
             variables: Vec::new(),
             settings: None,
+            tags: Vec::new(),
         };
         let tree = ImportedCollection::from_parts(collection, &groups, &requests);
 

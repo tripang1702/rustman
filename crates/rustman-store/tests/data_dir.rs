@@ -16,6 +16,7 @@ fn collection(id: &str) -> Collection {
         source: None,
         variables: Vec::new(),
         settings: None,
+        tags: Vec::new(),
     }
 }
 

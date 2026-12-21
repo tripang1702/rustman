@@ -54,6 +54,9 @@ pub fn view<'a>(tab: &'a RequestTabState, t: &'a Tokens) -> Element<'a, Message>
         Message::Request(RequestMsg::EncodeUrlToggled),
     );
 
+    let tags = input(t, "smoke, auth", &tab.tags_text, 240.0)
+        .on_input(|v| Message::Request(RequestMsg::TagsChanged(v)));
+
     let rows = column![
         text(HELP).size(TEXT_CAPTION).color(t.text_muted),
         setting_row(t, "Timeout (ms)", timeout_hint, control(timeout)),
@@ -69,6 +72,13 @@ pub fn view<'a>(tab: &'a RequestTabState, t: &'a Tokens) -> Element<'a, Message>
             "Encode URL",
             "Percent-encode the path and query before sending, as typed in the URL bar.".to_owned(),
             control(encode),
+        ),
+        setting_row(
+            t,
+            "Tags",
+            "Comma-separated. The collection runner filters on these; collection and folder tags are inherited."
+                .to_owned(),
+            control(tags),
         ),
     ]
     .spacing(SPACE_XL)

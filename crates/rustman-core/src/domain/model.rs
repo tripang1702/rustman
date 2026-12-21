@@ -47,6 +47,8 @@ pub struct Request {
     pub encode_url: Option<bool>,
     /// Variables that apply to this request only.
     pub request_vars: Vec<crate::domain::environment::EnvVariable>,
+    /// Tags on the request; carried so saving from a tab keeps them.
+    pub tags: Vec<String>,
 }
 
 /// The pre-request and test scripts.
@@ -866,6 +868,7 @@ impl From<SavedRequest> for Request {
             max_redirects: r.max_redirects,
             encode_url: r.encode_url,
             request_vars: r.request_vars,
+            tags: r.tags,
         }
     }
 }
@@ -944,6 +947,7 @@ impl From<Request> for SavedRequest {
             max_redirects: r.max_redirects,
             encode_url: r.encode_url,
             request_vars: r.request_vars,
+            tags: r.tags,
         }
     }
 }
@@ -1046,6 +1050,8 @@ struct SavedRequestRef<'a> {
     encode_url: Option<bool>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     request_vars: &'a [crate::domain::environment::EnvVariable],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    tags: &'a [String],
 }
 
 fn is_empty_str(s: &&str) -> bool {
@@ -1131,6 +1137,7 @@ impl Serialize for Request {
             max_redirects: self.max_redirects,
             encode_url: self.encode_url,
             request_vars: &self.request_vars,
+            tags: &self.tags,
         }
         .serialize(serializer)
     }

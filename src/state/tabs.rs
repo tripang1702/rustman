@@ -348,6 +348,9 @@ pub struct RequestTabState {
     /// Variables saved with this request (request scope). Edited from the
     /// saved request; carried so a send resolves them.
     pub request_vars: Vec<rustman_core::domain::environment::EnvVariable>,
+    /// Runner tags as typed, comma-separated; parsed when the request is
+    /// built for saving or sending.
+    pub tags_text: String,
     /// The folder the saved request sits in, for folder-scope variables.
     pub saved_group_id: Option<String>,
     /// Variable autocomplete popup, transient (not persisted).
@@ -389,6 +392,7 @@ pub enum EditKind {
     Body,
     Timeout,
     MaxRedirects,
+    Tags,
     /// A request-scoped variable row's field, by the row's id.
     VarKey(String),
     VarValue(String),
@@ -465,6 +469,7 @@ pub struct EditSnapshot {
     max_redirects_text: String,
     encode_url: Option<bool>,
     request_vars: Vec<rustman_core::domain::environment::EnvVariable>,
+    tags_text: String,
 }
 
 impl EditSnapshot {
@@ -517,6 +522,7 @@ impl EditSnapshot {
             &self.aws_region,
             &self.aws_service,
             &self.aws_profile_name,
+            &self.tags_text,
         ];
         let form = self.form_fields.as_ref().map_or(0, |form| {
             form.iter()
@@ -663,6 +669,7 @@ impl RequestTabState {
                 .filter(|v| !v.key.trim().is_empty())
                 .cloned()
                 .collect(),
+            tags: rustman_core::runner::parse_tag_list(&self.tags_text),
         }
     }
 
@@ -814,6 +821,7 @@ impl RequestTabState {
             max_redirects_text: String::new(),
             encode_url: None,
             request_vars: Vec::new(),
+            tags_text: String::new(),
             saved_group_id: None,
             completion: None,
             last_edit_field: None,
@@ -891,6 +899,7 @@ impl RequestTabState {
             max_redirects_text: self.max_redirects_text.clone(),
             encode_url: self.encode_url,
             request_vars: self.request_vars.clone(),
+            tags_text: self.tags_text.clone(),
         }
     }
 
@@ -986,6 +995,7 @@ impl RequestTabState {
             max_redirects_text: replace(&mut self.max_redirects_text, s.max_redirects_text),
             encode_url: replace(&mut self.encode_url, s.encode_url),
             request_vars: replace(&mut self.request_vars, s.request_vars),
+            tags_text: replace(&mut self.tags_text, s.tags_text),
         };
         self.url_editor = text_editor::Content::with_text(&self.url);
         self.refresh_body_json_error();
@@ -1407,6 +1417,7 @@ impl RequestTabState {
             max_redirects_text: req.max_redirects.map(|v| v.to_string()).unwrap_or_default(),
             encode_url: req.encode_url,
             request_vars: req.request_vars.clone(),
+            tags_text: req.tags.join(", "),
             saved_group_id: req.group_id.clone(),
             saved_as: Some((req.collection_id.clone(), req.id.clone())),
             ..Self::from_parts(EditorText {
@@ -1519,6 +1530,7 @@ impl RequestTabState {
             max_redirects_text: snap.max_redirects.map(|v| v.to_string()).unwrap_or_default(),
             encode_url: snap.encode_url,
             request_vars: snap.request_vars,
+            tags_text: snap.tags.join(", "),
             saved_group_id: snap.saved_group_id,
             saved_as: snap.saved_as,
             active_request_tab: snap.active_request_tab,
@@ -2086,6 +2098,8 @@ pub struct TabSnapshot {
     pub saved_group_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub request_vars: Vec<rustman_core::domain::environment::EnvVariable>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 fn default_jwt_algo() -> String {
@@ -2172,6 +2186,7 @@ impl From<&RequestTabState> for TabSnapshot {
             encode_url: t.encode_url,
             saved_group_id: t.saved_group_id.clone(),
             request_vars: t.request_vars.clone(),
+            tags: rustman_core::runner::parse_tag_list(&t.tags_text),
         }
     }
 }

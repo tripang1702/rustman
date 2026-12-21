@@ -380,6 +380,21 @@ fn presets<'a>(page: &'a CollectionPageState, state: &'a AppState, t: &'a Tokens
                 |choice: EnvChoice| Message::Collection(CollectionMsg::PresetEnvironmentChanged(choice.value)),
             ),
         ),
+        form_field(
+            t,
+            "Tags",
+            "Comma-separated. The collection runner filters on these; folders and requests inherit them.",
+            container(
+                input(
+                    t,
+                    "smoke, auth",
+                    &page.tags_text,
+                    false,
+                    |tags| Message::Collection(CollectionMsg::TagsChanged(tags)),
+                )
+            )
+            .width(FIELD_WIDTH),
+        ),
     ]
     .spacing(SPACE_XL)
     .into()

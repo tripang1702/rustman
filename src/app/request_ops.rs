@@ -455,6 +455,7 @@ mod tests {
                 EnvVariable::new("level".into(), "collection".into()),
                 EnvVariable::new("from_collection".into(), "yes".into()),
             ],
+            tags: Vec::new(),
         }];
         state.groups = vec![
             Group {
@@ -468,6 +469,7 @@ mod tests {
                     EnvVariable::new("from_folder".into(), "outer-folder".into()),
                 ],
                 auth: None,
+                tags: Vec::new(),
             },
             Group {
                 id: "inner".into(),
@@ -480,6 +482,7 @@ mod tests {
                     EnvVariable::new("from_folder".into(), "inner-folder".into()),
                 ],
                 auth: None,
+                tags: Vec::new(),
             },
         ];
         state.environments = vec![
@@ -573,6 +576,7 @@ mod tests {
             sort_order: 0,
             variables: Vec::new(),
             auth: None,
+            tags: Vec::new(),
         };
         state.groups = vec![group("a", "b"), group("b", "a")];
         let placement = Placement { collection_id: "c".into(), group_id: Some("a".into()), sort_order: 0 };
@@ -725,6 +729,7 @@ mod tests {
             source: None,
             variables: Vec::new(),
             settings: Some(Box::new(settings)),
+            tags: Vec::new(),
         }];
         let tab = state.tabs.active_tab_mut();
         tab.url = url;

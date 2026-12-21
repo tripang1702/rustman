@@ -164,6 +164,7 @@ mod tests {
                 source: None,
                 variables: Vec::new(),
                 settings: None,
+                tags: Vec::new(),
             });
             for r in 0..count / 10 {
                 let mut request = SavedRequest::new_in(cid.clone(), format!("Request {r} of {c}"));

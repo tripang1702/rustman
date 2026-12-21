@@ -68,6 +68,20 @@ pub(crate) fn subscription(state: &AppState) -> Subscription<Message> {
     // `update::shift_click_extends_selection`.
     let mut all = vec![kbd, event::listen_with(modifier_changes)];
 
+    // A running collection run streams each completed request as it lands so
+    // the dialog fills its table while the run is still going.
+    if state.runner.is_active()
+        && let Some(receiver) = state.runner.receiver.clone()
+    {
+        all.push(Subscription::run_with(
+            RunnerConn {
+                generation: state.runner.generation,
+                receiver,
+            },
+            runner_stream,
+        ));
+    }
+
     // Autosave only while there is actually something new to save.
     //
     // This timer used to run unconditionally and `persist_session` re-serialised
@@ -231,6 +245,41 @@ fn sse_stream(conn: &SseConn) -> impl iced::futures::Stream<Item = Message> + us
             let _ = output
                 .send(Message::Sse(SseMsg::Closed { tab_id, generation }))
                 .await;
+        },
+    )
+}
+
+/// Identity + input for the collection runner's progress stream, keyed by the
+/// run generation so every run gets a fresh subscription.
+struct RunnerConn {
+    generation: u64,
+    receiver: crate::state::runner::RunnerReceiver,
+}
+
+impl std::hash::Hash for RunnerConn {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.generation.hash(state);
+    }
+}
+
+fn runner_stream(conn: &RunnerConn) -> impl iced::futures::Stream<Item = Message> + use<> {
+    let generation = conn.generation;
+    let receiver = conn.receiver.clone();
+    iced::stream::channel(
+        256,
+        move |mut output: iced::futures::channel::mpsc::Sender<Message>| async move {
+            let Some(mut outcomes) = receiver.lock().ok().and_then(|mut slot| slot.take()) else {
+                return;
+            };
+            while let Some(outcome) = outcomes.recv().await {
+                let message = Message::Runner(crate::message::RunnerMsg::Progress {
+                    generation,
+                    outcome: Box::new(outcome),
+                });
+                if output.send(message).await.is_err() {
+                    return;
+                }
+            }
         },
     )
 }

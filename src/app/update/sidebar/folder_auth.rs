@@ -31,7 +31,11 @@ fn open(state: &mut AppState, id: String) {
         if group.auth.is_none() {
             auth.auth_type = AuthType::Inherit;
         }
-        state.sidebar.folder_auth_dialog = Some(FolderAuthDialog { id, auth });
+        state.sidebar.folder_auth_dialog = Some(FolderAuthDialog {
+            id,
+            auth,
+            tags: group.tags.join(", "),
+        });
     }
 }
 
@@ -168,6 +172,7 @@ fn dialog(state: &mut AppState, msg: FolderAuthDialogMsg) -> Task<Message> {
                 FolderAuthDialogMsg::AwsV4FieldChanged(field, v) => {
                     crate::app::oauth2::apply_aws_v4_field(&mut dialog.auth, field, v);
                 }
+                FolderAuthDialogMsg::TagsChanged(v) => dialog.tags = v,
                 FolderAuthDialogMsg::OAuth2FetchToken
                 | FolderAuthDialogMsg::OAuth2ClearCache
                 | FolderAuthDialogMsg::Closed => {}
@@ -184,13 +189,21 @@ fn dialog(state: &mut AppState, msg: FolderAuthDialogMsg) -> Task<Message> {
 pub(crate) fn persist(state: &mut AppState) {
     let Some(dialog) = &state.sidebar.folder_auth_dialog else { return };
     let stored = (dialog.auth.auth_type != AuthType::Inherit).then(|| dialog.auth.clone());
+    let tags = rustman_core::runner::parse_tag_list(&dialog.tags);
     if let Some(group) = state.groups.iter_mut().find(|g| g.id == dialog.id) {
         group.auth = stored.clone();
+        group.tags = tags.clone();
     }
-    state.write(vec![Change::SetGroupAuth {
-        id: dialog.id.clone(),
-        auth: stored,
-    }]);
+    state.write(vec![
+        Change::SetGroupAuth {
+            id: dialog.id.clone(),
+            auth: stored,
+        },
+        Change::SetGroupTags {
+            id: dialog.id.clone(),
+            tags,
+        },
+    ]);
 }
 
 #[cfg(test)]
@@ -305,7 +318,10 @@ mod tests {
             );
         }
 
+        send(&mut state, FolderAuthDialogMsg::TagsChanged(" smoke , folder ".into()));
+
         let stored = state.groups[0].auth.clone().expect("folder auth stored");
+        assert_eq!(state.groups[0].tags, ["smoke", "folder"]);
         assert_eq!(stored.auth_type, AuthType::OAuth2);
         assert_eq!(stored.oauth2_grant, OAuth2Grant::Password);
         assert_eq!(stored.oauth2_client_id, "client-id");
@@ -336,6 +352,7 @@ mod tests {
         assert_eq!(auth.auth_type, AuthType::OAuth2);
         assert_eq!(auth.oauth2_client_id, "client-id");
         assert_eq!(auth.aws_secret_access_key, "aws-secret");
+        assert_eq!(reloaded.groups[0].tags, ["smoke", "folder"]);
     }
 
     #[test]

@@ -885,6 +885,27 @@ scripts do not run for skipped requests.
 
 **Bruno reference:** `testing/automate-test/*.md`, `bru-cli/run/*.md`.
 
+**Status (Dec 2026, mostly done).** The shared runner is in
+`rustman_core::runner` (`run_collection`, `RunPlan`, `RunControl`), used by
+both `rustman-cli run` and the app. It supports iterations, CSV/JSON data rows
+as per-iteration variables (CLI runtime `--var` still wins), parallel
+iterations with bounded concurrency and a cloned environment per iteration,
+tag filtering over inherited collection/folder/request tags, pause/resume/stop
+with cancellation, and JSON, JUnit and self-contained HTML reports
+(`report_*` helpers). CLI flags are added for all of these; tag editing lives
+in request Settings, collection Settings → Presets, and the folder settings
+dialog, with tags persisted additively on requests, collections and folders.
+The app has the collection runner dialog (top-bar icon and collection menu):
+request checklist, environment, iterations, data file, tags, parallel
+concurrency, live results, per-iteration request/response detail, save report,
+and environment changes applied and persisted when a run finishes; closing
+the window cancels an active run.
+
+**Deferred:** script-driven runner control (`set_next_request`,
+`skip_request`, `stop_execution`) and exposing the current row as
+`iterationData` to scripts. Both need the M4.2/7.4 engine effects and a
+`rustman-engine` tag bump; the loop has no hooks for them yet.
+
 ### 9.1 Current state
 
 - `rustman-cli run` (`crates/rustman-cli/src/main.rs`) already runs a

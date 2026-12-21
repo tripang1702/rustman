@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use rustman_core::domain::collection::{Collection, CollectionSettings, SavedRequest};
 use rustman_core::domain::environment::{AppEnvironment, EnvVariable};
-use rustman_core::domain::group::ImportedCollection;
+use rustman_core::domain::group::{Group, ImportedCollection};
 use rustman_core::domain::request::{HttpMethod, KeyValue};
 use rustman_core::store::{Change, SessionStore, WorkspaceStore};
 use rustman_formats::import::{ExportOptions, native_export};
@@ -90,6 +90,7 @@ fn collection() -> (Collection, Vec<SavedRequest>) {
         source: None,
         variables: Vec::new(),
         settings: None,
+        tags: Vec::new(),
     };
     let requests = vec![
         request(&collection, "Healthy", "/ok", 0),
@@ -299,6 +300,7 @@ fn scoped_workspace(dir: &TempDir, host: &str) {
             EnvVariable::new("over".into(), "folder".into()),
         ],
         auth: None,
+        tags: Vec::new(),
     };
     let env = |id: &str, name: &str, vars: Vec<EnvVariable>, parent: Option<&str>| AppEnvironment {
         id: id.into(),
@@ -916,4 +918,496 @@ fn aws_sigv4_signs_requests_from_the_cli() {
     );
     assert!(lower.contains("x-amz-date: "), "{}", wire[0]);
     assert!(lower.contains("x-amz-content-sha256: "), "{}", wire[0]);
+}
+
+fn write_collection(dir: &TempDir, name: &str, file: &ImportedCollection) -> String {
+    let path = dir.path().join(name);
+    std::fs::write(&path, native_export(file, ExportOptions::default())).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+#[test]
+fn csv_rows_drive_iterations_and_the_reports_carry_them() {
+    let dir = TempDir::new("cli-csv");
+    let (collection, _) = collection();
+    let mut item = request(&collection, "Item", "/items/{{id}}", 0);
+    item.headers = vec![header("X-Item", "{{name}}")];
+    let file = write_collection(
+        &dir,
+        "items.json",
+        &ImportedCollection {
+            collection,
+            requests: vec![item],
+            groups: Vec::new(),
+        },
+    );
+    let csv = dir.path().join("rows.csv");
+    std::fs::write(&csv, "id,name\n1,alpha\n2,\"beta,gamma\"\n").unwrap();
+    let (base, server) = serve();
+    let json_path = dir.path().join("report.json");
+    let output = cli(&[
+        "run",
+        &file,
+        "--csv-file-path",
+        &csv.to_string_lossy(),
+        "--var",
+        &format!("base={base}"),
+        "--json",
+        "--reporter-json",
+        &json_path.to_string_lossy(),
+    ]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let wire = heads(&server);
+    assert_eq!(wire.len(), 2, "{wire:?}");
+    assert!(wire[0].starts_with("GET /items/1 "), "{}", wire[0]);
+    assert!(wire[1].starts_with("GET /items/2 "), "{}", wire[1]);
+    assert!(
+        wire[0].to_ascii_lowercase().contains("x-item: alpha"),
+        "{}",
+        wire[0]
+    );
+    assert!(
+        wire[1].to_ascii_lowercase().contains("x-item: beta,gamma"),
+        "{}",
+        wire[1]
+    );
+
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["total"], 2);
+    assert_eq!(report["iterations"].as_array().unwrap().len(), 2);
+    assert_eq!(report["requests"][0]["iteration"], 1);
+    assert_eq!(report["requests"][0]["iteration_data"]["id"], "1");
+    assert_eq!(report["requests"][1]["iteration"], 2);
+    assert_eq!(
+        report["requests"][1]["iteration_data"]["name"],
+        "beta,gamma"
+    );
+    let file_report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&json_path).unwrap()).unwrap();
+    assert_eq!(file_report["iterations"][1]["iteration"], 2);
+    assert_eq!(file_report["requests"][1]["iteration_data"]["id"], "2");
+}
+
+#[test]
+fn iteration_count_repeats_and_cycles_data_rows() {
+    let dir = TempDir::new("cli-iterations");
+    let (collection, _) = collection();
+    let item = request(&collection, "Item", "/items/{{id}}", 0);
+    let file = write_collection(
+        &dir,
+        "items.json",
+        &ImportedCollection {
+            collection,
+            requests: vec![item],
+            groups: Vec::new(),
+        },
+    );
+    let csv = dir.path().join("rows.csv");
+    std::fs::write(&csv, "id\n1\n2\n").unwrap();
+    let (base, server) = serve();
+
+    let output = cli(&[
+        "run",
+        &file,
+        "--csv-file-path",
+        &csv.to_string_lossy(),
+        "--iteration-count",
+        "3",
+        "--json",
+        "--var",
+        &format!("base={base}"),
+    ]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let wire = heads(&server);
+    assert_eq!(wire.len(), 3, "{wire:?}");
+    for (head, id) in wire.iter().zip(["1", "2", "1"]) {
+        assert!(head.starts_with(&format!("GET /items/{id} ")), "{head}");
+    }
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let iterations: Vec<u64> = report["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["iteration"].as_u64().unwrap())
+        .collect();
+    assert_eq!(iterations, [1, 2, 3]);
+
+    // Without a data file, --iteration-count repeats the requests.
+    let output = cli(&[
+        "run",
+        &file,
+        "--request",
+        "Item",
+        "--iteration-count",
+        "2",
+        "--var",
+        &format!("base={base}"),
+        "--var",
+        "id=seven",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let wire = heads(&server);
+    assert_eq!(wire.len(), 2, "{wire:?}");
+    assert!(
+        wire.iter().all(|h| h.starts_with("GET /items/seven ")),
+        "{wire:?}"
+    );
+}
+
+#[test]
+fn json_data_rows_and_cli_vars_override_them() {
+    let dir = TempDir::new("cli-json-data");
+    let (collection, _) = collection();
+    let item = request(&collection, "Item", "/items/{{id}}?q={{q}}", 0);
+    let file = write_collection(
+        &dir,
+        "items.json",
+        &ImportedCollection {
+            collection,
+            requests: vec![item],
+            groups: Vec::new(),
+        },
+    );
+    let rows = dir.path().join("rows.json");
+    std::fs::write(&rows, r#"[{"id":"a","q":"one"},{"id":"b","q":"two"}]"#).unwrap();
+    let (base, server) = serve();
+
+    let output = cli(&[
+        "run",
+        &file,
+        "--json-file-path",
+        &rows.to_string_lossy(),
+        "--var",
+        &format!("base={base}"),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let wire = heads(&server);
+    assert_eq!(wire.len(), 2, "{wire:?}");
+    assert!(wire[0].starts_with("GET /items/a?q=one "), "{}", wire[0]);
+    assert!(wire[1].starts_with("GET /items/b?q=two "), "{}", wire[1]);
+
+    let output = cli(&[
+        "run",
+        &file,
+        "--json-file-path",
+        &rows.to_string_lossy(),
+        "--var",
+        &format!("base={base}"),
+        "--var",
+        "id=cli",
+        "--request",
+        "Item",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let wire = heads(&server);
+    assert_eq!(wire.len(), 2, "{wire:?}");
+    assert!(
+        wire.iter().all(|h| h.starts_with("GET /items/cli?q=")),
+        "--var wins over the data row: {wire:?}"
+    );
+}
+
+#[test]
+fn tags_filter_inherited_collection_folder_and_request_tags() {
+    let dir = TempDir::new("cli-tags");
+    let (mut collection, requests) = collection();
+    collection.tags = vec!["base".into()];
+    let mut fast = requests[0].clone();
+    fast.name = "Fast".into();
+    fast.id = "fast".into();
+    fast.url = "{{base}}/fast".into();
+    fast.group_id = Some("grp-tagged".into());
+    fast.tags = vec!["fast".into()];
+    let mut slow = requests[1].clone();
+    slow.name = "Slow".into();
+    slow.id = "slow".into();
+    slow.url = "{{base}}/slow".into();
+    slow.tags = vec!["slow".into()];
+    let folder = Group {
+        id: "grp-tagged".into(),
+        parent_id: collection.id.clone(),
+        parent_is_collection: true,
+        name: "Tagged".into(),
+        sort_order: 0,
+        variables: Vec::new(),
+        auth: None,
+        tags: vec!["regression".into()],
+    };
+    let file = write_collection(
+        &dir,
+        "tagged.json",
+        &ImportedCollection::from_parts(collection, &[folder], &[fast, slow]),
+    );
+    let (base, server) = serve();
+
+    let output = cli(&[
+        "run",
+        &file,
+        "--tags",
+        "fast",
+        "--var",
+        &format!("base={base}"),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let wire = heads(&server);
+    assert_eq!(wire.len(), 1);
+    assert!(wire[0].starts_with("GET /fast "), "{}", wire[0]);
+
+    // The folder tag is inherited by the request inside it.
+    let output = cli(&[
+        "run",
+        &file,
+        "--tags",
+        "regression",
+        "--var",
+        &format!("base={base}"),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let wire = heads(&server);
+    assert_eq!(wire.len(), 1);
+    assert!(wire[0].starts_with("GET /fast "), "{}", wire[0]);
+
+    // Excluding the slow tag leaves only Fast.
+    let output = cli(&[
+        "run",
+        &file,
+        "--exclude-tags",
+        "slow",
+        "--var",
+        &format!("base={base}"),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let wire = heads(&server);
+    assert_eq!(wire.len(), 1);
+    assert!(wire[0].starts_with("GET /fast "), "{}", wire[0]);
+
+    let output = cli(&[
+        "run",
+        &file,
+        "--tags",
+        "nothing",
+        "--var",
+        &format!("base={base}"),
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("no requests match the tag filters"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn junit_and_html_reports_are_written() {
+    let dir = TempDir::new("cli-reports");
+    let file = collection_file(&dir);
+    let (base, server) = serve();
+    let junit = dir.path().join("report.xml");
+    let html = dir.path().join("report.html");
+
+    let output = cli(&[
+        "run",
+        &file,
+        "--var",
+        &format!("base={base}"),
+        "--reporter-junit",
+        &junit.to_string_lossy(),
+        "--reporter-html",
+        &html.to_string_lossy(),
+    ]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(heads(&server).len(), 2);
+    let xml = std::fs::read_to_string(&junit).unwrap();
+    assert!(
+        xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"),
+        "{xml}"
+    );
+    assert!(xml.contains("tests=\"2\" failures=\"1\""), "{xml}");
+    assert!(xml.contains("name=\"Healthy\""), "{xml}");
+    assert!(xml.contains("<failure message=\"HTTP 500\""), "{xml}");
+    let page = std::fs::read_to_string(&html).unwrap();
+    assert!(page.contains("<!DOCTYPE html>"), "{page}");
+    assert!(page.contains("<style>"), "styles are inline");
+    assert!(page.contains("Broken"), "{page}");
+    assert!(page.contains("HTTP 500"), "{page}");
+    assert!(!page.contains("<script"), "self-contained, no scripts");
+}
+
+#[test]
+fn parallel_runs_iterations_and_keeps_a_deterministic_report() {
+    let dir = TempDir::new("cli-parallel");
+    let file = collection_file(&dir);
+    let (base, server) = serve();
+    let json_path = dir.path().join("report.json");
+
+    let output = cli(&[
+        "run",
+        &file,
+        "--iteration-count",
+        "3",
+        "--parallel",
+        "--concurrency",
+        "2",
+        "--var",
+        &format!("base={base}"),
+        "--reporter-json",
+        &json_path.to_string_lossy(),
+        "--json",
+    ]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(heads(&server).len(), 6);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let order: Vec<(u64, &str)> = report["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["iteration"].as_u64().unwrap(),
+                r["name"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            (1, "Healthy"),
+            (1, "Broken"),
+            (2, "Healthy"),
+            (2, "Broken"),
+            (3, "Healthy"),
+            (3, "Broken"),
+        ]
+    );
+    let on_disk: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&json_path).unwrap()).unwrap();
+    assert_eq!(on_disk["total"], 6);
+    assert_eq!(on_disk["iterations"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn bad_data_files_and_report_paths_are_usage_errors() {
+    let dir = TempDir::new("cli-data-errors");
+    let file = collection_file(&dir);
+    let bad_csv = dir.path().join("bad.csv");
+    std::fs::write(&bad_csv, "a,b\n1,2,3\n").unwrap();
+    let output = cli(&["run", &file, "--csv-file-path", &bad_csv.to_string_lossy()]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("CSV row 2 has 3 fields"),
+        "{}",
+        stderr(&output)
+    );
+
+    let bad_json = dir.path().join("bad.json");
+    std::fs::write(&bad_json, r#"{"a":1}"#).unwrap();
+    let output = cli(&[
+        "run",
+        &file,
+        "--json-file-path",
+        &bad_json.to_string_lossy(),
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("JSON data must be an array of objects"),
+        "{}",
+        stderr(&output)
+    );
+
+    let empty = dir.path().join("empty.csv");
+    std::fs::write(&empty, "a,b\n").unwrap();
+    let output = cli(&["run", &file, "--csv-file-path", &empty.to_string_lossy()]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("has no data rows"),
+        "{}",
+        stderr(&output)
+    );
+
+    let output = cli(&["run", &file, "--csv-file-path", "/no/such/file.csv"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("cannot read /no/such/file.csv"),
+        "{}",
+        stderr(&output)
+    );
+
+    let (base, server) = serve();
+    let output = cli(&[
+        "run",
+        &file,
+        "--var",
+        &format!("base={base}"),
+        "--reporter-json",
+        "/no/such/dir/report.json",
+    ]);
+    heads(&server);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("cannot write /no/such/dir/report.json"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_collection_s_pre_and_post_request_scripts_run() {
+    use rustman_core::domain::collection::{CollectionScripts, CollectionSettings};
+
+    let dir = TempDir::new("cli-collection-scripts");
+    let (base, server) = serve();
+    let (mut collection, mut requests) = collection();
+    collection.settings = Some(Box::new(CollectionSettings {
+        scripts: CollectionScripts {
+            pre_request:
+                "set_env(\"token\", \"from-collection\")\nset_header(\"X-Collection\", \"yes\")"
+                    .into(),
+            ..CollectionScripts::default()
+        },
+        tests: "test(\"collection test\", response.status == 200)".into(),
+        ..CollectionSettings::default()
+    }));
+    let mut req = requests.remove(0);
+    req.name = "One".into();
+    req.url = "{{base}}/one".into();
+    req.headers.clear();
+    req.test_script = "test(\"status is 200\", response.status == 200)".into();
+    let file = write_collection(
+        &dir,
+        "scripted-collection.json",
+        &ImportedCollection {
+            collection,
+            requests: vec![req],
+            groups: Vec::new(),
+        },
+    );
+
+    let output = cli(&["run", &file, "--var", &format!("base={base}"), "--json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let wire = heads(&server);
+    assert_eq!(wire.len(), 1);
+    let lower = wire[0].to_ascii_lowercase();
+    assert!(
+        lower.contains("x-collection: yes"),
+        "collection pre-request sets a header: {}",
+        wire[0]
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let tests = report["requests"][0]["tests"].as_array().unwrap();
+    assert!(
+        tests
+            .iter()
+            .any(|t| t["name"] == "collection test" && t["passed"] == true),
+        "{tests:?}"
+    );
+    assert!(
+        tests
+            .iter()
+            .any(|t| t["name"] == "status is 200" && t["passed"] == true),
+        "{tests:?}"
+    );
 }

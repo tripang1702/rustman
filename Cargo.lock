@@ -4877,6 +4877,7 @@ name = "rustman-core"
 version = "0.4.1"
 dependencies = [
  "base64 0.23.0",
+ "futures-util",
  "hex",
  "hmac",
  "serde",

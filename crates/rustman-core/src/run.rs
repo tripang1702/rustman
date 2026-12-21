@@ -12,7 +12,10 @@ use crate::domain::headers::Headers;
 use crate::domain::model::{Request, Scripts};
 use crate::domain::resolved::ResolvedRequest;
 use crate::domain::response::{HttpResponse, Redirect};
-use crate::script::{ScriptHost, ScriptsOutcome, prepare_in, run_tests_in, with_env};
+use crate::script::{
+    CollectionResponseScripts, ScriptHost, ScriptsOutcome, prepare_with_collection_in,
+    run_tests_with_collection_in, with_env,
+};
 use crate::vars::VariableScope;
 
 /// Redirects followed before giving up, when a request doesn't set a limit.
@@ -224,13 +227,38 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
         &self,
         host: &impl ScriptHost,
         global: &Scripts,
+        request: Request,
+        scope: &VariableScope,
+        env: Option<&mut AppEnvironment>,
+    ) -> Run {
+        self.run_with_collection_in(
+            host,
+            global,
+            CollectionScripts::default(),
+            request,
+            scope,
+            env,
+        )
+        .await
+    }
+
+    /// [`Runner::run_in`] with the collection's scripts: its pre-request
+    /// script runs after the global pre-request script and before the
+    /// request's own, and its post-response script and tests run after the
+    /// global test script and before the request's own test script.
+    pub async fn run_with_collection_in(
+        &self,
+        host: &impl ScriptHost,
+        global: &Scripts,
+        collection: CollectionScripts<'_>,
         mut request: Request,
         scope: &VariableScope,
         mut env: Option<&mut AppEnvironment>,
     ) -> Run {
-        let pre_request = prepare_in(
+        let pre_request = prepare_with_collection_in(
             host,
             &global.pre_request,
+            collection.pre_request,
             &mut request,
             scope,
             env.as_deref_mut(),
@@ -262,7 +290,18 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
         let options = self.options_for(&request);
         let sent = request.resolve_in(&with_env(scope, env.as_deref()));
         let response = HttpResponse::from(self.execute_with(sent, options).await);
-        let tests = run_tests_in(host, &global.test, &request, &response, scope, env);
+        let tests = run_tests_with_collection_in(
+            host,
+            &global.test,
+            CollectionResponseScripts {
+                post_response: collection.post_response,
+                tests: collection.tests,
+            },
+            &request,
+            &response,
+            scope,
+            env,
+        );
         Run {
             request,
             url,
@@ -272,6 +311,14 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
             skipped: false,
         }
     }
+}
+
+/// The collection-level scripts a request runs around it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CollectionScripts<'a> {
+    pub pre_request: &'a str,
+    pub post_response: &'a str,
+    pub tests: &'a str,
 }
 
 /// A request run with its scripts.

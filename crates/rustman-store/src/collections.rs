@@ -8,13 +8,14 @@ use crate::rows::decode;
 
 pub(crate) fn all(conn: &Connection) -> Result<Vec<Collection>, DbError> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, created_at, source, variables, settings FROM collections ORDER BY created_at ASC",
+        "SELECT id, name, created_at, source, variables, settings, tags FROM collections ORDER BY created_at ASC",
     )?;
     let rows = stmt.query_map([], |r| {
         let id: String = r.get(0)?;
         let source: Option<String> = r.get(3)?;
         let variables: Option<String> = r.get(4)?;
         let settings: Option<String> = r.get(5)?;
+        let tags: Option<String> = r.get(6)?;
         Ok(Collection {
             source: source.and_then(|json| decode(&json, "source of collection", &id)),
             variables: variables
@@ -23,6 +24,9 @@ pub(crate) fn all(conn: &Connection) -> Result<Vec<Collection>, DbError> {
             settings: settings
                 .and_then(|json| decode::<CollectionSettings>(&json, "settings of collection", &id))
                 .map(Box::new),
+            tags: tags
+                .and_then(|json| decode::<Vec<String>>(&json, "tags of collection", &id))
+                .unwrap_or_default(),
             id,
             name: r.get(1)?,
             created_at: r.get(2)?,
@@ -33,15 +37,16 @@ pub(crate) fn all(conn: &Connection) -> Result<Vec<Collection>, DbError> {
 
 pub(crate) fn insert(conn: &Connection, c: &Collection) -> Result<(), DbError> {
     conn.execute(
-        "INSERT INTO collections (id, name, created_at, source, variables, settings) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO collections (id, name, created_at, source, variables, settings, tags) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             c.id,
             c.name,
             c.created_at,
             source_json(c.source.as_ref())?,
             variables_json(&c.variables)?,
-            settings_json(c.settings.as_deref())?
+            settings_json(c.settings.as_deref())?,
+            tags_json(&c.tags)?
         ],
     )?;
     Ok(())
@@ -51,17 +56,19 @@ pub(crate) fn insert(conn: &Connection, c: &Collection) -> Result<(), DbError> {
 /// and variables.
 pub(crate) fn upsert(conn: &Connection, c: &Collection) -> Result<(), DbError> {
     conn.execute(
-        "INSERT INTO collections (id, name, created_at, source, variables, settings) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+        "INSERT INTO collections (id, name, created_at, source, variables, settings, tags) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
          ON CONFLICT(id) DO UPDATE SET name = excluded.name, source = excluded.source, \
-             variables = excluded.variables, settings = excluded.settings",
+             variables = excluded.variables, settings = excluded.settings, \
+             tags = excluded.tags",
         params![
             c.id,
             c.name,
             c.created_at,
             source_json(c.source.as_ref())?,
             variables_json(&c.variables)?,
-            settings_json(c.settings.as_deref())?
+            settings_json(c.settings.as_deref())?,
+            tags_json(&c.tags)?
         ],
     )?;
     Ok(())
@@ -83,6 +90,21 @@ fn settings_json(settings: Option<&CollectionSettings>) -> Result<Option<String>
         Some(s) if !s.is_empty() => Some(serde_json::to_string(s)?),
         _ => None,
     })
+}
+
+fn tags_json(tags: &[String]) -> Result<Option<String>, DbError> {
+    if tags.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::to_string(tags)?))
+}
+
+pub(crate) fn set_tags(conn: &Connection, id: &str, tags: &[String]) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE collections SET tags=?1 WHERE id=?2",
+        params![tags_json(tags)?, id],
+    )?;
+    Ok(())
 }
 
 pub(crate) fn set_variables(

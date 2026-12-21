@@ -234,8 +234,28 @@ pub(in crate::ui::layout) fn folder_auth_dialog(state: &AppState) -> Element<'_,
         .width(Length::Fill)
         .into(),
     };
-    let body = column![picker, Space::new().height(SPACE_XS), fields]
-        .spacing(SPACE_MD)
+    let tags = row![
+        field_label(t, "Tags"),
+        text_input("smoke, auth", &dialog.tags)
+            .on_input(|s| send(FolderAuthDialogMsg::TagsChanged(s)))
+            .size(TEXT_SM)
+            .padding([6, 10])
+            .width(Length::Fill),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let body = column![
+        picker,
+        Space::new().height(SPACE_XS),
+        fields,
+        Space::new().height(SPACE_MD),
+        tags,
+        hint(
+            t,
+            "Comma-separated; inherited by requests in this folder and used by the collection runner."
+        ),
+    ]
+    .spacing(SPACE_MD)
         .width(Length::Fill)
         .padding(Padding {
             top: SPACE_MD,
@@ -243,7 +263,7 @@ pub(in crate::ui::layout) fn folder_auth_dialog(state: &AppState) -> Element<'_,
         });
     Dialog {
         width: WIDTH,
-        title: title(t, format!("Auth · {name}")),
+        title: title(t, format!("Folder settings · {name}")),
         subtitle: None,
         body: body.into(),
         footer: vec![cancel(t, "Done", send(FolderAuthDialogMsg::Closed))],

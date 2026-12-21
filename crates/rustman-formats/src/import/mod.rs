@@ -182,6 +182,33 @@ mod native_tests {
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].collection.id, "c1");
     }
+
+    #[test]
+    fn tags_round_trip_through_native_export_and_import() {
+        use rustman_core::domain::group::Group;
+
+        let mut collection = Collection::new("Tagged".into());
+        collection.tags = vec!["collection".into()];
+        let group = Group {
+            id: "g1".into(),
+            parent_id: collection.id.clone(),
+            parent_is_collection: true,
+            name: "Folder".into(),
+            sort_order: 0,
+            variables: Vec::new(),
+            auth: None,
+            tags: vec!["folder".into()],
+        };
+        let mut request = SavedRequest::new_in(collection.id.clone(), "One".into());
+        request.group_id = Some("g1".into());
+        request.tags = vec!["request".into(), "fast".into()];
+        let file = ImportedCollection::from_parts(collection, &[group], &[request]);
+        let json = native_export(&file, ExportOptions::default());
+        let back = native_import(&json).expect("native import");
+        assert_eq!(back[0].collection.tags, ["collection"]);
+        assert_eq!(back[0].groups[0].tags, ["folder"]);
+        assert_eq!(back[0].groups[0].requests[0].tags, ["request", "fast"]);
+    }
 }
 
 #[cfg(test)]

@@ -318,6 +318,7 @@ mod tests {
             groups: Vec::new(),
             variables: Vec::new(),
             auth: None,
+            tags: Vec::new(),
         }
     }
 

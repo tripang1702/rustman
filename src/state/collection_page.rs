@@ -72,6 +72,8 @@ pub struct CollectionPageState {
     pub settings_tab: CollectionSettingsTab,
     pub draft: CollectionSettings,
     pub variables: Vec<EnvVariable>,
+    /// Runner tags as typed, comma-separated; saved with the collection.
+    pub tags_text: String,
     pub pre_request_editor: text_editor::Content,
     pub post_response_editor: text_editor::Content,
     pub tests_editor: text_editor::Content,
@@ -97,6 +99,7 @@ impl CollectionPageState {
             settings_tab: CollectionSettingsTab::default(),
             draft,
             variables: with_ids(collection.variables.clone()),
+            tags_text: collection.tags.join(", "),
             pre_request_editor,
             post_response_editor,
             tests_editor,

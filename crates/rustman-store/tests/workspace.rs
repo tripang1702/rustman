@@ -402,3 +402,66 @@ fn group_auth_round_trips_and_survives_variable_edits() {
         "variables survive clearing auth"
     );
 }
+
+#[test]
+fn collection_folder_and_request_tags_round_trip_and_set_changes() {
+    let mut store = store();
+    let sample = sample_collection();
+    store.apply(&added(&sample)).unwrap();
+    let ws = store.load_workspace().unwrap();
+    let group = ws.groups[0].clone();
+    let mut request = ws.requests[0].clone();
+    request.tags = vec!["request".into(), "shared".into()];
+
+    store
+        .apply(&[
+            Change::SetCollectionTags {
+                id: sample.collection.id.clone(),
+                tags: vec!["collection".into(), "shared".into()],
+            },
+            Change::SetGroupTags {
+                id: group.id.clone(),
+                tags: vec!["folder".into()],
+            },
+            Change::PutRequest(Box::new(request.clone())),
+        ])
+        .unwrap();
+
+    let ws = store.load_workspace().unwrap();
+    assert_eq!(ws.collections[0].tags, ["collection", "shared"]);
+    let stored_group = ws.groups.iter().find(|g| g.id == group.id).unwrap();
+    assert_eq!(stored_group.tags, ["folder"]);
+    assert_eq!(
+        stored_group.variables, group.variables,
+        "setting tags keeps folder variables"
+    );
+    assert_eq!(
+        stored_group.auth, group.auth,
+        "setting tags keeps folder auth"
+    );
+    let stored_request = ws.requests.iter().find(|r| r.id == request.id).unwrap();
+    assert_eq!(stored_request.tags, ["request", "shared"]);
+
+    store
+        .apply(&[
+            Change::SetCollectionTags {
+                id: sample.collection.id.clone(),
+                tags: Vec::new(),
+            },
+            Change::SetGroupTags {
+                id: group.id.clone(),
+                tags: Vec::new(),
+            },
+        ])
+        .unwrap();
+    let ws = store.load_workspace().unwrap();
+    assert!(ws.collections[0].tags.is_empty());
+    assert!(
+        ws.groups
+            .iter()
+            .find(|g| g.id == group.id)
+            .unwrap()
+            .tags
+            .is_empty()
+    );
+}

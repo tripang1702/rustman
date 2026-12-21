@@ -283,6 +283,7 @@ pub fn blank_request(id: &str, name: &str) -> SavedRequest {
         max_redirects: None,
         encode_url: None,
         request_vars: Vec::new(),
+        tags: Vec::new(),
     }
 }
 
@@ -386,6 +387,7 @@ pub fn full_saved_request() -> SavedRequest {
         max_redirects: None,
         encode_url: None,
         request_vars: Vec::new(),
+        tags: Vec::new(),
     }
 }
 
@@ -562,6 +564,7 @@ pub fn sample_collection() -> ImportedCollection {
             source: None,
             variables: Vec::new(),
             settings: None,
+            tags: Vec::new(),
         },
         requests: vec![root_first, root_second],
         groups: vec![
@@ -574,6 +577,7 @@ pub fn sample_collection() -> ImportedCollection {
                 requests: vec![catalog_req],
                 variables: Vec::new(),
                 auth: None,
+                tags: Vec::new(),
                 groups: vec![ImportedGroup {
                     id: "grp-products".into(),
                     parent_id: "grp-catalog".into(),
@@ -584,6 +588,7 @@ pub fn sample_collection() -> ImportedCollection {
                     groups: Vec::new(),
                     variables: Vec::new(),
                     auth: None,
+                    tags: Vec::new(),
                 }],
             },
             ImportedGroup {
@@ -596,6 +601,7 @@ pub fn sample_collection() -> ImportedCollection {
                 groups: Vec::new(),
                 variables: Vec::new(),
                 auth: None,
+                tags: Vec::new(),
             },
         ],
     }
@@ -613,6 +619,7 @@ pub fn second_collection() -> ImportedCollection {
             source: None,
             variables: Vec::new(),
             settings: None,
+            tags: Vec::new(),
         },
         requests: vec![req],
         groups: Vec::new(),

@@ -189,6 +189,8 @@ pub struct SaveDialog {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FolderDialog {
     pub name: String,
+    /// Runner tags as typed, comma-separated.
+    pub tags: String,
     /// The picked collection or folder; nothing is guessed.
     pub parent: Option<String>,
     /// The name typed into the inline "New collection" row while it is open.
@@ -282,6 +284,8 @@ impl SidebarState {
 pub struct FolderAuthDialog {
     pub id: String,
     pub auth: CollectionAuth,
+    /// Runner tags as typed, comma-separated.
+    pub tags: String,
 }
 
 /// An open variables editor for a collection, folder or the workspace.

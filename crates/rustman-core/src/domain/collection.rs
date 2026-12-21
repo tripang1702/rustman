@@ -30,6 +30,10 @@ pub struct Collection {
     /// `None` means defaults; kept additive so existing files don't change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<Box<CollectionSettings>>,
+    /// Tags that apply to every request in the collection (inherited by
+    /// folders and requests, for the collection runner's tag filters).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// Everything configured on a collection's settings page.
@@ -512,6 +516,7 @@ impl Collection {
             source: None,
             variables: Vec::new(),
             settings: None,
+            tags: Vec::new(),
         }
     }
 
@@ -634,6 +639,10 @@ pub struct SavedRequest {
     /// Variables that apply to this request only (`{{name}}`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub request_vars: Vec<EnvVariable>,
+    /// Tags on the request itself; the runner also inherits folder and
+    /// collection tags.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 impl SavedRequest {
@@ -721,6 +730,7 @@ impl SavedRequest {
             max_redirects: None,
             encode_url: None,
             request_vars: Vec::new(),
+            tags: Vec::new(),
         }
     }
 }

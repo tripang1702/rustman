@@ -41,6 +41,13 @@
       "not_null": false,
       "default": null,
       "primary_key": false
+    },
+    {
+      "name": "tags",
+      "type": "TEXT",
+      "not_null": false,
+      "default": null,
+      "primary_key": false
     }
   ],
   "environments": [

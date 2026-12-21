@@ -20,6 +20,7 @@ const MIGRATIONS: &[Migration] = &[
     groups_data,
     global_variables,
     collection_settings,
+    collection_tags,
 ];
 
 /// Opens (creating if needed) `rustman.db` in `data_dir` and brings its
@@ -166,6 +167,11 @@ fn global_variables(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 /// A collection's settings (headers, auth, scripts, presets, …), as JSON.
 fn collection_settings(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     add_column(tx, "collections", "settings", "TEXT")
+}
+
+/// A collection's runner tags, as a JSON array of strings.
+fn collection_tags(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    add_column(tx, "collections", "tags", "TEXT")
 }
 
 /// Adds a column unless it is already there, which it is in databases that

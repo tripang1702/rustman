@@ -7,6 +7,7 @@ pub mod domain;
 pub mod dynamic;
 pub mod jwt;
 pub mod run;
+pub mod runner;
 pub mod script;
 pub mod secrets;
 pub mod store;

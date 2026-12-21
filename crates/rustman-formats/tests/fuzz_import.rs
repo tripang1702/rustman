@@ -964,6 +964,7 @@ fn random_collection(rng: &mut Rng) -> ImportedCollection {
         source: None,
         variables: Vec::new(),
         settings: None,
+        tags: Vec::new(),
     };
     let requests = (0..rng.below(4)).map(|i| random_request(rng, i)).collect();
     let groups = (0..rng.below(3))
@@ -979,6 +980,7 @@ fn random_collection(rng: &mut Rng) -> ImportedCollection {
             groups: Vec::new(),
             variables: Vec::new(),
             auth: None,
+            tags: Vec::new(),
         })
         .collect();
     ImportedCollection {

@@ -222,6 +222,7 @@ mod tests {
             source: None,
             variables: Vec::new(),
             settings: None,
+            tags: Vec::new(),
         }];
         let removed = HashMap::from([("c2".to_owned(), "Old API".to_owned())]);
         assert_eq!(change_label("c1.json", &collections, &removed), "Acme API");

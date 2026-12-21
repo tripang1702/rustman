@@ -178,6 +178,7 @@ pub fn full_tab() -> TabSnapshot {
         encode_url: r.encode_url,
         saved_group_id: r.group_id,
         request_vars: r.request_vars,
+        tags: r.tags,
     }
 }
 
@@ -246,6 +247,7 @@ pub fn scratch_tab() -> TabSnapshot {
         encode_url: None,
         saved_group_id: None,
         request_vars: Vec::new(),
+        tags: Vec::new(),
     }
 }
 

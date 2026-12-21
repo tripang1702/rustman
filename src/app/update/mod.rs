@@ -11,6 +11,7 @@ mod import;
 mod palette;
 mod request;
 mod response;
+mod runner;
 mod save_dialog;
 mod settings;
 mod sidebar;
@@ -157,6 +158,7 @@ pub(crate) fn marks_session_dirty(message: &Message) -> bool {
         // Sockets, SSE streams and their feeds are not part of the session.
         // The palette only changes something once a pick is confirmed.
         | Message::Collection(_)
+        | Message::Runner(_)
         | Message::WebSocket(_)
         | Message::Sse(_)
         | Message::Palette(
@@ -201,6 +203,7 @@ fn dispatch(state: &mut AppState, message: Message) -> Task<Message> {
         Message::Import(msg) => import::handle(state, msg),
         Message::App(msg) => app_msg::handle(state, msg),
         Message::Collection(msg) => collection::handle(state, msg),
+        Message::Runner(msg) => runner::handle(state, msg),
         Message::Settings(msg) => settings::handle(state, msg),
         Message::Layout(msg) => handle_layout(state, msg),
         Message::Window(msg) => window::handle(state, msg),

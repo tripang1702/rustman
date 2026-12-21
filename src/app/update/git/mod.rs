@@ -626,6 +626,7 @@ mod unsaved_tab_tests {
             source: None,
             variables: Vec::new(),
             settings: None,
+            tags: Vec::new(),
         };
         let mut req = SavedRequest::new_in("c".into(), "r1".into());
         req.id = "r1".into();

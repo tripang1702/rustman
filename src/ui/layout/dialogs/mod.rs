@@ -21,11 +21,13 @@ use crate::ui::theme::{
 
 mod folder_auth;
 mod locations;
+mod runner;
 mod source;
 mod variables;
 
 pub(super) use folder_auth::folder_auth_dialog;
 pub(super) use locations::{folder_dialog, save_dialog};
+pub(super) use runner::runner_dialog;
 pub(super) use source::refresh_dialog;
 pub(super) use variables::variables_dialog;
 

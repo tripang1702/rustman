@@ -2,6 +2,7 @@ pub mod collection_page;
 pub mod console;
 pub mod git;
 pub mod response_view;
+pub mod runner;
 pub mod session;
 pub mod sidebar;
 pub mod source;

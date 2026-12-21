@@ -49,6 +49,12 @@ pub(super) fn handle(state: &mut AppState, msg: CollectionMsg) -> Task<Message> 
                 page.settings_tab = tab;
             }
         }
+        CollectionMsg::TagsChanged(value) => {
+            if let Some(page) = state.collection_page.as_mut() {
+                page.tags_text = value;
+                page.dirty = true;
+            }
+        }
         CollectionMsg::Saved => return save(state),
         CollectionMsg::Closed => {
             state.collection_page = None;
@@ -546,6 +552,8 @@ fn save(state: &mut AppState) -> Task<Message> {
     settings.protobuf.import_paths.retain(|p| !p.path.trim().is_empty());
     let variables = clean_vars(std::mem::take(&mut page.variables));
     page.variables = variables.clone();
+    let tags = rustman_core::runner::parse_tag_list(&page.tags_text);
+    page.tags_text = tags.join(", ");
     page.draft = settings.clone();
     page.dirty = false;
     let id = page.collection_id.clone();
@@ -555,6 +563,7 @@ fn save(state: &mut AppState) -> Task<Message> {
         return Task::none();
     };
     collection.variables = variables.clone();
+    collection.tags = tags.clone();
     collection.settings = stored.clone();
     state.write(vec![
         Change::SetCollectionVariables {
@@ -562,9 +571,10 @@ fn save(state: &mut AppState) -> Task<Message> {
             variables,
         },
         Change::SetCollectionSettings {
-            id,
+            id: id.clone(),
             settings: stored,
         },
+        Change::SetCollectionTags { id, tags },
     ]);
     state.status_message = Some("Collection saved".to_owned());
     Task::none()
@@ -665,6 +675,7 @@ mod tests {
         send(&mut state, CollectionMsg::CertDisabledToggled(0));
         send(&mut state, CollectionMsg::HttpVersionChanged(crate::domain::collection::HttpVersionMode::Http2));
         send(&mut state, CollectionMsg::GraphqlVersionChanged(crate::domain::collection::HttpVersionMode::Http1));
+        send(&mut state, CollectionMsg::TagsChanged(" smoke , auth, ".into()));
 
         // Reopening the same collection keeps the draft until Save writes
         // every surface atomically.
@@ -677,6 +688,7 @@ mod tests {
         send(&mut state, CollectionMsg::Saved);
         assert!(!state.collection_page.as_ref().unwrap().dirty);
         assert!(state.collections[0].settings.is_some(), "saved atomically");
+        assert_eq!(state.collections[0].tags, ["smoke", "auth"]);
 
         let other_id = push_collection(&mut state, "Other");
         assert!(open_collection(&mut state, &other_id, None));
@@ -686,6 +698,7 @@ mod tests {
         drop(state);
         let reloaded = crate::app::boot::load(dir.path().to_path_buf());
         let collection = &reloaded.collections[0];
+        assert_eq!(collection.tags, ["smoke", "auth"]);
         assert_eq!(collection.variables.len(), 1);
         assert_eq!(
             (collection.variables[0].key.as_str(), collection.variables[0].value.as_str()),

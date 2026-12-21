@@ -43,6 +43,11 @@ pub enum Change {
         id: String,
         settings: Option<Box<CollectionSettings>>,
     },
+    /// Replaces a collection's runner tags.
+    SetCollectionTags {
+        id: String,
+        tags: Vec<String>,
+    },
     RenameCollection {
         id: String,
         name: String,
@@ -62,6 +67,11 @@ pub enum Change {
     SetGroupAuth {
         id: String,
         auth: Option<CollectionAuth>,
+    },
+    /// Replaces a folder's inherited runner tags.
+    SetGroupTags {
+        id: String,
+        tags: Vec<String>,
     },
     RenameGroup {
         id: String,

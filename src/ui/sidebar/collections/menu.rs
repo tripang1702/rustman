@@ -1,6 +1,8 @@
 use iced::Element;
 
-use crate::message::{FolderDialogMsg, ImportMsg, Message, RefreshMsg, RequestMsg, SidebarMsg};
+use crate::message::{
+    FolderDialogMsg, ImportMsg, Message, RefreshMsg, RequestMsg, RunnerMsg, SidebarMsg,
+};
 use crate::state::sidebar::{DeleteTarget, RenameTarget};
 use crate::ui::components::menu::{self, Entry, Item};
 use crate::ui::components::tooltip::shortcut;
@@ -28,6 +30,16 @@ pub fn row_menu(t: &'static Tokens, row: &Row) -> Element<'static, Message> {
             let parent_is_collection = matches!(row.kind, RowKind::Collection { .. });
             entries.push(new_request(id.clone(), parent_is_collection));
             entries.push(new_folder(id.clone(), parent_is_collection));
+            if parent_is_collection {
+                entries.push(
+                    Item::new(
+                        "Run collection",
+                        Message::Runner(RunnerMsg::OpenCollection(id.clone())),
+                    )
+                    .icon(icons::play())
+                    .into(),
+                );
+            }
             entries.push(Entry::Separator);
             let target = if parent_is_collection {
                 RenameTarget::Collection { id: id.clone() }
@@ -47,7 +59,7 @@ pub fn row_menu(t: &'static Tokens, row: &Row) -> Element<'static, Message> {
             );
             if !parent_is_collection {
                 entries.push(
-                    Item::new("Auth…", side(SidebarMsg::FolderAuthOpened(id.clone())))
+                    Item::new("Folder settings…", side(SidebarMsg::FolderAuthOpened(id.clone())))
                         .icon(icons::lock())
                         .into(),
                 );

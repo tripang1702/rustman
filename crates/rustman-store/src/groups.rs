@@ -17,6 +17,8 @@ struct GroupData {
     variables: Vec<EnvVariable>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     auth: Option<CollectionAuth>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tags: Vec<String>,
 }
 
 pub(crate) fn all(conn: &Connection) -> Result<Vec<Group>, DbError> {
@@ -34,6 +36,7 @@ pub(crate) fn all(conn: &Connection) -> Result<Vec<Group>, DbError> {
         Ok(Group {
             variables: data.variables,
             auth: data.auth,
+            tags: data.tags,
             id,
             parent_id: r.get(1)?,
             parent_is_collection: r.get(2)?,
@@ -54,7 +57,7 @@ pub(crate) fn insert(conn: &Connection, g: &Group) -> Result<(), DbError> {
             g.parent_is_collection,
             g.name,
             g.sort_order,
-            data_json(&g.variables, g.auth.as_ref())?
+            data_json(&g.variables, g.auth.as_ref(), &g.tags)?
         ],
     )?;
     Ok(())
@@ -63,13 +66,15 @@ pub(crate) fn insert(conn: &Connection, g: &Group) -> Result<(), DbError> {
 fn data_json(
     variables: &[EnvVariable],
     auth: Option<&CollectionAuth>,
+    tags: &[String],
 ) -> Result<Option<String>, DbError> {
-    if variables.is_empty() && auth.is_none() {
+    if variables.is_empty() && auth.is_none() && tags.is_empty() {
         return Ok(None);
     }
     Ok(Some(serde_json::to_string(&GroupData {
         variables: variables.to_vec(),
         auth: auth.cloned(),
+        tags: tags.to_vec(),
     })?))
 }
 
@@ -87,7 +92,10 @@ fn read_data(conn: &Connection, id: &str) -> Result<GroupData, DbError> {
 fn write_data(conn: &Connection, id: &str, data: &GroupData) -> Result<(), DbError> {
     conn.execute(
         "UPDATE groups SET data=?1 WHERE id=?2",
-        params![data_json(&data.variables, data.auth.as_ref())?, id],
+        params![
+            data_json(&data.variables, data.auth.as_ref(), &data.tags)?,
+            id
+        ],
     )?;
     Ok(())
 }
@@ -109,6 +117,12 @@ pub(crate) fn set_auth(
 ) -> Result<(), DbError> {
     let mut data = read_data(conn, id)?;
     data.auth = auth.cloned();
+    write_data(conn, id, &data)
+}
+
+pub(crate) fn set_tags(conn: &Connection, id: &str, tags: &[String]) -> Result<(), DbError> {
+    let mut data = read_data(conn, id)?;
+    data.tags = tags.to_vec();
     write_data(conn, id, &data)
 }
 

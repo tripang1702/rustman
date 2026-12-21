@@ -1,0 +1,1767 @@
+//! The shared collection runner: iterations, data-driven runs, tag filters,
+//! parallel execution, run control and reports. The CLI and the app both use
+//! this module so a run means the same thing in both places.
+//!
+//! Nothing here performs I/O or depends on a runtime: the caller reads data
+//! files, provides the [`HttpTransport`], [`ScriptHost`] and [`Runner`], and
+//! receives progress through a callback.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write as _;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll};
+
+use futures_util::StreamExt;
+use futures_util::future::Either;
+use futures_util::stream::FuturesUnordered;
+use futures_util::task::AtomicWaker;
+use serde::Serialize;
+
+use crate::domain::collection::{SavedRequest, merge_collection_headers};
+use crate::domain::environment::AppEnvironment;
+use crate::domain::group::ImportedCollection;
+use crate::domain::model::{Request, Scripts, resolve_auth_settings};
+use crate::domain::request::HttpMethod;
+use crate::domain::response::HttpResponse;
+use crate::run::{Clock, CollectionScripts, HttpTransport, Run, Runner};
+use crate::script::{ScriptHost, TestResult};
+use crate::secrets::redact_url;
+use crate::vars::VariableScope;
+
+/// One row of iteration variables (a CSV record or JSON object), in column
+/// order. Values are always strings: scripts and templates see them as text.
+pub type DataRow = BTreeMap<String, String>;
+
+/// Everything one collection run needs besides the transport and script host.
+#[derive(Debug, Clone)]
+pub struct RunPlan {
+    /// The collections the selected requests belong to (one per workspace
+    /// collection; a file import usually has one).
+    pub collections: Vec<ImportedCollection>,
+    /// The requests to run, in the order they should be sent. Requests with a
+    /// collection id not in `collections` fail individually.
+    pub requests: Vec<SavedRequest>,
+    /// The app's global scripts (or none for a collection file).
+    pub global_scripts: Scripts,
+    /// Workspace-wide variables (lowest file scope).
+    pub global_variables: BTreeMap<String, String>,
+    /// The workspace's environments, for the active environment's parent
+    /// chain.
+    pub all_environments: Vec<AppEnvironment>,
+    /// Runtime overrides from `--var` (and the app's ad-hoc values). These
+    /// win over iteration data.
+    pub runtime: BTreeMap<String, String>,
+    /// Requested iteration count. `None` means 1 without a data file, or one
+    /// iteration per data row with one.
+    pub iteration_count: Option<usize>,
+    /// Data rows. When non-empty they drive the iterations; an explicit
+    /// `iteration_count` limits or repeats them (rows cycle).
+    pub data: Vec<DataRow>,
+    /// Maximum iterations running at once. `1` runs sequentially, carrying
+    /// environment changes from one iteration to the next. `> 1` runs each
+    /// iteration against a clone of the starting environment and merges
+    /// changes back in iteration order.
+    pub concurrency: usize,
+    /// Only run requests whose effective tags include one of these. Empty
+    /// includes every request.
+    pub tags: Vec<String>,
+    /// Skip requests whose effective tags include any of these.
+    pub exclude_tags: Vec<String>,
+}
+
+impl Default for RunPlan {
+    fn default() -> Self {
+        Self {
+            collections: Vec::new(),
+            requests: Vec::new(),
+            global_scripts: Scripts::default(),
+            global_variables: BTreeMap::new(),
+            all_environments: Vec::new(),
+            runtime: BTreeMap::new(),
+            iteration_count: None,
+            data: Vec::new(),
+            concurrency: 1,
+            tags: Vec::new(),
+            exclude_tags: Vec::new(),
+        }
+    }
+}
+
+impl RunPlan {
+    /// How many iterations the plan runs.
+    pub fn iterations(&self) -> usize {
+        match self.iteration_count {
+            Some(count) => count.max(1),
+            None if self.data.is_empty() => 1,
+            None => self.data.len(),
+        }
+    }
+
+    /// The data row for the 1-based `iteration`, cycling when an explicit
+    /// iteration count runs past the rows.
+    pub fn data_for(&self, iteration: usize) -> DataRow {
+        if self.data.is_empty() {
+            return DataRow::new();
+        }
+        let index = iteration.saturating_sub(1) % self.data.len();
+        self.data[index].clone()
+    }
+
+    /// The requests that pass the tag filters, in plan order.
+    pub fn selected_requests(&self) -> Vec<&SavedRequest> {
+        self.requests
+            .iter()
+            .filter(|request| {
+                request_passes_tags(
+                    self.collection_for(request),
+                    request,
+                    &self.tags,
+                    &self.exclude_tags,
+                )
+            })
+            .collect()
+    }
+
+    fn collection_for(&self, request: &SavedRequest) -> Option<&ImportedCollection> {
+        self.collections
+            .iter()
+            .find(|c| c.collection.id == request.collection_id)
+    }
+}
+
+/// Pause/resume/cancel control for a run. The app toggles it from its message
+/// loop; the CLI leaves the no-op default.
+#[derive(Debug, Default)]
+pub struct RunControl {
+    paused: AtomicBool,
+    cancelled: AtomicBool,
+    waker: AtomicWaker,
+}
+
+impl RunControl {
+    /// A running, unpaused control.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Stops before starting further requests; in-flight requests finish.
+    pub fn pause(&self) {
+        self.paused.store(true, Ordering::SeqCst);
+    }
+
+    /// Continues after [`RunControl::pause`].
+    pub fn resume(&self) {
+        self.paused.store(false, Ordering::SeqCst);
+        self.waker.wake();
+    }
+
+    /// Stops the run, dropping in-flight request futures.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.waker.wake();
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Resolves once the control is neither paused nor cancelled.
+    pub async fn wait_until_runnable(&self) {
+        WaitUntilRunnable { control: self }.await;
+    }
+
+    /// Resolves when [`RunControl::cancel`] is called.
+    pub fn cancelled(&self) -> Cancelled<'_> {
+        Cancelled { control: self }
+    }
+}
+
+struct WaitUntilRunnable<'a> {
+    control: &'a RunControl,
+}
+
+impl Future for WaitUntilRunnable<'_> {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if !self.control.is_paused() || self.control.is_cancelled() {
+            return Poll::Ready(());
+        }
+        self.control.waker.register(cx.waker());
+        if !self.control.is_paused() || self.control.is_cancelled() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }
+}
+
+/// Future returned by [`RunControl::cancelled`].
+pub struct Cancelled<'a> {
+    control: &'a RunControl,
+}
+
+impl Future for Cancelled<'_> {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if self.control.is_cancelled() {
+            return Poll::Ready(());
+        }
+        self.control.waker.register(cx.waker());
+        if self.control.is_cancelled() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }
+}
+
+/// How one request went. This is both the report row and the app's detail
+/// item (the latter keeps the sent request and response).
+#[derive(Debug, Clone)]
+pub struct RequestOutcome {
+    /// 1-based iteration number.
+    pub iteration: usize,
+    /// The data row in effect for this iteration (empty without a data file).
+    pub iteration_data: DataRow,
+    pub request_id: String,
+    pub name: String,
+    pub method: HttpMethod,
+    /// The URL as sent, with credentials masked by [`redact_url`].
+    pub url: String,
+    /// `0` when no response came back.
+    pub status: u16,
+    pub duration_ms: u64,
+    pub size: usize,
+    /// Why nothing came back, or why a script didn't run to the end.
+    pub error: Option<String>,
+    pub tests: Vec<TestOutcome>,
+    pub passed: bool,
+    /// The request was not sent: collection runs skip SSE requests.
+    pub skipped: bool,
+    /// The request after its pre-request scripts, for the app's detail view.
+    pub request: Request,
+    /// The raw response, for the app's detail view; `None` when nothing came
+    /// back (or the request was skipped).
+    pub response: Option<HttpResponse>,
+}
+
+/// One test assertion's final result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TestOutcome {
+    pub name: String,
+    pub passed: bool,
+}
+
+impl RequestOutcome {
+    /// A request fails when nothing came back, a script failed, its status
+    /// is 400 or more, or one of its tests failed. Skipped requests pass.
+    pub fn from_run(iteration: usize, iteration_data: DataRow, run: Run) -> Self {
+        let Run {
+            request,
+            url,
+            pre_request,
+            response,
+            tests,
+            skipped,
+        } = run;
+        let error = response
+            .as_ref()
+            .and_then(|r| r.error.clone())
+            .or(pre_request.error)
+            .or(tests.error);
+        let status = response.as_ref().map_or(0, |r| r.status);
+        let duration_ms = response.as_ref().map_or(0, |r| r.duration_ms);
+        let size = response.as_ref().map_or(0, |r| r.body_size);
+        let test_outcomes: Vec<TestOutcome> = tests
+            .tests
+            .into_iter()
+            .map(|TestResult { name, passed }| TestOutcome { name, passed })
+            .collect();
+        let passed =
+            skipped || (error.is_none() && status < 400 && test_outcomes.iter().all(|t| t.passed));
+        Self {
+            iteration,
+            iteration_data,
+            request_id: request.id.as_str().to_owned(),
+            name: request.name.clone(),
+            method: request.method.clone(),
+            url: redact_url(&url),
+            status,
+            duration_ms,
+            size,
+            error,
+            tests: test_outcomes,
+            passed,
+            skipped,
+            request,
+            response,
+        }
+    }
+}
+
+/// One iteration's results, in request order.
+#[derive(Debug, Clone)]
+pub struct IterationReport {
+    /// 1-based iteration number.
+    pub iteration: usize,
+    /// The data row used, or empty without a data file.
+    pub data: DataRow,
+    pub outcomes: Vec<RequestOutcome>,
+}
+
+/// The whole run's results, in deterministic iteration-then-request order
+/// even when iterations ran in parallel.
+#[derive(Debug, Clone, Default)]
+pub struct RunReport {
+    pub iterations: Vec<IterationReport>,
+    /// The run was stopped with [`RunControl::cancel`]; results are partial.
+    pub cancelled: bool,
+    /// A script changed the environment during the run.
+    pub env_changed: bool,
+}
+
+impl RunReport {
+    /// Every request outcome, iteration-major and in request order.
+    pub fn outcomes(&self) -> impl Iterator<Item = &RequestOutcome> {
+        self.iterations.iter().flat_map(|i| i.outcomes.iter())
+    }
+
+    pub fn total(&self) -> usize {
+        self.outcomes().count()
+    }
+
+    pub fn failed(&self) -> usize {
+        self.outcomes().filter(|o| !o.passed).count()
+    }
+
+    pub fn skipped(&self) -> usize {
+        self.outcomes().filter(|o| o.skipped).count()
+    }
+
+    pub fn passed(&self) -> usize {
+        self.outcomes().filter(|o| o.passed).count()
+    }
+}
+
+/// Runs `plan` with `runner` and `host`, reporting each completed request to
+/// `progress`. `env` is updated by scripts; when present, parallel runs merge
+/// each iteration's changes back in iteration order.
+pub async fn run_collection<T, C, H, P>(
+    runner: &Runner<T, C>,
+    host: &H,
+    plan: &RunPlan,
+    env: Option<&mut AppEnvironment>,
+    control: &RunControl,
+    mut progress: P,
+) -> RunReport
+where
+    T: HttpTransport,
+    C: Clock,
+    H: ScriptHost,
+    P: FnMut(&RequestOutcome),
+{
+    let requests = plan.selected_requests();
+    let iterations = plan.iterations();
+    let concurrency = plan.concurrency.max(1);
+    let mut report = RunReport {
+        cancelled: control.is_cancelled(),
+        ..RunReport::default()
+    };
+    if requests.is_empty() || iterations == 0 {
+        return report;
+    }
+    if concurrency <= 1 || iterations == 1 {
+        run_sequential(
+            runner,
+            host,
+            plan,
+            &requests,
+            iterations,
+            env,
+            control,
+            &mut progress,
+            &mut report,
+        )
+        .await;
+    } else {
+        run_parallel(
+            runner,
+            host,
+            plan,
+            &requests,
+            iterations,
+            concurrency,
+            env,
+            control,
+            &mut progress,
+            &mut report,
+        )
+        .await;
+    }
+    report.cancelled |= control.is_cancelled();
+    report
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_sequential<T, C, H, P>(
+    runner: &Runner<T, C>,
+    host: &H,
+    plan: &RunPlan,
+    requests: &[&SavedRequest],
+    iterations: usize,
+    mut env: Option<&mut AppEnvironment>,
+    control: &RunControl,
+    progress: &mut P,
+    report: &mut RunReport,
+) where
+    T: HttpTransport,
+    C: Clock,
+    H: ScriptHost,
+    P: FnMut(&RequestOutcome),
+{
+    for iteration in 1..=iterations {
+        if control.is_cancelled() {
+            break;
+        }
+        let data = plan.data_for(iteration);
+        let runtime = iteration_runtime(&data, &plan.runtime);
+        let mut outcomes = Vec::with_capacity(requests.len());
+        for saved in requests {
+            control.wait_until_runnable().await;
+            if control.is_cancelled() {
+                break;
+            }
+            let completed = {
+                let work = run_request(
+                    runner,
+                    host,
+                    plan,
+                    saved,
+                    iteration,
+                    &data,
+                    &runtime,
+                    env.as_deref_mut(),
+                );
+                futures_util::pin_mut!(work);
+                let cancelled = control.cancelled();
+                futures_util::pin_mut!(cancelled);
+                match futures_util::future::select(work, cancelled).await {
+                    Either::Left((result, _)) => Some(result),
+                    Either::Right(((), _)) => None,
+                }
+            };
+            let Some((outcome, env_changed)) = completed else {
+                break;
+            };
+            report.env_changed |= env_changed;
+            progress(&outcome);
+            outcomes.push(outcome);
+        }
+        if outcomes.is_empty() {
+            break;
+        }
+        report.iterations.push(IterationReport {
+            iteration,
+            data,
+            outcomes,
+        });
+    }
+}
+
+struct ParallelIteration {
+    data: DataRow,
+    runtime: BTreeMap<String, String>,
+    next_request: usize,
+    env: Option<AppEnvironment>,
+    outcomes: Vec<RequestOutcome>,
+    started: bool,
+    finished: bool,
+    pending: bool,
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+async fn run_parallel<T, C, H, P>(
+    runner: &Runner<T, C>,
+    host: &H,
+    plan: &RunPlan,
+    requests: &[&SavedRequest],
+    iterations: usize,
+    concurrency: usize,
+    env: Option<&mut AppEnvironment>,
+    control: &RunControl,
+    progress: &mut P,
+    report: &mut RunReport,
+) where
+    T: HttpTransport,
+    C: Clock,
+    H: ScriptHost,
+    P: FnMut(&RequestOutcome),
+{
+    let base_env = env.as_ref().map(|e| (*e).clone());
+    let mut states: Vec<ParallelIteration> = (1..=iterations)
+        .map(|iteration| {
+            let data = plan.data_for(iteration);
+            let runtime = iteration_runtime(&data, &plan.runtime);
+            ParallelIteration {
+                data,
+                runtime,
+                next_request: 0,
+                env: base_env.clone(),
+                outcomes: Vec::new(),
+                started: false,
+                finished: false,
+                pending: false,
+            }
+        })
+        .collect();
+
+    let mut pending = FuturesUnordered::new();
+    let mut next_to_start = 0usize;
+
+    loop {
+        if control.is_cancelled() {
+            break;
+        }
+        if control.is_paused() {
+            if pending.is_empty() {
+                control.wait_until_runnable().await;
+                continue;
+            }
+            // Let in-flight requests finish while paused; start nothing new.
+        } else {
+            // Continue started iterations that finished a request and have
+            // more, keeping their slots, then start new iterations in order.
+            for (index, state) in states.iter_mut().enumerate() {
+                if !state.started || state.finished || state.pending {
+                    continue;
+                }
+                let Some(saved) = requests.get(state.next_request).copied() else {
+                    state.finished = true;
+                    continue;
+                };
+                state.pending = true;
+                state.next_request += 1;
+                let iteration = index + 1;
+                let runtime = state.runtime.clone();
+                let data = state.data.clone();
+                let env = state.env.take();
+                let future =
+                    run_parallel_one(runner, host, plan, saved, iteration, data, runtime, env);
+                pending.push(future);
+            }
+            let mut slots = states.iter().filter(|s| s.started && !s.finished).count();
+            while slots < concurrency && next_to_start < iterations {
+                let index = next_to_start;
+                next_to_start += 1;
+                let Some(saved) = requests.first().copied() else {
+                    states[index].finished = true;
+                    continue;
+                };
+                let state = &mut states[index];
+                state.started = true;
+                state.pending = true;
+                state.next_request = 1;
+                let iteration = index + 1;
+                let runtime = state.runtime.clone();
+                let data = state.data.clone();
+                let env = state.env.take();
+                let future =
+                    run_parallel_one(runner, host, plan, saved, iteration, data, runtime, env);
+                pending.push(future);
+                slots += 1;
+            }
+        }
+        if pending.is_empty() {
+            if control.is_paused() {
+                continue;
+            }
+            if states.iter().all(|s| s.finished) || next_to_start >= iterations {
+                break;
+            }
+            continue;
+        }
+        let completed = {
+            let next = pending.next();
+            futures_util::pin_mut!(next);
+            let cancelled = control.cancelled();
+            futures_util::pin_mut!(cancelled);
+            match futures_util::future::select(next, cancelled).await {
+                Either::Left((result, _)) => result,
+                Either::Right(((), _)) => None,
+            }
+        };
+        let Some((index, new_env, outcome, env_changed)) = completed else {
+            break;
+        };
+        report.env_changed |= env_changed;
+        progress(&outcome);
+        let state = &mut states[index];
+        state.pending = false;
+        state.env = new_env;
+        state.outcomes.push(outcome);
+        if state.next_request >= requests.len() {
+            state.finished = true;
+        }
+    }
+
+    // Merge each iteration's environment changes back in iteration order.
+    if let Some(env) = env {
+        for state in &states {
+            let Some(changed) = &state.env else { continue };
+            let Some(initial) = &base_env else { continue };
+            for (key, value) in changed.pairs() {
+                if initial.get(key) != Some(value) {
+                    env.set(key, value.to_owned());
+                    report.env_changed = true;
+                }
+            }
+        }
+    }
+
+    for (index, state) in states.into_iter().enumerate() {
+        if state.started && !state.outcomes.is_empty() {
+            report.iterations.push(IterationReport {
+                iteration: index + 1,
+                data: state.data,
+                outcomes: state.outcomes,
+            });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_parallel_one<T, C, H>(
+    runner: &Runner<T, C>,
+    host: &H,
+    plan: &RunPlan,
+    saved: &SavedRequest,
+    iteration: usize,
+    data: DataRow,
+    runtime: BTreeMap<String, String>,
+    mut env: Option<AppEnvironment>,
+) -> (usize, Option<AppEnvironment>, RequestOutcome, bool)
+where
+    T: HttpTransport,
+    C: Clock,
+    H: ScriptHost,
+{
+    let (outcome, env_changed) = run_request(
+        runner,
+        host,
+        plan,
+        saved,
+        iteration,
+        &data,
+        &runtime,
+        env.as_mut(),
+    )
+    .await;
+    (iteration - 1, env, outcome, env_changed)
+}
+
+fn iteration_runtime(
+    data: &DataRow,
+    overrides: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut runtime = data.clone();
+    for (key, value) in overrides {
+        runtime.insert(key.clone(), value.clone());
+    }
+    runtime
+}
+
+/// Runs one saved request against the collection it belongs to.
+#[allow(clippy::too_many_arguments)]
+async fn run_request<T, C, H>(
+    runner: &Runner<T, C>,
+    host: &H,
+    plan: &RunPlan,
+    saved: &SavedRequest,
+    iteration: usize,
+    data: &DataRow,
+    runtime: &BTreeMap<String, String>,
+    env: Option<&mut AppEnvironment>,
+) -> (RequestOutcome, bool)
+where
+    T: HttpTransport,
+    C: Clock,
+    H: ScriptHost,
+{
+    let Some(collection) = plan.collection_for(saved) else {
+        let request = Request::from(saved.clone());
+        let mut outcome = RequestOutcome {
+            iteration,
+            iteration_data: data.clone(),
+            request_id: saved.id.clone(),
+            name: saved.name.clone(),
+            method: saved.method.clone(),
+            url: redact_url(&request.url),
+            status: 0,
+            duration_ms: 0,
+            size: 0,
+            error: Some(format!(
+                "collection '{}' is not part of this run",
+                saved.collection_id
+            )),
+            tests: Vec::new(),
+            passed: false,
+            skipped: false,
+            request,
+            response: None,
+        };
+        outcome.iteration = iteration;
+        return (outcome, false);
+    };
+    let request = prepare_collection_request(collection, saved);
+    let scope = VariableScope::for_request(
+        collection,
+        saved,
+        env.as_deref(),
+        &plan.all_environments,
+        &plan.global_variables,
+        runtime,
+    );
+    let settings = collection.collection.settings_or_default();
+    let run = runner
+        .run_with_collection_in(
+            host,
+            &plan.global_scripts,
+            CollectionScripts {
+                pre_request: &settings.scripts.pre_request,
+                post_response: &settings.scripts.post_response,
+                tests: &settings.tests,
+            },
+            request,
+            &scope,
+            env,
+        )
+        .await;
+    let env_changed = run.pre_request.env_changed || run.tests.env_changed;
+    (
+        RequestOutcome::from_run(iteration, data.clone(), run),
+        env_changed,
+    )
+}
+
+/// The request a saved request sends as inside `collection`: its headers gain
+/// the collection's enabled headers (its own win) and its auth is resolved
+/// through the folder chain to the collection.
+pub fn prepare_collection_request(
+    collection: &ImportedCollection,
+    saved: &SavedRequest,
+) -> Request {
+    let mut request = Request::from(saved.clone());
+    let settings = collection.collection.settings_or_default();
+    merge_collection_headers(&mut request.headers, &settings.headers);
+    let chain = collection.folder_auth_chain(saved);
+    let folder_refs: Vec<_> = chain.iter().collect();
+    let collection_auth = settings.auth.to_auth_settings();
+    request.auth = resolve_auth_settings(&request.auth, &folder_refs, Some(&collection_auth));
+    request
+}
+
+/// The tags that apply to `request` in `collection`: collection tags, then
+/// folders from outermost to innermost, then the request's own. Blank tags
+/// are dropped and duplicates collapse, keeping first-seen order.
+pub fn effective_tags(collection: &ImportedCollection, request: &SavedRequest) -> Vec<String> {
+    let mut tags = Vec::new();
+    extend_tags(&mut tags, &collection.collection.tags);
+    let folders = folder_chain(collection, request.group_id.as_deref());
+    for folder in folders.iter().rev() {
+        extend_tags(&mut tags, &folder.tags);
+    }
+    extend_tags(&mut tags, &request.tags);
+    let mut seen = HashSet::new();
+    tags.retain(|tag| seen.insert(tag.clone()));
+    tags
+}
+
+fn extend_tags(out: &mut Vec<String>, tags: &[String]) {
+    for tag in tags {
+        let tag = tag.trim();
+        if !tag.is_empty() {
+            out.push(tag.to_owned());
+        }
+    }
+}
+
+fn folder_chain<'a>(
+    collection: &'a ImportedCollection,
+    group_id: Option<&str>,
+) -> Vec<&'a crate::domain::group::ImportedGroup> {
+    let groups = collection.all_groups();
+    let mut chain = Vec::new();
+    let mut current = group_id.map(str::to_owned);
+    let mut seen = HashSet::new();
+    while let Some(id) = current {
+        if !seen.insert(id.clone()) {
+            break;
+        }
+        let Some(group) = groups.iter().find(|g| g.id == id) else {
+            break;
+        };
+        chain.push(*group);
+        current = (!group.parent_is_collection).then(|| group.parent_id.clone());
+    }
+    chain
+}
+
+/// Parses a comma-separated tag list, trimming blanks.
+pub fn parse_tag_list(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn request_passes_tags(
+    collection: Option<&ImportedCollection>,
+    request: &SavedRequest,
+    include: &[String],
+    exclude: &[String],
+) -> bool {
+    let tags = match collection {
+        Some(collection) => effective_tags(collection, request),
+        None => {
+            let mut tags = Vec::new();
+            extend_tags(&mut tags, &request.tags);
+            tags
+        }
+    };
+    let has_any = |wanted: &[String]| {
+        wanted
+            .iter()
+            .any(|w| tags.iter().any(|tag| tag.eq_ignore_ascii_case(w.trim())))
+    };
+    (include.is_empty() || has_any(include)) && !has_any(exclude)
+}
+
+/// Parses a CSV file's text into rows keyed by header names.
+///
+/// Handles a UTF-8 BOM, CRLF or LF line endings, quoted fields with commas,
+/// doubled quotes and line breaks, skips blank lines, pads short rows with
+/// empty values and rejects rows with extra fields or an unterminated quote.
+pub fn parse_csv(text: &str) -> Result<Vec<DataRow>, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let records = csv_records(text)?;
+    let mut records = records.into_iter();
+    let Some(header) = records.next() else {
+        return Ok(Vec::new());
+    };
+    let headers: Vec<String> = header.into_iter().map(|h| h.trim().to_owned()).collect();
+    if headers.iter().all(String::is_empty) {
+        return Ok(Vec::new());
+    }
+    if let Some(index) = headers.iter().position(String::is_empty) {
+        return Err(format!("CSV column {} has no name", index + 1));
+    }
+    let mut seen = HashSet::new();
+    for name in &headers {
+        if !seen.insert(name.clone()) {
+            return Err(format!("CSV column '{name}' appears more than once"));
+        }
+    }
+    let mut rows = Vec::new();
+    for (line, fields) in records.enumerate() {
+        let record = line + 2;
+        if fields.iter().all(String::is_empty) {
+            continue;
+        }
+        if fields.len() > headers.len() {
+            return Err(format!(
+                "CSV row {record} has {} fields but the header has {}",
+                fields.len(),
+                headers.len()
+            ));
+        }
+        let mut row = DataRow::new();
+        for (index, header) in headers.iter().enumerate() {
+            row.insert(
+                header.clone(),
+                fields.get(index).cloned().unwrap_or_default(),
+            );
+        }
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+/// Splits CSV text into records. An empty input yields no records; a final
+/// newline does not add a blank record; blank lines yield empty records which
+/// callers skip.
+fn csv_records(text: &str) -> Result<Vec<Vec<String>>, String> {
+    let mut records = Vec::new();
+    let mut record = Vec::new();
+    let mut field = String::new();
+    let mut chars = text.chars().peekable();
+    let mut in_quotes = false;
+    let mut field_started = false;
+    let mut quote_line = 1usize;
+    let mut line = 1usize;
+    let mut record_has_content = false;
+
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            match ch {
+                '"' => {
+                    if chars.peek() == Some(&'"') {
+                        chars.next();
+                        field.push('"');
+                    } else {
+                        in_quotes = false;
+                    }
+                }
+                '\n' => {
+                    line += 1;
+                    field.push('\n');
+                }
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    line += 1;
+                    field.push('\n');
+                }
+                other => field.push(other),
+            }
+            continue;
+        }
+        match ch {
+            '"' if field.is_empty() && !field_started => {
+                in_quotes = true;
+                field_started = true;
+                quote_line = line;
+            }
+            '"' => {
+                // A quote inside an unquoted field is kept literally; only a
+                // field that starts with one is quoted.
+                field.push('"');
+                field_started = true;
+            }
+            ',' => {
+                record.push(std::mem::take(&mut field));
+                field_started = false;
+                record_has_content = true;
+            }
+            '\n' | '\r' => {
+                if ch == '\r' && chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                if record_has_content || !field.is_empty() || field_started {
+                    record.push(std::mem::take(&mut field));
+                    records.push(std::mem::take(&mut record));
+                }
+                field.clear();
+                field_started = false;
+                record_has_content = false;
+                line += 1;
+            }
+            other => {
+                field.push(other);
+                field_started = true;
+            }
+        }
+    }
+    if in_quotes {
+        return Err(format!(
+            "unterminated quoted field starting on line {quote_line}"
+        ));
+    }
+    if record_has_content || !field.is_empty() || field_started || !record.is_empty() {
+        record.push(field);
+        records.push(record);
+    }
+    Ok(records)
+}
+
+/// Parses a JSON array of objects into rows. Scalars become their text;
+/// `null` becomes the empty string; nested arrays and objects keep their JSON
+/// text.
+pub fn parse_json_rows(text: &str) -> Result<Vec<DataRow>, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| format!("invalid JSON data: {e}"))?;
+    let serde_json::Value::Array(items) = value else {
+        return Err("JSON data must be an array of objects".to_owned());
+    };
+    let mut rows = Vec::with_capacity(items.len());
+    for (index, item) in items.into_iter().enumerate() {
+        let serde_json::Value::Object(map) = item else {
+            return Err(format!("JSON data item {} is not an object", index + 1));
+        };
+        let mut row = DataRow::new();
+        for (key, value) in map {
+            let text = match value {
+                serde_json::Value::Null => String::new(),
+                serde_json::Value::String(s) => s,
+                serde_json::Value::Bool(b) => b.to_string(),
+                serde_json::Value::Number(n) => n.to_string(),
+                other => serde_json::to_string(&other).unwrap_or_default(),
+            };
+            row.insert(key, text);
+        }
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+// ── Reports ───────────────────────────────────────────────────────────────────
+
+#[derive(Serialize)]
+struct JsonReport<'a> {
+    requests: Vec<JsonOutcome<'a>>,
+    total: usize,
+    failed: usize,
+    skipped: usize,
+    iterations: Vec<JsonIteration<'a>>,
+}
+
+#[derive(Serialize)]
+struct JsonIteration<'a> {
+    iteration: usize,
+    data: &'a DataRow,
+    total: usize,
+    failed: usize,
+    skipped: usize,
+}
+
+#[derive(Serialize)]
+struct JsonOutcome<'a> {
+    name: &'a str,
+    method: &'static str,
+    url: &'a str,
+    status: u16,
+    duration_ms: u64,
+    size: usize,
+    error: &'a Option<String>,
+    tests: &'a [TestOutcome],
+    passed: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    skipped: bool,
+    iteration: usize,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    iteration_data: &'a DataRow,
+}
+
+impl RequestOutcome {
+    fn json(&self) -> JsonOutcome<'_> {
+        JsonOutcome {
+            name: &self.name,
+            method: self.method.as_str(),
+            url: &self.url,
+            status: self.status,
+            duration_ms: self.duration_ms,
+            size: self.size,
+            error: &self.error,
+            tests: &self.tests,
+            passed: self.passed,
+            skipped: self.skipped,
+            iteration: self.iteration,
+            iteration_data: &self.iteration_data,
+        }
+    }
+}
+
+/// The JSON report: the CLI's established `requests`/`total`/`failed`/
+/// `skipped` shape extended with each request's `iteration` (and
+/// `iteration_data` when a data file was used) and an `iterations` summary.
+pub fn report_json(report: &RunReport) -> String {
+    let json = JsonReport {
+        requests: report.outcomes().map(RequestOutcome::json).collect(),
+        total: report.total(),
+        failed: report.failed(),
+        skipped: report.skipped(),
+        iterations: report
+            .iterations
+            .iter()
+            .map(|iteration| JsonIteration {
+                iteration: iteration.iteration,
+                data: &iteration.data,
+                total: iteration.outcomes.len(),
+                failed: iteration.outcomes.iter().filter(|o| !o.passed).count(),
+                skipped: iteration.outcomes.iter().filter(|o| o.skipped).count(),
+            })
+            .collect(),
+    };
+    serde_json::to_string_pretty(&json).unwrap_or_else(|_| "{}".to_owned())
+}
+
+/// A `JUnit` XML report with one testcase per request outcome and iteration in
+/// the classname.
+pub fn report_junit(report: &RunReport) -> String {
+    let total_time: f64 = report
+        .outcomes()
+        .map(|o| o.duration_ms as f64 / 1000.0)
+        .sum();
+    let mut xml = String::new();
+    let _ = writeln!(xml, r#"<?xml version="1.0" encoding="UTF-8"?>"#);
+    let _ = writeln!(
+        xml,
+        r#"<testsuites name="Rustman" tests="{}" failures="{}" skipped="{}" time="{total_time:.3}">"#,
+        report.total(),
+        report.failed(),
+        report.skipped()
+    );
+    let _ = writeln!(
+        xml,
+        r#"  <testsuite name="Collection run" tests="{}" failures="{}" skipped="{}" time="{total_time:.3}">"#,
+        report.total(),
+        report.failed(),
+        report.skipped()
+    );
+    for outcome in report.outcomes() {
+        let classname = format!("Iteration {}", outcome.iteration);
+        let name = xml_escape(&outcome.name);
+        let time = outcome.duration_ms as f64 / 1000.0;
+        if outcome.skipped {
+            let _ = writeln!(
+                xml,
+                r#"    <testcase classname="{classname}" name="{name}" time="{time:.3}">"#
+            );
+            let _ = writeln!(xml, r#"      <skipped message="skipped (SSE)"/>"#);
+            let _ = writeln!(xml, "    </testcase>");
+        } else if outcome.passed {
+            let _ = writeln!(
+                xml,
+                r#"    <testcase classname="{classname}" name="{name}" time="{time:.3}"/>"#
+            );
+        } else {
+            let reason = failure_reason(outcome);
+            let _ = writeln!(
+                xml,
+                r#"    <testcase classname="{classname}" name="{name}" time="{time:.3}">"#
+            );
+            let _ = writeln!(
+                xml,
+                r#"      <failure message="{}">{}</failure>"#,
+                xml_escape(&reason),
+                xml_escape(&failure_details(outcome))
+            );
+            let _ = writeln!(xml, "    </testcase>");
+        }
+    }
+    let _ = writeln!(xml, "  </testsuite>");
+    let _ = writeln!(xml, "</testsuites>");
+    xml
+}
+
+fn failure_reason(outcome: &RequestOutcome) -> String {
+    if let Some(error) = &outcome.error {
+        return error.clone();
+    }
+    if outcome.status >= 400 {
+        return format!("HTTP {}", outcome.status);
+    }
+    let failed: Vec<&str> = outcome
+        .tests
+        .iter()
+        .filter(|t| !t.passed)
+        .map(|t| t.name.as_str())
+        .collect();
+    if failed.is_empty() {
+        "request failed".to_owned()
+    } else {
+        format!("failed tests: {}", failed.join(", "))
+    }
+}
+
+fn failure_details(outcome: &RequestOutcome) -> String {
+    let mut lines = Vec::new();
+    if let Some(error) = &outcome.error {
+        lines.push(error.clone());
+    }
+    if !outcome.skipped && outcome.status != 0 {
+        lines.push(format!(
+            "{} {} -> HTTP {}",
+            outcome.method, outcome.name, outcome.status
+        ));
+    }
+    for test in outcome.tests.iter().filter(|t| !t.passed) {
+        lines.push(format!("failed test: {}", test.name));
+    }
+    lines.join("\n")
+}
+
+/// A self-contained HTML report: inline CSS, summary counts and a results
+/// table, safe to open offline.
+pub fn report_html(report: &RunReport) -> String {
+    let mut html = String::new();
+    let cancelled = if report.cancelled {
+        " · cancelled"
+    } else {
+        ""
+    };
+    let summary = format!(
+        r#"<p class="sub">{} iterations · {} requests · {} passed · {} failed · {} skipped{cancelled}</p>
+<div class="summary">
+  <div class="card"><div class="label">Total</div><div class="value">{}</div></div>
+  <div class="card pass"><div class="label">Passed</div><div class="value">{}</div></div>
+  <div class="card fail"><div class="label">Failed</div><div class="value">{}</div></div>
+  <div class="card skip"><div class="label">Skipped</div><div class="value">{}</div></div>
+</div>
+"#,
+        report.iterations.len(),
+        report.total(),
+        report.passed(),
+        report.failed(),
+        report.skipped(),
+        report.total(),
+        report.passed(),
+        report.failed(),
+        report.skipped(),
+    );
+    let _ = write!(
+        html,
+        r##"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rustman Collection Run</title>
+<style>{REPORT_CSS}</style>
+</head>
+<body>
+<h1>Rustman Collection Run</h1>
+{summary}"##
+    );
+    let outcomes: Vec<&RequestOutcome> = report.outcomes().collect();
+    if outcomes.is_empty() {
+        html.push_str("<div class=\"empty\">No requests ran.</div>\n");
+    } else {
+        html.push_str(
+            "<table>\n<thead><tr><th>Iteration</th><th>Request</th><th>Status</th><th>Time</th><th>Size</th><th>Tests</th><th>Result</th></tr></thead>\n<tbody>\n",
+        );
+        for outcome in outcomes {
+            html.push_str(&html_outcome_row(outcome));
+        }
+        html.push_str("</tbody>\n</table>\n");
+    }
+    html.push_str("</body>\n</html>\n");
+    html
+}
+
+const REPORT_CSS: &str = r#"
+:root { color-scheme: light dark; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 32px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f5f6f8; color: #1d2330; }
+h1 { font-size: 22px; margin: 0 0 8px; }
+.sub { color: #667085; margin: 0 0 24px; font-size: 13px; }
+.summary { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 24px; }
+.card { background: #fff; border: 1px solid #e3e6ec; border-radius: 8px; padding: 14px 18px; min-width: 110px; }
+.card .label { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #667085; }
+.card .value { font-size: 24px; font-weight: 600; margin-top: 4px; }
+.card.pass .value { color: #12805c; }
+.card.fail .value { color: #c0353c; }
+.card.skip .value { color: #9a6700; }
+table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #e3e6ec; border-radius: 8px; overflow: hidden; }
+th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #eef0f4; font-size: 13px; vertical-align: top; }
+th { background: #f0f2f6; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: #5b6472; }
+tr:last-child td { border-bottom: 0; }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+.badge.pass { background: #e3f5ee; color: #12805c; }
+.badge.fail { background: #fdecee; color: #c0353c; }
+.badge.skip { background: #fff4d6; color: #9a6700; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.error { color: #c0353c; font-size: 12px; margin-top: 4px; white-space: pre-wrap; }
+.tests { font-size: 12px; margin-top: 4px; color: #5b6472; }
+.tests .failed { color: #c0353c; }
+.empty { padding: 32px; text-align: center; color: #667085; background: #fff; border: 1px solid #e3e6ec; border-radius: 8px; }
+"#;
+
+fn html_outcome_row(outcome: &RequestOutcome) -> String {
+    let badge = if outcome.skipped {
+        ("skip", "Skipped")
+    } else if outcome.passed {
+        ("pass", "Passed")
+    } else {
+        ("fail", "Failed")
+    };
+    let status = if outcome.skipped {
+        "SKIP".to_owned()
+    } else if outcome.status == 0 {
+        "ERR".to_owned()
+    } else {
+        outcome.status.to_string()
+    };
+    let tests = if outcome.tests.is_empty() {
+        String::new()
+    } else {
+        let items: Vec<String> = outcome
+            .tests
+            .iter()
+            .map(|t| {
+                let class = if t.passed { "passed" } else { "failed" };
+                format!(
+                    r#"<span class="{class}">{} {}</span>"#,
+                    if t.passed { "✓" } else { "✗" },
+                    html_escape(&t.name)
+                )
+            })
+            .collect();
+        format!(r#"<div class="tests">{}</div>"#, items.join(" · "))
+    };
+    let error = if outcome.passed || outcome.skipped {
+        String::new()
+    } else {
+        format!(
+            r#"<div class="error">{}</div>"#,
+            html_escape(
+                &outcome
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| failure_reason(outcome))
+            )
+        )
+    };
+    let skipped_note = if outcome.skipped {
+        "<div class=\"tests\">skipped (SSE)</div>"
+    } else {
+        ""
+    };
+    format!(
+        "<tr><td>{}</td><td><span class=\"mono\">{}</span> {} <div class=\"mono\" style=\"color:#667085;margin-top:2px\">{}</div></td><td class=\"mono\">{}</td><td>{} ms</td><td>{}</td><td>{}</td><td><span class=\"badge {}\">{}</span>{}{}</td></tr>\n",
+        outcome.iteration,
+        html_escape(outcome.method.as_str()),
+        html_escape(&outcome.name),
+        html_escape(&outcome.url),
+        html_escape(&status),
+        outcome.duration_ms,
+        crate::text::human_size(outcome.size),
+        tests,
+        badge.0,
+        badge.1,
+        error,
+        skipped_note
+    )
+}
+
+fn xml_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn html_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::future::ready;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll, Waker};
+
+    use super::*;
+    use crate::domain::collection::Collection;
+    use crate::domain::group::ImportedGroup;
+    use crate::domain::headers::Headers;
+    use crate::domain::resolved::ResolvedRequest;
+    use crate::run::{BodySize, SendOptions, TransportError};
+    use crate::script::{Effect, ScriptError, ScriptInput};
+
+    #[derive(Default)]
+    struct FakeHost {
+        effects: Mutex<Vec<(String, Vec<Effect>)>>,
+    }
+
+    impl FakeHost {
+        fn with(mut self, source: &str, effects: Vec<Effect>) -> Self {
+            self.effects
+                .get_mut()
+                .unwrap()
+                .push((source.to_owned(), effects));
+            self
+        }
+    }
+
+    impl ScriptHost for FakeHost {
+        fn run(&self, source: &str, _: ScriptInput) -> Result<Vec<Effect>, ScriptError> {
+            for (name, effects) in &*self.effects.lock().unwrap() {
+                if name == source {
+                    return Ok(effects.clone());
+                }
+            }
+            if source == "fail" {
+                return Err(ScriptError::new("boom"));
+            }
+            Ok(Vec::new())
+        }
+    }
+
+    #[derive(Clone)]
+    struct FakeTransport {
+        status: Arc<Mutex<VecDeque<u16>>>,
+        sent: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl FakeTransport {
+        fn new(status: impl IntoIterator<Item = u16>) -> Self {
+            Self {
+                status: Arc::new(Mutex::new(status.into_iter().collect())),
+                sent: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+        fn status_for(&self) -> u16 {
+            self.status.lock().unwrap().pop_front().unwrap_or(200)
+        }
+        fn sent(&self) -> Vec<String> {
+            self.sent.lock().unwrap().clone()
+        }
+    }
+
+    impl HttpTransport for FakeTransport {
+        fn send(
+            &self,
+            request: ResolvedRequest<'_>,
+            _: &SendOptions,
+        ) -> impl Future<Output = Result<crate::run::Response, TransportError>> + Send {
+            self.sent.lock().unwrap().push(request.full_url());
+            let status = self.status_for();
+            ready(Ok(crate::run::Response {
+                status,
+                reason: "OK".into(),
+                headers: Headers::default(),
+                body: b"ok".to_vec(),
+                truncated: false,
+                size: BodySize {
+                    wire: 2,
+                    decoded: 2,
+                },
+                redirects: Vec::new(),
+            }))
+        }
+    }
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        let mut future = std::pin::pin!(future);
+        let mut cx = Context::from_waker(Waker::noop());
+        loop {
+            if let Poll::Ready(out) = future.as_mut().poll(&mut cx) {
+                return out;
+            }
+        }
+    }
+
+    fn request(id: &str, collection: &str, name: &str) -> SavedRequest {
+        let mut r = SavedRequest::new_in(collection.to_owned(), name.to_owned());
+        r.id = id.to_owned();
+        r.url = format!("https://example.test/{id}");
+        r
+    }
+
+    #[test]
+    fn csv_parses_quotes_commas_newlines_bom_and_short_rows() {
+        let text = "\u{feff}name,note,empty\r\n\"a,b\",\"he said \"\"hi\"\"\",\r\n\"line\nnext\",plain,\r\n";
+        let rows = parse_csv(text).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["name"], "a,b");
+        assert_eq!(rows[0]["note"], "he said \"hi\"");
+        assert_eq!(rows[0]["empty"], "");
+        assert_eq!(rows[1]["name"], "line\nnext");
+        assert_eq!(rows[1]["note"], "plain");
+        assert_eq!(rows[1]["empty"], "");
+    }
+
+    #[test]
+    fn csv_rejects_bad_quotes_and_extra_fields() {
+        assert!(parse_csv("a,b\n\"oops,1\n").is_err());
+        let err = parse_csv("a,b\n1,2,3\n").unwrap_err();
+        assert!(err.contains("row 2"), "{err}");
+    }
+
+    #[test]
+    fn json_rows_stringify_scalars_and_nested_values() {
+        let rows = parse_json_rows(
+            r#"[{"id":"1","n":42,"ok":true,"nil":null,"list":[1,2],"obj":{"a":1}}]"#,
+        )
+        .unwrap();
+        assert_eq!(rows[0]["id"], "1");
+        assert_eq!(rows[0]["n"], "42");
+        assert_eq!(rows[0]["ok"], "true");
+        assert_eq!(rows[0]["nil"], "");
+        assert_eq!(rows[0]["list"], "[1,2]");
+        assert_eq!(rows[0]["obj"], "{\"a\":1}");
+        assert!(parse_json_rows("[1,2]").unwrap_err().contains("item 1"));
+        assert!(parse_json_rows("{\"a\":1}").unwrap_err().contains("array"));
+    }
+
+    #[test]
+    fn effective_tags_inherit_collection_folders_and_request() {
+        let mut collection = Collection::new("C".into());
+        collection.tags = vec!["collection".into(), " shared ".into(), String::new()];
+        let mut outer = ImportedGroup {
+            id: "outer".into(),
+            parent_id: collection.id.clone(),
+            parent_is_collection: true,
+            name: "Outer".into(),
+            sort_order: 0,
+            requests: Vec::new(),
+            groups: vec![ImportedGroup {
+                id: "inner".into(),
+                parent_id: "outer".into(),
+                parent_is_collection: false,
+                name: "Inner".into(),
+                sort_order: 0,
+                requests: Vec::new(),
+                groups: Vec::new(),
+                variables: Vec::new(),
+                auth: None,
+                tags: vec!["inner".into(), "shared".into()],
+            }],
+            variables: Vec::new(),
+            auth: None,
+            tags: vec!["outer".into()],
+        };
+        let mut req = SavedRequest::new_in(collection.id.clone(), "R".into());
+        req.group_id = Some("inner".into());
+        req.tags = vec!["request".into(), "shared".into()];
+        outer.requests = Vec::new();
+        let ic = ImportedCollection {
+            collection,
+            requests: vec![req.clone()],
+            groups: vec![outer],
+        };
+        assert_eq!(
+            effective_tags(&ic, &req),
+            ["collection", "shared", "outer", "inner", "request"]
+        );
+    }
+
+    #[test]
+    fn tag_filters_include_any_and_exclude_any() {
+        let mut c = Collection::new("C".into());
+        c.id = "c".into();
+        c.tags = vec!["smoke".into()];
+        let mut a = request("a", "c", "A");
+        a.tags = vec!["fast".into()];
+        let mut b = request("b", "c", "B");
+        b.tags = vec!["slow".into()];
+        let ic = ImportedCollection::from_parts(c, &[], &[a.clone(), b.clone()]);
+        let plan = RunPlan {
+            collections: vec![ic],
+            requests: vec![a.clone(), b.clone()],
+            tags: vec!["fast".into(), "smoke".into()],
+            exclude_tags: vec!["slow".into()],
+            ..RunPlan::default()
+        };
+        let selected: Vec<&str> = plan
+            .selected_requests()
+            .into_iter()
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(selected, ["a"]);
+    }
+
+    #[test]
+    fn iterations_use_data_rows_and_runtime_overrides_data() {
+        let plan = RunPlan {
+            iteration_count: None,
+            data: vec![
+                BTreeMap::from([("id".into(), "1".into())]),
+                BTreeMap::from([("id".into(), "2".into())]),
+            ],
+            runtime: BTreeMap::from([("id".into(), "cli".into())]),
+            ..RunPlan::default()
+        };
+        assert_eq!(plan.iterations(), 2);
+        assert_eq!(plan.data_for(1)["id"], "1");
+        assert_eq!(plan.data_for(2)["id"], "2");
+        assert_eq!(plan.data_for(3)["id"], "1");
+        let runtime = iteration_runtime(&plan.data_for(1), &plan.runtime);
+        assert_eq!(runtime["id"], "cli");
+    }
+
+    #[test]
+    fn a_sequential_run_runs_iterations_and_carries_env() {
+        let host = FakeHost::default().with(
+            "set",
+            vec![Effect::SetEnv {
+                name: "token".into(),
+                value: "next".into(),
+            }],
+        );
+        let mut first = request("a", "c", "A");
+        first.pre_request_script = "set".into();
+        let mut second = request("b", "c", "B");
+        second.url = "https://example.test/{{token}}".into();
+        let mut c = Collection::new("C".into());
+        c.id = "c".into();
+        let ic = ImportedCollection::from_parts(c, &[], &[first.clone(), second.clone()]);
+        let plan = RunPlan {
+            collections: vec![ic],
+            requests: vec![first, second],
+            data: vec![BTreeMap::from([("run".into(), "1".into())])],
+            ..RunPlan::default()
+        };
+        let transport = FakeTransport::new([]);
+        let runner = Runner::new(transport.clone(), SendOptions::default());
+        let mut env = AppEnvironment::new("e".into(), "e".into());
+        let control = RunControl::new();
+        let mut seen = Vec::new();
+        let report = block_on(run_collection(
+            &runner,
+            &host,
+            &plan,
+            Some(&mut env),
+            &control,
+            |o| seen.push(o.name.clone()),
+        ));
+        assert_eq!(report.total(), 2);
+        assert_eq!(report.failed(), 0);
+        assert_eq!(seen, ["A", "B"]);
+        assert_eq!(env.get("token"), Some("next"));
+        assert!(report.env_changed);
+        assert_eq!(
+            transport.sent(),
+            ["https://example.test/a", "https://example.test/next"]
+        );
+    }
+
+    #[test]
+    fn a_parallel_run_keeps_report_order_and_merges_env_in_iteration_order() {
+        let host = FakeHost::default();
+        let mut c = Collection::new("C".into());
+        c.id = "c".into();
+        let req = request("a", "c", "A");
+        let ic = ImportedCollection::from_parts(c, &[], std::slice::from_ref(&req));
+        let plan = RunPlan {
+            collections: vec![ic],
+            requests: vec![req],
+            iteration_count: Some(4),
+            concurrency: 2,
+            ..RunPlan::default()
+        };
+        let runner = Runner::new(FakeTransport::new([]), SendOptions::default());
+        let control = RunControl::new();
+        let report = block_on(run_collection(
+            &runner,
+            &host,
+            &plan,
+            None,
+            &control,
+            |_| {},
+        ));
+        assert_eq!(report.total(), 4);
+        let iterations: Vec<usize> = report.outcomes().map(|o| o.iteration).collect();
+        assert_eq!(iterations, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn paused_and_cancelled_runs_stop_starting_requests() {
+        let host = FakeHost::default();
+        let mut c = Collection::new("C".into());
+        c.id = "c".into();
+        let a = request("a", "c", "A");
+        let b = request("b", "c", "B");
+        let ic = ImportedCollection::from_parts(c, &[], &[a.clone(), b.clone()]);
+        let plan = RunPlan {
+            collections: vec![ic],
+            requests: vec![a, b],
+            iteration_count: Some(5),
+            ..RunPlan::default()
+        };
+        let runner = Runner::new(FakeTransport::new([]), SendOptions::default());
+        let control = RunControl::new();
+        control.pause();
+        let mut cx = Context::from_waker(Waker::noop());
+        {
+            // A paused run waits before starting; cancelling wakes and ends it.
+            let mut run = std::pin::pin!(run_collection(
+                &runner,
+                &host,
+                &plan,
+                None,
+                &control,
+                |_| {}
+            ));
+            assert!(run.as_mut().poll(&mut cx).is_pending());
+            control.cancel();
+            let report = match run.as_mut().poll(&mut cx) {
+                Poll::Ready(report) => report,
+                Poll::Pending => panic!("cancel did not wake the run"),
+            };
+            assert_eq!(report.total(), 0);
+            assert!(report.cancelled);
+        }
+        // A paused run that is resumed runs normally.
+        let control = RunControl::new();
+        control.pause();
+        control.resume();
+        let report = block_on(run_collection(
+            &runner,
+            &host,
+            &plan,
+            None,
+            &control,
+            |_| {},
+        ));
+        assert_eq!(report.total(), 10);
+    }
+
+    #[test]
+    fn reports_include_iterations_and_escape() {
+        let mut c = Collection::new("C".into());
+        c.id = "c".into();
+        let mut req = request("a", "c", "A & <B>");
+        req.url = "https://example.test/a?api_key=secret".into();
+        let ic = ImportedCollection::from_parts(c, &[], &[req.clone()]);
+        let plan = RunPlan {
+            collections: vec![ic],
+            requests: vec![req],
+            data: vec![BTreeMap::from([("id".into(), "7".into())])],
+            ..RunPlan::default()
+        };
+        let host = FakeHost::default();
+        let runner = Runner::new(FakeTransport::new([500]), SendOptions::default());
+        let control = RunControl::new();
+        let report = block_on(run_collection(
+            &runner,
+            &host,
+            &plan,
+            None,
+            &control,
+            |_| {},
+        ));
+        let json: serde_json::Value = serde_json::from_str(&report_json(&report)).unwrap();
+        assert_eq!(json["total"], 1);
+        assert_eq!(json["failed"], 1);
+        assert_eq!(json["requests"][0]["iteration"], 1);
+        assert_eq!(json["requests"][0]["iteration_data"]["id"], "7");
+        assert_eq!(json["iterations"][0]["iteration"], 1);
+        let junit = report_junit(&report);
+        assert!(junit.contains("A &amp; &lt;B&gt;"), "{junit}");
+        let html = report_html(&report);
+        assert!(html.contains("A &amp; &lt;B&gt;"), "{html}");
+        assert!(html.contains("HTTP 500"), "{html}");
+    }
+}

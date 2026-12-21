@@ -264,6 +264,8 @@ pub(super) fn handle(state: &mut AppState, msg: AppMsg) -> Task<Message> {
                 }
         }
         AppMsg::WindowCloseRequested(id) => {
+            // Don't let an in-flight collection run hold the runtime open.
+            state.runner.cancel();
             save_before_exit(state);
             if state.git.jobs.is_busy() && state.git.close_when_idle.replace(id).is_none() {
                 state.status_message = Some("Closing once git is done; close again to quit now".to_owned());
