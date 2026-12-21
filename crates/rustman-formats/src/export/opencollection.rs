@@ -221,6 +221,12 @@ fn insert_runtime_settings(item: &mut Map<String, Value>, req: &SavedRequest) {
     if !req.pre_request_script.trim().is_empty() {
         scripts.push(json!({ "type": "before-request", "code": req.pre_request_script }));
     }
+    if !req.post_response_script.trim().is_empty() {
+        scripts.push(json!({
+            "type": "after-response",
+            "code": req.post_response_script,
+        }));
+    }
     if !req.test_script.trim().is_empty() {
         scripts.push(json!({ "type": "tests", "code": req.test_script }));
     }
@@ -761,6 +767,9 @@ mod tests {
             rustman_core::domain::environment::VariableKind::Number
         );
         assert_eq!(list.request_vars[0].value, "42");
+        assert_eq!(list.pre_request_script, "console.log('request before')");
+        assert_eq!(list.post_response_script, "console.log('request after')");
+        assert_eq!(list.test_script, "expect(res.body).to.be.an('array')");
         assert_eq!(list.timeout_ms, Some(5000));
         assert_eq!(list.follow_redirects, Some(false));
 

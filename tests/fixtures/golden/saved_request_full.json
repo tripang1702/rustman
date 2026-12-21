@@ -91,5 +91,6 @@
   "jwt_subject": "user-42",
   "jwt_algo": "HS256",
   "pre_request_script": "env.set(\"started\", now())\n",
+  "post_response_script": "print(\"after\")\n",
   "test_script": "test(\"ok\", status == 200)\n"
 }

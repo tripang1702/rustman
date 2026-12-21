@@ -22,7 +22,7 @@ use rusqlite::types::ValueRef;
 use serde_json::Value;
 
 use crate::domain::collection::SavedRequest;
-use crate::domain::group::{Group, ImportedCollection};
+use crate::domain::group::{Group, ImportedCollection, ImportedGroup};
 use crate::domain::model::Request;
 use crate::domain::request::{ApiKeyLocation, AuthType, BodyType, FormFieldType, HttpMethod};
 use crate::message::{RequestTab, ResponseTab};
@@ -64,6 +64,15 @@ fn flat_groups(ic: &ImportedCollection) -> Vec<Group> {
 /// Check an imported copy of `sample_collection()` kept its whole tree.
 fn assert_is_sample_collection(ic: &ImportedCollection) {
     assert_matches_sample(ic, &sample_collection());
+}
+
+fn clear_post_response_scripts(groups: &mut [ImportedGroup], requests: &mut [SavedRequest]) {
+    for request in requests {
+        request.post_response_script.clear();
+    }
+    for group in groups {
+        clear_post_response_scripts(&mut group.groups, &mut group.requests);
+    }
 }
 
 /// `sample_collection()` as git holds it, by the one rule for what's secret.
@@ -750,7 +759,10 @@ fn legacy_git_collection_with_secrets_keeps_them() {
     let mut loaded = vcs::load_collections_from(repo.path()).unwrap().collections;
     assert_eq!(loaded.len(), 1);
     vcs::keep_local_secrets(&mut loaded[0], &[]);
-    assert_is_sample_collection(&loaded[0]);
+    // The commit predates request post-response scripts.
+    let mut expected = sample_collection();
+    clear_post_response_scripts(&mut expected.groups, &mut expected.requests);
+    assert_matches_sample(&loaded[0], &expected);
 }
 
 #[test]

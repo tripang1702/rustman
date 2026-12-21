@@ -172,6 +172,7 @@ fn adopt(theirs: &mut SavedRequest, mine: &SavedRequest) {
     }
     for (their_script, my_script) in [
         (&mut theirs.pre_request_script, &mine.pre_request_script),
+        (&mut theirs.post_response_script, &mine.post_response_script),
         (&mut theirs.test_script, &mine.test_script),
     ] {
         if their_script.trim().is_empty() {
@@ -438,6 +439,7 @@ mod tests {
         mine.bearer_token = "s3cret".into();
         mine.headers = vec![rustman_testkit::kv("h1", "Authorization", "Bearer abc", true), rustman_testkit::kv("h2", "X-Api-Key", "k3y", true)];
         mine.pre_request_script = "set_env(\"a\", \"b\")".into();
+        mine.post_response_script = "print(\"after\")".into();
         let mut also_mine = request("b", "Keys", HttpMethod::Get, "https://x.io/keys", None);
         also_mine.auth_type = AuthType::Bearer;
         also_mine.bearer_token = "real-token".into();
@@ -455,6 +457,7 @@ mod tests {
         let me = by_name(&merged, "Me");
         assert_eq!((&me.auth_type, me.bearer_token.as_str()), (&AuthType::Bearer, "s3cret"), "auth the document lacks stays");
         assert_eq!(me.pre_request_script, "set_env(\"a\", \"b\")");
+        assert_eq!(me.post_response_script, "print(\"after\")");
         let headers: Vec<(&str, &str, &str)> = me.headers.iter().map(|h| (h.id.as_str(), h.key.as_str(), h.value.as_str())).collect();
         assert_eq!(headers, [("h2", "x-api-key", "k3y"), ("t2", "X-Trace", "1"), ("h1", "Authorization", "Bearer abc")]);
         assert_eq!(by_name(&merged, "Keys").bearer_token, "real-token");

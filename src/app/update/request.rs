@@ -604,6 +604,13 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
             let task = tab.pre_request_editor.update(&msg);
             return for_tab(&tab.id, task, RequestMsg::PreRequestScriptEdited);
         }
+        RequestMsg::PostResponseScriptEdited(msg) => {
+            if editor_message_edits_content(&msg) {
+                tab.modified = true;
+            }
+            let task = tab.post_response_editor.update(&msg);
+            return for_tab(&tab.id, task, RequestMsg::PostResponseScriptEdited);
+        }
         RequestMsg::TestScriptEdited(msg) => {
             if editor_message_edits_content(&msg) {
                 tab.modified = true;
@@ -1372,6 +1379,11 @@ fn toggle_comments(tab: &mut RequestTabState) -> Task<Message> {
         RequestTab::Scripts if tab.test_editor.has_keyboard_focus() => {
             tab.modified = true;
             toggle(&mut tab.test_editor).map(|m| Message::Request(RequestMsg::TestScriptEdited(m)))
+        }
+        RequestTab::Scripts if tab.post_response_editor.has_keyboard_focus() => {
+            tab.modified = true;
+            toggle(&mut tab.post_response_editor)
+                .map(|m| Message::Request(RequestMsg::PostResponseScriptEdited(m)))
         }
         RequestTab::Scripts if tab.pre_request_editor.has_keyboard_focus() => {
             tab.modified = true;
@@ -3970,10 +3982,11 @@ mod tab_routing_tests {
     #[test]
     fn a_paste_lands_in_the_tab_it_was_made_in_after_a_switch() {
         type Editor = (fn(iced_code_editor::Message) -> RequestMsg, fn(&RequestTabState) -> String);
-        let editors: [Editor; 4] = [
+        let editors: [Editor; 5] = [
             (RequestMsg::BodyEdited, |t| t.body_editor.content()),
             (RequestMsg::GraphQLVariablesEdited, |t| t.graphql_variables_editor.content()),
             (RequestMsg::PreRequestScriptEdited, |t| t.pre_request_editor.content()),
+            (RequestMsg::PostResponseScriptEdited, |t| t.post_response_editor.content()),
             (RequestMsg::TestScriptEdited, |t| t.test_editor.content()),
         ];
         let dir = TempDir::new("paste-tab");

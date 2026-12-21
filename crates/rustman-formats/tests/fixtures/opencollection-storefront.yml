@@ -87,6 +87,8 @@ items:
           scripts:
             - type: before-request
               code: console.log('request before')
+            - type: after-response
+              code: console.log('request after')
             - type: tests
               code: expect(res.body).to.be.an('array')
         settings:

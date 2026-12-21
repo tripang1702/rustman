@@ -344,6 +344,7 @@ fn start_run(state: &mut AppState) -> Task<Message> {
     let global_scripts = Scripts {
         pre_request: state.global_pre_request_editor.text(),
         test: state.global_test_editor.text(),
+        ..Scripts::default()
     };
     let global_proxy = state.proxy_settings.resolve();
     let effective_proxy = collection.settings_or_default().proxy.resolve(&global_proxy);

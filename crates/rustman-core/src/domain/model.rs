@@ -51,10 +51,11 @@ pub struct Request {
     pub tags: Vec<String>,
 }
 
-/// The pre-request and test scripts.
+/// The pre-request, post-response and test scripts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Scripts {
     pub pre_request: String,
+    pub post_response: String,
     pub test: String,
 }
 
@@ -861,6 +862,7 @@ impl From<SavedRequest> for Request {
             script_cookies: r.cookies,
             scripts: Scripts {
                 pre_request: r.pre_request_script,
+                post_response: r.post_response_script,
                 test: r.test_script,
             },
             timeout_ms: r.timeout_ms,
@@ -942,6 +944,7 @@ impl From<Request> for SavedRequest {
             aws_service: aws_v4.service,
             aws_profile_name: aws_v4.profile_name,
             pre_request_script: r.scripts.pre_request,
+            post_response_script: r.scripts.post_response,
             test_script: r.scripts.test,
             timeout_ms: r.timeout_ms,
             follow_redirects: r.follow_redirects,
@@ -1043,6 +1046,8 @@ struct SavedRequestRef<'a> {
     #[serde(default, skip_serializing_if = "is_empty_str")]
     aws_profile_name: &'a str,
     pre_request_script: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    post_response_script: &'a str,
     test_script: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     timeout_ms: Option<u64>,
@@ -1138,6 +1143,7 @@ impl Serialize for Request {
             aws_service: &auth.aws_v4.service,
             aws_profile_name: &auth.aws_v4.profile_name,
             pre_request_script: &self.scripts.pre_request,
+            post_response_script: &self.scripts.post_response,
             test_script: &self.scripts.test,
             timeout_ms: self.timeout_ms,
             follow_redirects: self.follow_redirects,

@@ -74,7 +74,7 @@ The app makes no network call you didn't ask for. The one you can turn on is the
 - **Collection runner.** Run a collection from the title bar or a collection's menu with a request checklist, environment, iterations, CSV/JSON data rows, tag filters, parallel concurrency, pause/stop, live per-iteration results and request/response detail, and JSON, JUnit or HTML reports. `rustman-cli run` uses the same runner.
 - **WebSocket.** Type a `ws://` or `wss://` URL and the panel switches to WebSocket mode. Connections use the same TLS settings, proxy and timeout as requests. Binary frames show as size and hex, and the message list keeps the newest 1,000.
 - **Code editor.** Syntax highlighting and line numbers for the request body and the response, with full text selection.
-- **Scripting.** Pre-request and test scripts in a small language written in Rust. See [Scripting](#scripting).
+- **Scripting.** Pre-request, post-response and test scripts in a small language written in Rust. See [Scripting](#scripting).
 - **Response examples.** Save the current response from the response header, or create an example by hand from a request's menu with its status, headers and body. Examples appear under their request in the sidebar; open one for a read-only view of the request snapshot and response, or press **Try** to send that snapshot in a new unlinked tab without changing the saved request. Examples are excluded from the sidebar's drag and drop.
 
 ### Import and export
@@ -128,11 +128,11 @@ Settings → About → Updates checks GitHub releases and installs a newer one i
 
 ![Rustman Scripting](docs/rustman-scripting.png)
 
-Pre-request and test scripts run on [**rustman-engine**](https://github.com/rust-man-org/rustman-engine), a small scripting language written in Rust for this app: not JavaScript, no `pm.*` API, no embedded runtime. A test script's assertions land in the response's **Tests** tab, with a selectable **Console** for anything you `print(...)`. **Global scripts** (Settings → General) run before every request's own scripts, so common setup isn't copied into each request.
+Pre-request, post-response and test scripts run on [**rustman-engine**](https://github.com/rust-man-org/rustman-engine), a small scripting language written in Rust for this app: not JavaScript, no `pm.*` API, no embedded runtime. A test script's assertions land in the response's **Tests** tab, with a selectable **Console** for anything you `print(...)`. **Global scripts** (Settings → General) and collection scripts run around every request's own scripts, and a request's post-response script runs after the response and before its tests.
 
-A pre-request script's `set_env` applies to the request it runs for, so a `{{token}}` it sets is the one that is sent. In a test script, `body()` returns the body that was sent, including `set_body` changes.
+A pre-request script's `set_env` applies to the request it runs for, so a `{{token}}` it sets is the one that is sent; `set_header`/`delete_header`, `set_body`, `set_url` and `set_method` change only that send. In a post-response or test script, `body()` and `url()` return what was sent, with variables filled in. `interpolate(...)` fills `{{variables}}` and dynamic `{{$...}}` values inside a script.
 
-You get `env`/`set_env`, `header`/`headers`/`set_header`, `cookie`, `body`/`set_body`, `url`, `test`, `print`, `contains`, base64, `jwt_decode`, `json_parse`/`json_stringify`, and AES-256-GCM. `==` compares lists and objects by content. `contains` covers keyword checks:
+The language has `let`, `if`/`else if`/`else`, `while`/`for` loops, `fn` functions, indexing, arithmetic (`*`, `/`, `%`, unary `-`), regex (`regex_match`/`regex_replace`), `len`/`keys`/`values`, request reads (`method`, `request_name`, `tags`) and response metadata (`status_text`, `headers`, `duration_ms`, `url`, `size_bytes`). You get `env`/`set_env`, `header`/`headers`/`set_header`/`delete_header`, `cookie`, `body`/`set_body`, `url`/`set_url`/`set_method`, `test`, `print`, `contains`, base64, `jwt_decode`, `json_parse`/`json_stringify`, and AES-256-GCM. `==` compares lists and objects by content. `contains` covers keyword checks:
 
 ```
 test("no stack trace leaked", !contains(response.text(), "panicked at"))
@@ -167,7 +167,7 @@ target/release/rustman-cli docs api.postman_collection.json --out api-docs.html 
 - A collection's `.env` setting is loaded relative to the collection file (or the data directory for saved collections), with `{{process.env.X}}` reading the OS environment.
 - A collection's proxy setting applies to its requests; a saved collection inherits the app's saved global proxy, while a collection file starts from the environment proxy (`System`). PAC scripts are not supported.
 - `--request <NAME>` sends only the requests with that name or id.
-- Pre-request and test scripts run, plus the app's global scripts for a saved collection. What one request's scripts set, the next one reads. `--no-scripts` turns them off.
+- Pre-request, post-response and test scripts run, plus the collection's scripts and the app's global scripts for a saved collection. What one request's scripts set, the next one reads. `--no-scripts` turns them off.
 - `--json` prints the results as JSON, masking secret variable and `.env` values as `****` in its output and in JSON/JUnit/HTML reports. `--timeout <MS>` (default 30000), `--insecure` and `--data-dir <DIR>` cover the rest; `rustman-cli --help` lists everything.
 - A request fails when no response came back, its status is 400 or more, or a test failed. The exit status is 0 when nothing failed, 1 when a request failed, and 2 when nothing could be run.
 

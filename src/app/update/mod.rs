@@ -67,6 +67,7 @@ pub(crate) fn marks_session_dirty(message: &Message) -> bool {
         crate::message::RequestMsg::BodyEdited(editor_msg)
         | crate::message::RequestMsg::GraphQLVariablesEdited(editor_msg)
         | crate::message::RequestMsg::PreRequestScriptEdited(editor_msg)
+        | crate::message::RequestMsg::PostResponseScriptEdited(editor_msg)
         | crate::message::RequestMsg::TestScriptEdited(editor_msg),
     ) = message
         && editor_message_is_pointer_only(editor_msg)
@@ -397,6 +398,9 @@ mod dirty_tests {
         let hover = EditorMessage::MouseHover(iced::Point::new(4.0, 4.0));
         assert!(!marks_session_dirty(&Message::Request(
             RequestMsg::BodyEdited(hover.clone())
+        )));
+        assert!(!marks_session_dirty(&Message::Request(
+            RequestMsg::PostResponseScriptEdited(hover.clone())
         )));
         assert!(!marks_session_dirty(&Message::Request(
             RequestMsg::TestScriptEdited(hover)

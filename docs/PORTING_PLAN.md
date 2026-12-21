@@ -724,6 +724,26 @@ client credentials/password, (c) Digest/NTLM, (d) OAuth2 auth code.
 
 ## 7. Milestone 4 — Scripting: request/response API, post-response phase, loops
 
+> **Status (Dec 2026, part 1 — engine v0.2.0, response fields,
+> post-response, interpolate):** `rustman-engine` v0.2.0 adds `while`/`for`
+> loops, `fn`/`return` functions, `break`/`continue`, `else if`, `* / %` and
+> unary `-`, indexing, `len`/`keys`/`values`, `regex_match`/`regex_replace`,
+> request reads (`method`, `request_name`, `tags`), `set_url`, `set_method`,
+> `delete_header`, `interpolate`, the extra response fields (`status_text`,
+> `headers`, `duration_ms`, `url`, `size_bytes`) and bounded limits (10,000
+> loop iterations/calls/effects, call depth 64, 32 MiB of effect text). The
+> host maps the new inputs/effects in `rustman-script` (`run_with` +
+> `HostHooks`), and `interpolate` resolves named and dynamic `{{$...}}`
+> values through `rustman_core::vars::substitute_in`. Request-level
+> `post_response_script` is persisted additively (skipped when empty),
+> editable in the request Scripts tab and collection settings, mapped through
+> OpenCollection `after-response`, and run between the collection's
+> post-response script and the test scripts. `docs/scripting.html`, its LLM
+> prompt, the README and `DEVELOPMENT.md` are updated. Still open for M4:
+> runtime/collection variable effects, folder scripts and script flow,
+> `iterationData`, and 7.4 runner control (`set_next_request`,
+> `skip_request`, `stop_execution`).
+
 **Bruno reference:** `testing/script/javascript-reference.md`,
 `script-flow.md`, `inbuilt-libraries.md`, `dynamic-variables.md`.
 

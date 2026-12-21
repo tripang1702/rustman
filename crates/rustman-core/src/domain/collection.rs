@@ -657,6 +657,9 @@ pub struct SavedRequest {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub aws_profile_name: String,
     pub pre_request_script: String,
+    /// Runs after the response arrives, before the test scripts.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub post_response_script: String,
     pub test_script: String,
     /// Per-request timeout; `None` uses the global one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -805,6 +808,7 @@ pub struct SavedRequestSnapshot {
     pub aws_profile_name: String,
     pub pre_request_script: String,
     pub test_script: String,
+    pub post_response_script: String,
     pub timeout_ms: Option<u64>,
     pub follow_redirects: Option<bool>,
     pub max_redirects: Option<usize>,
@@ -866,6 +870,7 @@ impl Default for SavedRequestSnapshot {
             aws_profile_name: String::new(),
             pre_request_script: String::new(),
             test_script: String::new(),
+            post_response_script: String::new(),
             timeout_ms: None,
             follow_redirects: None,
             max_redirects: None,
@@ -929,6 +934,7 @@ impl From<&SavedRequest> for SavedRequestSnapshot {
             aws_profile_name: request.aws_profile_name.clone(),
             pre_request_script: request.pre_request_script.clone(),
             test_script: request.test_script.clone(),
+            post_response_script: request.post_response_script.clone(),
             timeout_ms: request.timeout_ms,
             follow_redirects: request.follow_redirects,
             max_redirects: request.max_redirects,
@@ -994,6 +1000,7 @@ impl From<&crate::domain::model::Request> for SavedRequestSnapshot {
             aws_profile_name: auth.aws_v4.profile_name.clone(),
             pre_request_script: request.scripts.pre_request.clone(),
             test_script: request.scripts.test.clone(),
+            post_response_script: request.scripts.post_response.clone(),
             timeout_ms: request.timeout_ms,
             follow_redirects: request.follow_redirects,
             max_redirects: request.max_redirects,
@@ -1088,6 +1095,9 @@ impl SavedRequestSnapshot {
             .pre_request_script
             .clone_from(&self.pre_request_script);
         request.test_script.clone_from(&self.test_script);
+        request
+            .post_response_script
+            .clone_from(&self.post_response_script);
         request.timeout_ms = self.timeout_ms;
         request.follow_redirects = self.follow_redirects;
         request.max_redirects = self.max_redirects;
@@ -1195,6 +1205,7 @@ impl SavedRequest {
             aws_service: String::new(),
             aws_profile_name: String::new(),
             pre_request_script: String::new(),
+            post_response_script: String::new(),
             test_script: String::new(),
             timeout_ms: None,
             follow_redirects: None,

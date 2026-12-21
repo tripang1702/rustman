@@ -10,7 +10,7 @@ use std::fmt;
 
 use crate::domain::environment::AppEnvironment;
 use crate::domain::model::{BodyKind, Request};
-use crate::domain::request::KeyValue;
+use crate::domain::request::{HttpMethod, KeyValue};
 use crate::domain::response::HttpResponse;
 use crate::vars::{VariableLayer, VariableScope};
 
@@ -24,13 +24,22 @@ pub struct ScriptInput {
     /// The request body, in both phases.
     pub body: String,
     pub url: String,
+    pub method: String,
+    pub request_name: String,
+    pub tags: Vec<String>,
     pub response: Option<ScriptResponse>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScriptResponse {
     pub status: u16,
+    pub status_text: String,
+    /// Response headers, sorted by lowercase name.
+    pub headers: Vec<(String, String)>,
     pub body: String,
+    pub duration_ms: u64,
+    pub url: String,
+    pub size_bytes: usize,
 }
 
 /// Something a script asked for.
@@ -38,9 +47,19 @@ pub struct ScriptResponse {
 pub enum Effect {
     SetEnv { name: String, value: String },
     SetHeader { name: String, value: String },
+    DeleteHeader(String),
     SetBody(String),
+    SetUrl(String),
+    SetMethod(String),
     Test { name: String, passed: bool },
     Log(String),
+}
+
+/// A header change a script asked for, in the order it asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeaderEdit {
+    Set { name: String, value: String },
+    Delete(String),
 }
 
 /// Why a script didn't run to the end, worded for the user.
@@ -74,6 +93,7 @@ pub enum ScriptSource {
     PreRequest,
     GlobalTest,
     CollectionPostResponse,
+    PostResponse,
     CollectionTest,
     Test,
 }
@@ -87,6 +107,7 @@ impl ScriptSource {
             Self::PreRequest => "Pre-request script",
             Self::GlobalTest => "Global test script",
             Self::CollectionPostResponse => "Collection post-response script",
+            Self::PostResponse => "Post-response script",
             Self::CollectionTest => "Collection test script",
             Self::Test => "Test script",
         }
@@ -109,10 +130,14 @@ pub struct TestResult {
 /// What a phase's scripts did, together.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScriptsOutcome {
-    /// Headers set, in order, to add to the outgoing request.
-    pub headers: Vec<(String, String)>,
+    /// Header sets and deletes, in the order the scripts made them.
+    pub header_edits: Vec<HeaderEdit>,
     /// The body last set, to send instead of the request's.
     pub body: Option<String>,
+    /// The URL last set, to send instead of the request's.
+    pub url: Option<String>,
+    /// The method last set, to send instead of the request's.
+    pub method: Option<HttpMethod>,
     pub tests: Vec<TestResult>,
     /// What the scripts printed, a failed script's earlier ones included.
     pub logs: Vec<ScriptLog>,
@@ -124,11 +149,29 @@ pub struct ScriptsOutcome {
 }
 
 impl ScriptsOutcome {
-    /// Sets the headers the scripts set on `request`, and makes the body
-    /// they set the one it sends.
+    /// Whether the scripts changed the request itself, so the next script's
+    /// input has to be built from the changed request.
+    fn changes_request(&self) -> bool {
+        !self.header_edits.is_empty()
+            || self.body.is_some()
+            || self.url.is_some()
+            || self.method.is_some()
+    }
+
+    /// Applies the header edits, URL, method and body the scripts changed to
+    /// `request`.
     fn apply_to(&self, request: &mut Request) {
-        for (name, value) in &self.headers {
-            set_header(&mut request.headers, name, value);
+        for edit in &self.header_edits {
+            match edit {
+                HeaderEdit::Set { name, value } => set_header(&mut request.headers, name, value),
+                HeaderEdit::Delete(name) => delete_header(&mut request.headers, name),
+            }
+        }
+        if let Some(url) = &self.url {
+            request.url.clone_from(url);
+        }
+        if let Some(method) = &self.method {
+            request.method = method.clone();
         }
         if let Some(body) = &self.body {
             request.body.text.clone_from(body);
@@ -140,6 +183,11 @@ impl ScriptsOutcome {
             };
         }
     }
+}
+
+/// Removes the enabled header rows named `name`, in any case.
+fn delete_header(rows: &mut Vec<KeyValue>, name: &str) {
+    rows.retain(|row| !(row.enabled && row.key.eq_ignore_ascii_case(name)));
 }
 
 /// Gives the enabled header rows named `name`, in any case, the one
@@ -183,6 +231,9 @@ impl ScriptInput {
             cookies: cookie_pairs(request),
             body: request.resolve_in(scope).body.sent_text(),
             url: request.url.clone(),
+            method: request.method.as_str().to_owned(),
+            request_name: request.name.clone(),
+            tags: request.tags.clone(),
             response: None,
         }
     }
@@ -230,12 +281,36 @@ impl Sent {
             cookies: cookie_pairs(request),
             body: self.body.clone(),
             url: self.url.clone(),
+            method: request.method.as_str().to_owned(),
+            request_name: request.name.clone(),
+            tags: request.tags.clone(),
             response: Some(ScriptResponse {
                 status: response.status,
+                status_text: response.status_text.clone(),
+                headers: response_headers(response),
                 body: response.body.clone(),
+                duration_ms: response.duration_ms,
+                url: self.url.clone(),
+                size_bytes: response.body_size,
             }),
         }
     }
+}
+
+/// The response's headers as sorted pairs, so scripts and tests see a
+/// stable order.
+fn response_headers(response: &HttpResponse) -> Vec<(String, String)> {
+    let mut headers: Vec<(String, String)> = response
+        .headers
+        .iter()
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    headers.sort_by(|a, b| {
+        a.0.to_ascii_lowercase()
+            .cmp(&b.0.to_ascii_lowercase())
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    headers
 }
 
 /// Runs the global pre-request script, then `request`'s own, and unless one
@@ -300,7 +375,7 @@ fn run_pre_request(
         ),
     ];
     run_scripts(host, &scripts, env, |done, env| {
-        if done.headers.is_empty() && done.body.is_none() {
+        if !done.changes_request() {
             return ScriptInput::pre_request_in(request, &with_env(scope, env));
         }
         let mut so_far = request.clone();
@@ -373,6 +448,10 @@ pub fn run_tests_with_collection_in(
             ScriptSource::CollectionPostResponse,
             collection.post_response,
         ),
+        (
+            ScriptSource::PostResponse,
+            request.scripts.post_response.as_str(),
+        ),
         (ScriptSource::CollectionTest, collection.tests),
         (ScriptSource::Test, request.scripts.test.as_str()),
     ];
@@ -442,8 +521,17 @@ fn run_scripts(
                         outcome.env_changed = true;
                     }
                 }
-                Effect::SetHeader { name, value } => outcome.headers.push((name, value)),
+                Effect::SetHeader { name, value } => {
+                    outcome.header_edits.push(HeaderEdit::Set { name, value });
+                }
+                Effect::DeleteHeader(name) => outcome.header_edits.push(HeaderEdit::Delete(name)),
                 Effect::SetBody(body) => outcome.body = Some(body),
+                Effect::SetUrl(url) => outcome.url = Some(url),
+                Effect::SetMethod(method) => {
+                    if let Ok(method) = method.parse::<HttpMethod>() {
+                        outcome.method = Some(method);
+                    }
+                }
                 Effect::Test { name, passed } => outcome.tests.push(TestResult { name, passed }),
                 Effect::Log(text) => outcome.logs.push(ScriptLog {
                     source: script,
@@ -861,7 +949,12 @@ pub(crate) mod tests {
             input.response,
             Some(ScriptResponse {
                 status: 201,
-                body: "made".into()
+                status_text: String::new(),
+                headers: vec![("x-id".into(), "7".into())],
+                body: "made".into(),
+                duration_ms: 0,
+                url: String::new(),
+                size_bytes: 0,
             })
         );
         assert_eq!(
@@ -1051,16 +1144,180 @@ pub(crate) mod tests {
     #[test]
     fn script_changes_apply_to_the_outgoing_request() {
         let outcome = ScriptsOutcome {
-            headers: vec![("X-A".into(), "1".into())],
+            header_edits: vec![HeaderEdit::Set {
+                name: "X-A".into(),
+                value: "1".into(),
+            }],
             body: Some("swapped".into()),
+            url: Some("https://api.test/new".into()),
+            method: Some(HttpMethod::Post),
             ..ScriptsOutcome::default()
         };
         let mut request = request("", "");
         outcome.apply_to(&mut request);
         assert_eq!(request.body.text, "swapped");
+        assert_eq!(request.url, "https://api.test/new");
+        assert_eq!(request.method, HttpMethod::Post);
         assert_eq!(
             (request.headers[0].key.as_str(), request.headers[0].enabled),
             ("X-A", true)
         );
+    }
+
+    #[test]
+    fn header_edits_apply_in_the_order_the_scripts_made_them() {
+        let mut removed = request("", "");
+        removed.scripts.pre_request = "own".into();
+        removed.headers = vec![row("X-Old", "1", true), row("X-Other", "2", true)];
+        let host = FakeHost {
+            effects: vec![(
+                "own",
+                vec![
+                    set_header("x-old", "new"),
+                    Effect::DeleteHeader("X-Old".into()),
+                ],
+            )],
+            ..FakeHost::default()
+        };
+        assert!(prepare(&host, "", &mut removed, None).error.is_none());
+        assert_eq!(rows(&removed.headers), [("X-Other", "2", true)]);
+
+        let mut re_added = request("", "");
+        re_added.scripts.pre_request = "own".into();
+        re_added.headers = vec![row("X-Old", "1", true)];
+        let host = FakeHost {
+            effects: vec![(
+                "own",
+                vec![
+                    Effect::DeleteHeader("X-Old".into()),
+                    set_header("X-Old", "new"),
+                ],
+            )],
+            ..FakeHost::default()
+        };
+        assert!(prepare(&host, "", &mut re_added, None).error.is_none());
+        assert_eq!(rows(&re_added.headers), [("X-Old", "new", true)]);
+    }
+
+    #[test]
+    fn a_script_can_change_url_and_method_and_the_next_script_sees_it() {
+        let host = FakeHost {
+            effects: vec![(
+                "global",
+                vec![
+                    Effect::SetUrl("https://api.test/new".into()),
+                    Effect::SetMethod("put".into()),
+                ],
+            )],
+            ..FakeHost::default()
+        };
+        let mut sent = request("own", "");
+        sent.url = "https://api.test/old".into();
+        sent.method = HttpMethod::Get;
+        assert!(prepare(&host, "global", &mut sent, None).error.is_none());
+        let inputs = host.inputs.borrow();
+        assert_eq!(inputs[1].1.url, "https://api.test/new");
+        assert_eq!(inputs[1].1.method, "PUT");
+        assert_eq!(sent.url, "https://api.test/new");
+        assert_eq!(sent.method, HttpMethod::Put);
+    }
+
+    #[test]
+    fn post_response_script_runs_after_collection_post_response_and_before_tests() {
+        let host = FakeHost {
+            effects: vec![
+                ("collection post", vec![Effect::Log("c".into())]),
+                ("own post", vec![Effect::Log("p".into())]),
+                (
+                    "own test",
+                    vec![Effect::Test {
+                        name: "t".into(),
+                        passed: true,
+                    }],
+                ),
+            ],
+            ..FakeHost::default()
+        };
+        let mut sent = request("", "own test");
+        sent.scripts.post_response = "own post".into();
+        let outcome = run_tests_with_collection_in(
+            &host,
+            "",
+            CollectionResponseScripts {
+                post_response: "collection post",
+                tests: "",
+            },
+            &sent,
+            &HttpResponse::default(),
+            &VariableScope::empty(),
+            None,
+        );
+        let sources: Vec<String> = host
+            .inputs
+            .borrow()
+            .iter()
+            .map(|(source, _)| source.clone())
+            .collect();
+        assert_eq!(sources, ["collection post", "own post", "own test"]);
+        assert_eq!(
+            outcome.logs,
+            [
+                ScriptLog {
+                    source: ScriptSource::CollectionPostResponse,
+                    text: "c".into()
+                },
+                ScriptLog {
+                    source: ScriptSource::PostResponse,
+                    text: "p".into()
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn test_scripts_see_response_metadata_and_request_metadata() {
+        let host = FakeHost::default();
+        let mut sent = request("", "own");
+        sent.name = "List items".into();
+        sent.method = HttpMethod::Post;
+        sent.tags = vec!["smoke".into()];
+        sent.url = "https://api.example.com/items".into();
+        let mut response = HttpResponse {
+            status: 201,
+            status_text: "Created".into(),
+            body: "{\"id\": 7}".into(),
+            body_size: 8,
+            duration_ms: 17,
+            ..HttpResponse::default()
+        };
+        response.headers.insert("x-z".into(), "1".into());
+        response
+            .headers
+            .insert("content-type".into(), "application/json".into());
+
+        let input = ScriptInput::test(&sent, None, &response);
+        assert_eq!(input.method, "POST");
+        assert_eq!(input.request_name, "List items");
+        assert_eq!(input.tags, ["smoke"]);
+        let response_input = input.response.expect("response input");
+        assert_eq!(response_input.status, 201);
+        assert_eq!(response_input.status_text, "Created");
+        assert_eq!(
+            response_input.headers,
+            [
+                ("content-type".to_owned(), "application/json".to_owned()),
+                ("x-z".to_owned(), "1".to_owned())
+            ],
+            "headers are sorted by name"
+        );
+        assert_eq!(response_input.duration_ms, 17);
+        assert_eq!(response_input.url, "https://api.example.com/items");
+        assert_eq!(response_input.size_bytes, 8);
+
+        let pre = ScriptInput::pre_request(&sent, None);
+        assert_eq!(pre.method, "POST");
+        assert_eq!(pre.request_name, "List items");
+        assert_eq!(pre.tags, ["smoke"]);
+        let _ = host;
     }
 }

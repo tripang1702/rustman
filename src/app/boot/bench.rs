@@ -307,7 +307,11 @@ fn wal_bytes(dir: &Path) -> u64 {
 }
 
 fn body_bytes(snap: &TabSnapshot) -> usize {
-    snap.body.len() + snap.graphql_variables.len() + snap.pre_request_script.len() + snap.test_script.len()
+    snap.body.len()
+        + snap.graphql_variables.len()
+        + snap.pre_request_script.len()
+        + snap.post_response_script.len()
+        + snap.test_script.len()
 }
 
 // ── Startup ───────────────────────────────────────────────────────────────────

@@ -277,6 +277,7 @@ pub struct RequestTabState {
     pub aws_service: String,
     pub aws_profile_name: String,
     pub pre_request_editor: CodeEditor,
+    pub post_response_editor: CodeEditor,
     pub test_editor: CodeEditor,
     pub active_request_tab: crate::message::RequestTab,
     pub active_response_tab: crate::message::ResponseTab,
@@ -669,6 +670,7 @@ impl RequestTabState {
             script_cookies: self.cookies.clone(),
             scripts: Scripts {
                 pre_request: self.pre_request_editor.content(),
+                post_response: self.post_response_editor.content(),
                 test: self.test_editor.content(),
             },
             timeout_ms: self.timeout_ms,
@@ -789,6 +791,7 @@ impl RequestTabState {
             aws_service: String::new(),
             aws_profile_name: String::new(),
             pre_request_editor: make_code_editor(text.pre_request_script, "txt"),
+            post_response_editor: make_code_editor(text.post_response_script, "txt"),
             test_editor: make_code_editor(text.test_script, "txt"),
             active_request_tab: crate::message::RequestTab::Params,
             active_response_tab: crate::message::ResponseTab::Body,
@@ -1360,6 +1363,7 @@ impl RequestTabState {
             &mut self.graphql_variables_editor,
             &mut self.response_editor,
             &mut self.pre_request_editor,
+            &mut self.post_response_editor,
             &mut self.test_editor,
         ] {
             editor.set_theme(style);
@@ -1440,6 +1444,7 @@ impl RequestTabState {
                 body_syntax: body_syntax_for(&req.body_type, &req.body),
                 graphql_variables: &req.graphql_variables,
                 pre_request_script: &req.pre_request_script,
+                post_response_script: &req.post_response_script,
                 test_script: &req.test_script,
             })
         };
@@ -1578,6 +1583,7 @@ impl RequestTabState {
                 body_syntax,
                 graphql_variables: &snap.graphql_variables,
                 pre_request_script: &snap.pre_request_script,
+                post_response_script: &snap.post_response_script,
                 test_script: &snap.test_script,
             })
         };
@@ -1593,6 +1599,7 @@ struct EditorText<'a> {
     body_syntax: &'a str,
     graphql_variables: &'a str,
     pre_request_script: &'a str,
+    post_response_script: &'a str,
     test_script: &'a str,
 }
 
@@ -1603,6 +1610,7 @@ impl EditorText<'static> {
         body_syntax: "json",
         graphql_variables: "",
         pre_request_script: "",
+        post_response_script: "",
         test_script: "",
     };
 }
@@ -2003,6 +2011,7 @@ impl TabManager {
             tab.body_editor.invalidate_render_cache();
             tab.response_editor.invalidate_render_cache();
             tab.pre_request_editor.invalidate_render_cache();
+            tab.post_response_editor.invalidate_render_cache();
             tab.test_editor.invalidate_render_cache();
             for viewer in tab.form_viewers.values_mut() {
                 viewer.invalidate();
@@ -2114,6 +2123,8 @@ pub struct TabSnapshot {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub aws_profile_name: String,
     pub pre_request_script: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub post_response_script: String,
     pub test_script: String,
     pub saved_as: Option<(String, String)>,
     #[serde(default)]
@@ -2211,6 +2222,7 @@ impl From<&RequestTabState> for TabSnapshot {
             aws_service: t.aws_service.clone(),
             aws_profile_name: t.aws_profile_name.clone(),
             pre_request_script: t.pre_request_editor.content(),
+            post_response_script: t.post_response_editor.content(),
             test_script: t.test_editor.content(),
             saved_as: t.saved_as.clone(),
             active_request_tab: t.active_request_tab.clone(),

@@ -6,12 +6,13 @@ use rustman_core::text::{head_capped, human_size};
 
 use crate::consts::CONSOLE_BYTES;
 
-const SOURCES: [ScriptSource; 7] = [
+const SOURCES: [ScriptSource; 8] = [
     ScriptSource::GlobalPreRequest,
     ScriptSource::CollectionPreRequest,
     ScriptSource::PreRequest,
     ScriptSource::GlobalTest,
     ScriptSource::CollectionPostResponse,
+    ScriptSource::PostResponse,
     ScriptSource::CollectionTest,
     ScriptSource::Test,
 ];
@@ -23,6 +24,7 @@ fn tag(source: ScriptSource) -> &'static str {
         ScriptSource::PreRequest => "[pre] ",
         ScriptSource::GlobalTest => "[global test] ",
         ScriptSource::CollectionPostResponse => "[collection post] ",
+        ScriptSource::PostResponse => "[post] ",
         ScriptSource::CollectionTest => "[collection test] ",
         ScriptSource::Test => "[test] ",
     }

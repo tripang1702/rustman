@@ -204,6 +204,7 @@ fn saved_data(data_dir: &Path) -> Result<(Workspace, SavedSettings), String> {
             global: Scripts {
                 pre_request: session.global_pre_request_script,
                 test: session.global_test_script,
+                ..Scripts::default()
             },
             proxy: session.proxy_settings,
         },

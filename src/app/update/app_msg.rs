@@ -55,6 +55,7 @@ pub(super) fn focus_url_bar(state: &mut AppState) -> Task<Message> {
     tab.body_editor.lose_focus();
     tab.graphql_variables_editor.lose_focus();
     tab.pre_request_editor.lose_focus();
+    tab.post_response_editor.lose_focus();
     tab.test_editor.lose_focus();
     tab.response_editor.lose_focus();
     iced::widget::operation::focus(crate::ui::request::url_bar::URL_EDITOR_ID)

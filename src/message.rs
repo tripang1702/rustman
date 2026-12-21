@@ -457,6 +457,7 @@ pub enum RequestMsg {
     },
     // Scripts
     PreRequestScriptEdited(iced_code_editor::Message),
+    PostResponseScriptEdited(iced_code_editor::Message),
     TestScriptEdited(iced_code_editor::Message),
     // Request-scope variables
     VarAdded,

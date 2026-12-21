@@ -479,7 +479,9 @@ impl AppState {
                         && tab.form_viewers.values().any(|v| v.editor().has_keyboard_focus()))
             }
             RequestTab::Scripts => {
-                tab.pre_request_editor.has_keyboard_focus() || tab.test_editor.has_keyboard_focus()
+                tab.pre_request_editor.has_keyboard_focus()
+                    || tab.post_response_editor.has_keyboard_focus()
+                    || tab.test_editor.has_keyboard_focus()
             }
             _ => false,
         };

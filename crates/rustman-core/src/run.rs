@@ -696,6 +696,7 @@ mod tests {
         let global = Scripts {
             pre_request: "global".into(),
             test: String::new(),
+            ..Scripts::default()
         };
         let mut env = env();
 
@@ -866,12 +867,11 @@ mod tests {
 
         assert!(run.skipped);
         assert!(runner.transport.sent.borrow().is_empty());
-        assert!(
-            run.pre_request
-                .headers
-                .iter()
-                .any(|(name, value)| { name == "Accept" && value == "text/event-stream" })
-        );
+        assert!(run.pre_request.header_edits.iter().any(|edit| matches!(
+            edit,
+            crate::script::HeaderEdit::Set { name, value }
+                if name == "Accept" && value == "text/event-stream"
+        )));
     }
 
     #[test]

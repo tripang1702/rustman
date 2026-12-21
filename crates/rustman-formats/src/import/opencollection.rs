@@ -554,7 +554,8 @@ fn request_from_item(
         req.request_vars = parse_variables(runtime.get("variables"));
         let (pre, after, tests) = parse_scripts(runtime.get("scripts"));
         req.pre_request_script = pre;
-        req.test_script = join_scripts([after, tests]);
+        req.post_response_script = after;
+        req.test_script = tests;
         if runtime
             .get("assertions")
             .and_then(Value::as_array)
@@ -1448,6 +1449,7 @@ mod tests {
         assert_eq!(list.request_vars[0].value, "42");
         assert_eq!(list.request_vars[0].kind, VariableKind::Number);
         assert_eq!(list.pre_request_script, "console.log('request before')");
+        assert_eq!(list.post_response_script, "console.log('request after')");
         assert_eq!(list.test_script, "expect(res.body).to.be.an('array')");
         assert_eq!(list.encode_url, Some(true));
         assert_eq!(list.timeout_ms, Some(5000));
