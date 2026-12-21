@@ -2,7 +2,7 @@
 //! only "remote" state is a ref written by hand or a URL never contacted.
 
 use git2::Repository;
-use rustman_core::domain::collection::SavedRequest;
+use rustman_core::domain::collection::{CollectionSource, SavedRequest};
 use rustman_core::domain::group::ImportedCollection;
 use rustman_git::vcs::*;
 use rustman_testkit::{
@@ -416,6 +416,100 @@ fn committed_files_hold_no_secrets() {
 }
 
 #[test]
+fn collection_settings_secrets_stay_out_of_git_and_keep_local_values() {
+    use rustman_core::domain::collection::{
+        ClientCertificate, CollectionAuth, CollectionProxy, CollectionSettings,
+    };
+    let settings = CollectionSettings {
+        auth: CollectionAuth {
+            auth_type: rustman_core::domain::request::AuthType::Bearer,
+            bearer_token: "git-tok".into(),
+            ..CollectionAuth::default()
+        },
+        headers: vec![
+            kv("h-auth", "Authorization", "Bearer hdr", true),
+            kv("h-tag", "X-Tag", "keep", true),
+        ],
+        proxy: CollectionProxy {
+            username: "proxy-user".into(),
+            password: "proxy-pw".into(),
+            ..CollectionProxy::default()
+        },
+        client_certificates: vec![ClientCertificate {
+            domain: "api.example.com".into(),
+            passphrase: "cert-pw".into(),
+            ..ClientCertificate::default()
+        }],
+        ..CollectionSettings::default()
+    };
+    let mut local = second_collection();
+    local.collection.settings = Some(Box::new(settings));
+
+    let mut pulled = without_secrets(&local);
+    let stripped = pulled.collection.settings.as_ref().unwrap();
+    assert_eq!(stripped.auth.bearer_token, "");
+    assert_eq!(stripped.headers[0].value, "");
+    assert_eq!(stripped.proxy.password, "");
+    assert_eq!(stripped.client_certificates[0].passphrase, "");
+
+    let changed = pulled.collection.settings.as_mut().unwrap();
+    changed.auth.basic_user = "teammate".into();
+    changed.headers[1].value = "teammate".into();
+    changed.proxy.username = "teammate".into();
+    keep_local_collection_secrets(&mut pulled, &local.collection);
+
+    let merged = pulled.collection.settings.unwrap();
+    assert_eq!(merged.auth.bearer_token, "git-tok");
+    assert_eq!(merged.auth.basic_user, "teammate");
+    assert_eq!(merged.headers[0].value, "Bearer hdr");
+    assert_eq!(merged.headers[1].value, "teammate");
+    assert_eq!(merged.proxy.password, "proxy-pw");
+    assert_eq!(merged.proxy.username, "teammate");
+    assert_eq!(merged.client_certificates[0].passphrase, "cert-pw");
+}
+
+#[test]
+fn a_local_folder_source_stays_local_and_comes_back_from_the_database() {
+    let dir = repo("vcs-local-source");
+    let mut local = sample_collection();
+    local.collection.source = Some(CollectionSource {
+        url: String::new(),
+        format: "Bruno collection".into(),
+        fetched_at: 1,
+        etag: None,
+        last_modified: None,
+        headers: Vec::new(),
+        operations: Default::default(),
+        local_folder: Some("/Users/someone/bruno/Shop".into()),
+    });
+    write_working_tree(dir.path(), std::slice::from_ref(&local), "", "").unwrap();
+    let file = std::fs::read_to_string(dir.path().join(format!("{COLLECTION_ID}.json"))).unwrap();
+    assert!(
+        !file.contains("/Users/someone/bruno/Shop"),
+        "the local path stays out of git: {file}"
+    );
+    let mut pulled = load_collections_from(dir.path())
+        .unwrap()
+        .collections
+        .remove(0);
+    assert_eq!(
+        pulled.collection.source.as_ref().unwrap().local_folder,
+        None
+    );
+    keep_local_collection_secrets(&mut pulled, &local.collection);
+    assert_eq!(
+        pulled
+            .collection
+            .source
+            .as_ref()
+            .unwrap()
+            .local_folder
+            .as_deref(),
+        Some("/Users/someone/bruno/Shop")
+    );
+}
+
+#[test]
 fn blank_incoming_secrets_keep_the_local_ones() {
     let (dir, _) = committed_repo("Storefront API");
     let local = sample_collection();
@@ -496,6 +590,172 @@ fn a_url_password_stays_local_unless_git_changed_the_url() {
         moved.requests[0].url, "https://me@y.io/b",
         "a teammate's edit"
     );
+}
+
+#[test]
+fn secret_variables_stay_out_of_git_and_keep_local_values() {
+    use rustman_core::domain::collection::{
+        CollectionSettings, ExampleResponse, ResponseExample, SavedRequestSnapshot,
+    };
+    use rustman_core::domain::environment::EnvVariable;
+    use rustman_core::domain::group::Group;
+
+    let mut secret = EnvVariable::new("token".into(), "variable-secret".into());
+    secret.secret = true;
+    let plain = EnvVariable::new("base".into(), "https://api.test".into());
+
+    let mut local = sample_collection();
+    local.collection.variables = vec![secret.clone(), plain.clone()];
+    local.collection.settings = Some(Box::new(CollectionSettings {
+        response_vars: vec![secret.clone()],
+        ..CollectionSettings::default()
+    }));
+    local.requests[0].request_vars = vec![secret.clone(), plain.clone()];
+    let snapshot = SavedRequestSnapshot {
+        request_vars: vec![secret.clone()],
+        ..SavedRequestSnapshot::from(&local.requests[0])
+    };
+    local.requests[0].examples.push(ResponseExample::new(
+        "With request vars".into(),
+        snapshot,
+        ExampleResponse {
+            status: 204,
+            status_text: "No Content".into(),
+            ..ExampleResponse::default()
+        },
+    ));
+    local.groups[0].variables = vec![secret.clone()];
+    local.groups[0].groups[0].variables = vec![secret.clone()];
+    local.groups[0].groups[0].requests[0].request_vars = vec![secret.clone()];
+
+    let dir = repo("vcs-secret-vars");
+    write_working_tree(dir.path(), std::slice::from_ref(&local), "", "").unwrap();
+    let file =
+        std::fs::read_to_string(dir.path().join(format!("{}.json", local.collection.id))).unwrap();
+    assert!(
+        !file.contains("variable-secret"),
+        "a secret variable reached git"
+    );
+    assert!(file.contains("\"secret\": true"), "{file}");
+    assert!(
+        file.contains("https://api.test"),
+        "plain variables stay in git"
+    );
+
+    let mut pulled = without_secrets(&local);
+    assert_eq!(pulled.collection.variables[0].value, "");
+    assert!(pulled.collection.variables[0].secret);
+    assert_eq!(pulled.collection.variables[1].value, "https://api.test");
+    assert_eq!(
+        pulled.collection.settings.as_ref().unwrap().response_vars[0].value,
+        ""
+    );
+    assert_eq!(pulled.requests[0].request_vars[0].value, "");
+    assert_eq!(
+        pulled.requests[0].examples[0].request.request_vars[0].value,
+        ""
+    );
+    assert_eq!(pulled.groups[0].variables[0].value, "");
+    assert_eq!(pulled.groups[0].groups[0].variables[0].value, "");
+    assert_eq!(
+        pulled.groups[0].groups[0].requests[0].request_vars[0].value,
+        ""
+    );
+
+    pulled.collection.variables[1].value = "https://teammate.test".into();
+    pulled.requests[0].request_vars[1].value = "https://teammate.test".into();
+    let local_requests: Vec<SavedRequest> = local.all_requests().into_iter().cloned().collect();
+    keep_local_secrets(&mut pulled, &local_requests);
+    keep_local_collection_secrets(&mut pulled, &local.collection);
+    let local_groups: Vec<Group> = local.all_groups().into_iter().map(Group::from).collect();
+    keep_local_group_secrets(&mut pulled, &local_groups);
+
+    assert_eq!(pulled.collection.variables[0].value, "variable-secret");
+    assert_eq!(
+        pulled.collection.variables[1].value, "https://teammate.test",
+        "non-secret variable edits follow git"
+    );
+    assert_eq!(
+        pulled.collection.settings.as_ref().unwrap().response_vars[0].value,
+        "variable-secret"
+    );
+    assert_eq!(pulled.requests[0].request_vars[0].value, "variable-secret");
+    assert_eq!(
+        pulled.requests[0].request_vars[1].value,
+        "https://teammate.test"
+    );
+    assert_eq!(
+        pulled.requests[0].examples[0].request.request_vars[0].value,
+        "variable-secret"
+    );
+    assert_eq!(pulled.groups[0].variables[0].value, "variable-secret");
+    assert_eq!(
+        pulled.groups[0].groups[0].variables[0].value,
+        "variable-secret"
+    );
+    assert_eq!(
+        pulled.groups[0].groups[0].requests[0].request_vars[0].value,
+        "variable-secret"
+    );
+}
+
+#[test]
+fn example_secrets_stay_local_while_other_example_edits_come_from_git() {
+    use rustman_core::domain::collection::{
+        ExampleResponse, ResponseExample, SavedRequestSnapshot,
+    };
+
+    let mut local = second_collection();
+    let request = &mut local.requests[0];
+    let mut snapshot = SavedRequestSnapshot::from(&*request);
+    snapshot.bearer_token = "snapshot-token".into();
+    snapshot.digest_password = "snapshot-digest".into();
+    snapshot.ntlm_password = "snapshot-ntlm".into();
+    snapshot.headers = vec![kv("sh1", "Authorization", "Bearer snapshot-hdr", true)];
+    request.examples.push(ResponseExample {
+        id: "ex1".into(),
+        name: "Example".into(),
+        request: snapshot,
+        response: ExampleResponse {
+            status: 200,
+            status_text: "OK".into(),
+            headers: vec![
+                ("Authorization".into(), "Bearer example-hdr".into()),
+                ("Content-Type".into(), "application/json".into()),
+            ],
+            body: "{\"ok\":true}".into(),
+            body_is_binary: false,
+            size: 11,
+        },
+        created_at: 0,
+    });
+
+    let mut pulled = without_secrets(&local);
+    let example = &pulled.requests[0].examples[0];
+    assert_eq!(
+        example.response.headers[0].1, "",
+        "git never sees response credentials"
+    );
+    assert_eq!(example.request.bearer_token, "");
+    assert_eq!(example.request.digest_password, "");
+    assert_eq!(example.request.ntlm_password, "");
+    assert_eq!(example.request.headers[0].value, "");
+    pulled.requests[0].examples[0].response.headers[1].1 = "text/plain".into();
+    pulled.requests[0].examples[0].response.body = "{\"ok\":false}".into();
+
+    keep_local_secrets(&mut pulled, &local.requests);
+
+    let example = &pulled.requests[0].examples[0];
+    assert_eq!(example.response.headers[0].1, "Bearer example-hdr");
+    assert_eq!(
+        example.response.headers[1].1, "text/plain",
+        "a teammate's edit follows git"
+    );
+    assert_eq!(example.response.body, "{\"ok\":false}");
+    assert_eq!(example.request.bearer_token, "snapshot-token");
+    assert_eq!(example.request.digest_password, "snapshot-digest");
+    assert_eq!(example.request.ntlm_password, "snapshot-ntlm");
+    assert_eq!(example.request.headers[0].value, "Bearer snapshot-hdr");
 }
 
 #[test]
@@ -829,4 +1089,148 @@ fn working_diff_is_capped() {
     let diff = working_diff(dir.path()).unwrap();
     assert!(diff.len() <= 2 * 1024 * 1024 + 64, "{} bytes", diff.len());
     assert!(diff.ends_with("… diff truncated at 2 MB\n"));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn oauth2_and_aws_secrets_stay_out_of_git_and_keep_local_values() {
+    use rustman_core::domain::collection::{CollectionAuth, CollectionSettings};
+    use rustman_core::domain::group::Group;
+    use rustman_core::domain::request::AuthType;
+
+    let auth = || CollectionAuth {
+        auth_type: AuthType::OAuth2,
+        oauth2_client_id: "client-id".into(),
+        oauth2_client_secret: "client-secret".into(),
+        oauth2_password: "oauth-pass".into(),
+        oauth2_access_token: "access-token".into(),
+        oauth2_refresh_token: "refresh-token".into(),
+        aws_access_key_id: "AKIAEXAMPLE".into(),
+        aws_secret_access_key: "aws-secret".into(),
+        aws_session_token: "aws-session".into(),
+        digest_username: "digest-user".into(),
+        digest_password: "digest-pass".into(),
+        ntlm_username: "ntlm-user".into(),
+        ntlm_password: "ntlm-pass".into(),
+        ntlm_domain: "CORP".into(),
+        ..CollectionAuth::default()
+    };
+
+    let mut local = sample_collection();
+    local.collection.settings = Some(Box::new(CollectionSettings {
+        auth: auth(),
+        ..CollectionSettings::default()
+    }));
+    local.groups[0].auth = Some(auth());
+    local.requests[0].oauth2_client_secret = "request-client-secret".into();
+    local.requests[0].oauth2_access_token = "request-access".into();
+    local.requests[0].oauth2_refresh_token = "request-refresh".into();
+    local.requests[0].aws_secret_access_key = "request-aws-secret".into();
+    local.requests[0].aws_session_token = "request-aws-session".into();
+    local.requests[0].digest_password = "request-digest-pass".into();
+    local.requests[0].ntlm_password = "request-ntlm-pass".into();
+
+    let mut pulled = without_secrets(&local);
+    let stripped_settings = pulled.collection.settings.as_ref().unwrap();
+    assert_eq!(stripped_settings.auth.oauth2_client_secret, "");
+    assert_eq!(stripped_settings.auth.oauth2_password, "");
+    assert_eq!(stripped_settings.auth.oauth2_access_token, "");
+    assert_eq!(stripped_settings.auth.oauth2_refresh_token, "");
+    assert_eq!(stripped_settings.auth.aws_secret_access_key, "");
+    assert_eq!(stripped_settings.auth.aws_session_token, "");
+    assert_eq!(stripped_settings.auth.digest_password, "");
+    assert_eq!(stripped_settings.auth.ntlm_password, "");
+    assert_eq!(stripped_settings.auth.oauth2_client_id, "client-id");
+    assert_eq!(stripped_settings.auth.aws_access_key_id, "AKIAEXAMPLE");
+    assert_eq!(stripped_settings.auth.digest_username, "digest-user");
+    assert_eq!(stripped_settings.auth.ntlm_username, "ntlm-user");
+    assert_eq!(stripped_settings.auth.ntlm_domain, "CORP");
+    let stripped_group = pulled.groups[0].auth.as_ref().unwrap();
+    assert_eq!(stripped_group.oauth2_client_secret, "");
+    assert_eq!(stripped_group.oauth2_password, "");
+    assert_eq!(stripped_group.aws_secret_access_key, "");
+    assert_eq!(stripped_group.digest_password, "");
+    assert_eq!(stripped_group.ntlm_password, "");
+    let stripped_request = &pulled.requests[0];
+    assert_eq!(stripped_request.oauth2_client_secret, "");
+    assert_eq!(stripped_request.oauth2_access_token, "");
+    assert_eq!(stripped_request.oauth2_refresh_token, "");
+    assert_eq!(stripped_request.aws_secret_access_key, "");
+    assert_eq!(stripped_request.aws_session_token, "");
+    assert_eq!(stripped_request.digest_password, "");
+    assert_eq!(stripped_request.ntlm_password, "");
+
+    let local_requests: Vec<SavedRequest> = local.all_requests().into_iter().cloned().collect();
+    keep_local_secrets(&mut pulled, &local_requests);
+    keep_local_collection_secrets(&mut pulled, &local.collection);
+    let local_groups: Vec<Group> = local.all_groups().into_iter().map(Group::from).collect();
+    keep_local_group_secrets(&mut pulled, &local_groups);
+
+    let settings = &pulled.collection.settings.as_ref().unwrap().auth;
+    assert_eq!(
+        (
+            settings.oauth2_client_secret.as_str(),
+            settings.oauth2_password.as_str(),
+            settings.oauth2_access_token.as_str(),
+            settings.oauth2_refresh_token.as_str(),
+            settings.aws_secret_access_key.as_str(),
+            settings.aws_session_token.as_str(),
+            settings.digest_password.as_str(),
+            settings.ntlm_password.as_str(),
+        ),
+        (
+            "client-secret",
+            "oauth-pass",
+            "access-token",
+            "refresh-token",
+            "aws-secret",
+            "aws-session",
+            "digest-pass",
+            "ntlm-pass",
+        )
+    );
+    let group = pulled.groups[0].auth.as_ref().unwrap();
+    assert_eq!(group.oauth2_client_secret, "client-secret");
+    assert_eq!(group.oauth2_password, "oauth-pass");
+    assert_eq!(group.aws_secret_access_key, "aws-secret");
+    assert_eq!(group.digest_password, "digest-pass");
+    assert_eq!(group.ntlm_password, "ntlm-pass");
+    let request = &pulled.requests[0];
+    assert_eq!(request.oauth2_client_secret, "request-client-secret");
+    assert_eq!(request.oauth2_access_token, "request-access");
+    assert_eq!(request.oauth2_refresh_token, "request-refresh");
+    assert_eq!(request.aws_secret_access_key, "request-aws-secret");
+    assert_eq!(request.aws_session_token, "request-aws-session");
+    assert_eq!(request.digest_password, "request-digest-pass");
+    assert_eq!(request.ntlm_password, "request-ntlm-pass");
+}
+
+#[test]
+fn blank_incoming_folder_auth_secrets_keep_the_local_ones() {
+    use rustman_core::domain::collection::CollectionAuth;
+    use rustman_core::domain::group::Group;
+    use rustman_core::domain::request::AuthType;
+
+    let mut local = sample_collection();
+    let mut folder_auth = CollectionAuth {
+        auth_type: AuthType::Basic,
+        basic_user: "folder-user".into(),
+        basic_pass: "folder-pass".into(),
+        ..CollectionAuth::default()
+    };
+    folder_auth.wsse_username = "wsse-user".into();
+    folder_auth.wsse_password = "wsse-pass".into();
+    local.groups[0].auth = Some(folder_auth.clone());
+
+    let mut pulled = without_secrets(&local);
+    assert_eq!(pulled.groups[0].auth.as_ref().unwrap().basic_pass, "");
+    assert_eq!(pulled.groups[0].auth.as_ref().unwrap().wsse_password, "");
+
+    let local_groups: Vec<Group> = local.all_groups().into_iter().map(Group::from).collect();
+    keep_local_group_secrets(&mut pulled, &local_groups);
+
+    let auth = pulled.groups[0].auth.as_ref().unwrap();
+    assert_eq!(auth.basic_pass, "folder-pass");
+    assert_eq!(auth.wsse_password, "wsse-pass");
+    assert_eq!(auth.wsse_username, "wsse-user");
 }

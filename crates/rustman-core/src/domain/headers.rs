@@ -59,6 +59,35 @@ impl Headers {
         self.0.iter().map(|(k, v)| (k.as_str(), v.as_str()))
     }
 
+    /// Whether a `Content-Type` header names `text/event-stream`, ignoring
+    /// parameters such as `charset`.
+    pub fn is_event_stream(&self) -> bool {
+        self.get_all("content-type")
+            .any(|value| media_type(value).eq_ignore_ascii_case("text/event-stream"))
+    }
+
+    /// Whether an `Accept` header explicitly asks for `text/event-stream`
+    /// with a non-zero quality. Wildcards do not count: they are sent by
+    /// default and don't mean the caller expects a stream.
+    pub fn accepts_event_stream(&self) -> bool {
+        self.get_all("accept").any(|value| {
+            value.split(',').any(|range| {
+                let mut parts = range.split(';');
+                if !media_type(parts.next().unwrap_or_default())
+                    .eq_ignore_ascii_case("text/event-stream")
+                {
+                    return false;
+                }
+                !parts.any(|param| {
+                    param.split_once('=').is_some_and(|(name, value)| {
+                        name.trim().eq_ignore_ascii_case("q")
+                            && value.trim().parse::<f32>().is_ok_and(|q| q <= 0.0)
+                    })
+                })
+            })
+        })
+    }
+
     fn position(&self, name: &str) -> Option<usize> {
         self.0
             .iter()
@@ -85,9 +114,47 @@ impl<K: Into<String>, V: Into<String>> FromIterator<(K, V)> for Headers {
     }
 }
 
+fn media_type(value: &str) -> &str {
+    value.split(';').next().unwrap_or_default().trim()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_stream_media_types_ignore_parameters_and_case() {
+        let content = |value: &str| -> Headers { [("Content-Type", value)].into_iter().collect() };
+        assert!(content("text/event-stream").is_event_stream());
+        assert!(content("Text/Event-Stream; charset=utf-8").is_event_stream());
+        assert!(content(" text/event-stream ;charset=utf-8").is_event_stream());
+        assert!(!content("application/json").is_event_stream());
+        assert!(!content("text/event-streams").is_event_stream());
+        assert!(!Headers::default().is_event_stream());
+    }
+
+    #[test]
+    fn accepts_event_stream_requires_an_explicit_non_zero_range() {
+        let accept = |value: &str| -> Headers { [("Accept", value)].into_iter().collect() };
+        assert!(accept("text/event-stream").accepts_event_stream());
+        assert!(
+            accept("application/json, text/event-stream; charset=utf-8").accepts_event_stream()
+        );
+        assert!(accept("text/event-stream; q=0.8").accepts_event_stream());
+        assert!(!accept("text/event-stream; q=0").accepts_event_stream());
+        assert!(!accept("text/event-stream;q=0.000").accepts_event_stream());
+        assert!(!accept("application/json").accepts_event_stream());
+        assert!(!accept("*/*").accepts_event_stream());
+        assert!(!accept("text/*").accepts_event_stream());
+        assert!(!Headers::default().accepts_event_stream());
+        let split: Headers = [
+            ("Accept", "application/json"),
+            ("Accept", "text/event-stream"),
+        ]
+        .into_iter()
+        .collect();
+        assert!(split.accepts_event_stream());
+    }
 
     #[test]
     fn names_match_case_insensitively_and_duplicates_are_kept() {

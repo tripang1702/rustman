@@ -6,10 +6,11 @@ use super::environment::AppEnvironment;
 use super::headers::Headers;
 use super::model::{Auth, Body, Request};
 use super::request::{
-    ApiKeyLocation, FormField, FormFieldType, HttpMethod, KeyValue, graphql_body,
+    ApiKeyLocation, FormField, FormFieldType, HttpMethod, KeyValue, TokenPlacement, graphql_body,
 };
-use crate::template::{resolve_url, substitute};
+use crate::template::resolve_url_in;
 use crate::url::{encode_query_component, split_fragment};
+use crate::vars::{VariableScope, substitute_in};
 
 /// What a request sends, variables expanded. File content is borrowed from
 /// the request it was resolved from.
@@ -63,6 +64,11 @@ pub enum FieldValue<'a> {
 impl Request {
     /// The request as sent with `env`'s variables.
     pub fn resolve(&self, env: Option<&AppEnvironment>) -> ResolvedRequest<'_> {
+        self.resolve_in(&VariableScope::from_env(env))
+    }
+
+    /// The request as sent against every variable scope in `scope`.
+    pub fn resolve_in(&self, scope: &VariableScope) -> ResolvedRequest<'_> {
         Sendable {
             method: &self.method,
             url: &self.url,
@@ -71,13 +77,18 @@ impl Request {
             auth: self.auth.effective(),
             body: self.body.effective(),
         }
-        .resolve(env)
+        .resolve(scope)
     }
 }
 
 impl SavedRequest {
     /// The request as sent with `env`'s variables.
     pub fn resolve(&self, env: Option<&AppEnvironment>) -> ResolvedRequest<'_> {
+        self.resolve_in(&VariableScope::from_env(env))
+    }
+
+    /// The request as sent against every variable scope in `scope`.
+    pub fn resolve_in(&self, scope: &VariableScope) -> ResolvedRequest<'_> {
         Sendable {
             method: &self.method,
             url: &self.url,
@@ -86,7 +97,7 @@ impl SavedRequest {
             auth: self.effective_auth(),
             body: self.effective_body(),
         }
-        .resolve(env)
+        .resolve(scope)
     }
 }
 
@@ -101,8 +112,8 @@ struct Sendable<'a> {
 }
 
 impl<'a> Sendable<'a> {
-    fn resolve(self, env: Option<&AppEnvironment>) -> ResolvedRequest<'a> {
-        let sub = |text: &str| substitute(text, env);
+    fn resolve(self, scope: &VariableScope) -> ResolvedRequest<'a> {
+        let sub = |text: &str| substitute_in(text, scope);
         let query: Vec<(String, String)> = self
             .params
             .iter()
@@ -111,8 +122,9 @@ impl<'a> Sendable<'a> {
             .collect();
         let auth = self.auth.map(sub);
         let carries_query = !query.is_empty()
-            || matches!(&auth, Auth::ApiKey { name, location: ApiKeyLocation::Query, .. } if !name.is_empty());
-        let mut url = resolve_url(self.url, env);
+            || matches!(&auth, Auth::ApiKey { name, location: ApiKeyLocation::Query, .. } if !name.is_empty())
+            || matches!(&auth, Auth::OAuth2(oauth) if oauth.placement == TokenPlacement::Url);
+        let mut url = resolve_url_in(self.url, scope);
         // The query is sent from the params; a URL that still carries one
         // would send every value twice, which servers read as an array.
         if carries_query {
@@ -145,13 +157,13 @@ impl<'a> Sendable<'a> {
             query,
             headers,
             auth,
-            body: resolve_body(self.body, env),
+            body: resolve_body(self.body, scope),
         }
     }
 }
 
-fn resolve_body<'a>(body: Body<'a>, env: Option<&AppEnvironment>) -> ResolvedBody<'a> {
-    let sub = |text: &str| substitute(text, env);
+fn resolve_body<'a>(body: Body<'a>, scope: &VariableScope) -> ResolvedBody<'a> {
+    let sub = |text: &str| substitute_in(text, scope);
     match body {
         Body::None => ResolvedBody::None,
         Body::Json(text) => ResolvedBody::Json(sub(text)),
@@ -164,17 +176,17 @@ fn resolve_body<'a>(body: Body<'a>, env: Option<&AppEnvironment>) -> ResolvedBod
             fields
                 .iter()
                 .filter(|f| f.enabled)
-                .map(|f| resolve_field(f, env))
+                .map(|f| resolve_field(f, scope))
                 .collect(),
         ),
     }
 }
 
-fn resolve_field<'a>(field: &'a FormField, env: Option<&AppEnvironment>) -> ResolvedField<'a> {
+fn resolve_field<'a>(field: &'a FormField, scope: &VariableScope) -> ResolvedField<'a> {
     ResolvedField {
-        name: substitute(&field.key, env),
+        name: substitute_in(&field.key, scope),
         value: match field.field_type {
-            FormFieldType::Text => FieldValue::Text(substitute(&field.value, env)),
+            FormFieldType::Text => FieldValue::Text(substitute_in(&field.value, scope)),
             FormFieldType::File => FieldValue::File {
                 file_name: field.file_name.as_deref(),
                 data: field.file_data.as_deref(),
@@ -209,22 +221,38 @@ impl ResolvedBody<'_> {
 }
 
 impl ResolvedRequest<'_> {
-    /// The URL with the query, and an API key sent in the query, added the
-    /// way the URL bar writes them: after any query the URL already has and
-    /// before its `#fragment`.
+    /// The URL with the query, an API key or OAuth 2.0 token sent in the
+    /// query, added the way the URL bar writes them: after any query the URL
+    /// already has and before its `#fragment`.
     pub fn full_url(&self) -> String {
-        let api_key = match &self.auth {
+        let auth_query = match &self.auth {
             Auth::ApiKey {
                 name,
                 value,
                 location: ApiKeyLocation::Query,
-            } if !name.is_empty() => Some((name, value)),
+            } if !name.is_empty() => Some((name.as_str(), value.as_str())),
+            Auth::OAuth2(oauth)
+                if oauth.placement == TokenPlacement::Url
+                    && !oauth.token.access_token.is_empty() =>
+            {
+                let param = if oauth.token_param.is_empty() {
+                    "access_token"
+                } else {
+                    oauth.token_param.as_str()
+                };
+                Some((param, oauth.token.access_token.as_str()))
+            }
             _ => None,
         };
         let (base, fragment) = split_fragment(&self.url);
         let mut url = base.to_owned();
         let mut has_query = base.contains('?');
-        for (key, value) in self.query.iter().map(|(k, v)| (k, v)).chain(api_key) {
+        for (key, value) in self
+            .query
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .chain(auth_query)
+        {
             if !has_query {
                 url.push('?');
                 has_query = true;
@@ -244,8 +272,6 @@ impl ResolvedRequest<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use super::*;
     use crate::domain::model::{AuthKind, BodyKind};
     use crate::domain::request::{AuthType, BodyType};
@@ -256,9 +282,13 @@ mod tests {
             name: "e".into(),
             variables: vars
                 .iter()
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-                .collect::<HashMap<_, _>>(),
+                .map(|(k, v)| {
+                    crate::domain::environment::EnvVariable::new((*k).to_owned(), (*v).to_owned())
+                })
+                .collect(),
             is_active: true,
+            color: None,
+            parent_id: None,
         }
     }
 
@@ -352,6 +382,35 @@ mod tests {
         let resolved = req.resolve(None);
         assert_eq!(resolved.url, "https://x.io/a");
         assert_eq!(resolved.full_url(), "https://x.io/a?key=a%20b");
+    }
+
+    #[test]
+    fn an_oauth2_token_can_go_in_the_query() {
+        let mut req = request();
+        req.url = "https://x.io/a?stale=1#top".into();
+        req.auth.active = AuthKind::OAuth2;
+        req.auth.oauth2.token.access_token = "a b".into();
+        req.auth.oauth2.placement = TokenPlacement::Url;
+        let resolved = req.resolve(None);
+        assert_eq!(resolved.url, "https://x.io/a#top");
+        assert_eq!(resolved.full_url(), "https://x.io/a?access_token=a%20b#top");
+
+        req.auth.oauth2.token_param = "token".into();
+        let resolved = req.resolve(None);
+        assert_eq!(resolved.full_url(), "https://x.io/a?token=a%20b#top");
+
+        req.auth.oauth2.placement = TokenPlacement::Header;
+        let resolved = req.resolve(None);
+        assert_eq!(
+            resolved.full_url(),
+            "https://x.io/a?stale=1#top",
+            "header placement leaves the URL alone"
+        );
+
+        req.auth.oauth2.placement = TokenPlacement::Url;
+        req.auth.oauth2.token.access_token.clear();
+        let resolved = req.resolve(None);
+        assert_eq!(resolved.full_url(), "https://x.io/a#top");
     }
 
     #[test]

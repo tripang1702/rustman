@@ -2,6 +2,8 @@ mod clash;
 mod merge;
 mod refresh;
 #[cfg(test)]
+mod bruno_tests;
+#[cfg(test)]
 mod source_tests;
 mod url;
 
@@ -25,6 +27,11 @@ pub(super) fn handle(state: &mut AppState, msg: ImportMsg) -> Task<Message> {
             pick_collection_file()
         }
 
+        ImportMsg::ImportCollectionFolder => {
+            state.import_dialog_open = false;
+            pick_bruno_folder()
+        }
+
         ImportMsg::OpenExportDialog(col_id) => {
             state.export_dialog_collection = Some(col_id);
             state.sidebar.export_include_secrets = false;
@@ -44,6 +51,12 @@ pub(super) fn handle(state: &mut AppState, msg: ImportMsg) -> Task<Message> {
 
         ImportMsg::ExportCollectionJson(col_id) => export_collection(state, &col_id, Format::Rustman),
         ImportMsg::ExportCollection(col_id) => export_collection(state, &col_id, Format::Postman),
+        ImportMsg::ExportCollectionOpenApi(col_id) => export_collection(state, &col_id, Format::OpenApi),
+        ImportMsg::ExportCollectionOpenCollection(col_id) => {
+            export_collection(state, &col_id, Format::OpenCollection)
+        }
+        ImportMsg::ExportCollectionHar(col_id) => export_collection(state, &col_id, Format::Har),
+        ImportMsg::ExportDocs(col_id) => return export_docs(state, &col_id),
 
         ImportMsg::ExportAllCollections => {
             let all: Vec<crate::domain::group::ImportedCollection> = state
@@ -60,7 +73,12 @@ pub(super) fn handle(state: &mut AppState, msg: ImportMsg) -> Task<Message> {
                 crate::services::import::ExportOptions::default(),
             );
             let file_name = "rustman-collections.json".to_owned();
-            save_json(file_name, "Export All Collections", json)
+            save_file(
+                file_name,
+                "Export All Collections",
+                json,
+                ("JSON", &["json"]),
+            )
         }
 
         ImportMsg::SampleRequested => Task::batch([
@@ -118,11 +136,13 @@ fn add(state: &mut AppState, outcome: ImportOutcome) {
 fn fetch_source(
     state: &AppState,
     what: Fetch,
+    collection_id: Option<&str>,
     cancel: CancellationToken,
     done: impl FnOnce(Result<Fetched, String>) -> Message + Send + 'static,
 ) -> Task<Message> {
-    let client = match state.http() {
-        Ok(client) => client.clone(),
+    let proxy = state.proxy_for_collection(collection_id);
+    let client = match state.http_for(&proxy) {
+        Ok(client) => client,
         Err(e) => return Task::done(done(Err(format!("Couldn't set up the HTTP client: {e}")))),
     };
     let transport = ReqwestTransport::new(client);
@@ -130,6 +150,8 @@ fn fetch_source(
     let options = SendOptions {
         timeout: state.request_timeout(),
         body_limit: crate::consts::IMPORT_FILE_LIMIT,
+        proxy,
+        ..SendOptions::default()
     };
     Task::perform(
         async move {
@@ -143,50 +165,140 @@ fn fetch_source(
     )
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Format {
     Postman,
     Rustman,
+    OpenApi,
+    OpenCollection,
+    Har,
 }
 
 /// Closes the Export dialog and saves the collection in `format`, with
 /// secrets only when the dialog's switch was on.
 fn export_collection(state: &mut AppState, col_id: &str, format: Format) -> Task<Message> {
     state.export_dialog_collection = None;
-    let Some((name, json)) = exported(state, col_id, format) else { return Task::none() };
+    let Some((name, text)) = exported(state, col_id, format) else { return Task::none() };
     match format {
-        Format::Postman => save_json(format!("{name}.postman_collection.json"), "Export Postman Collection", json),
-        Format::Rustman => save_json(format!("{name}.rustman.json"), "Export Rustman Collection", json),
+        Format::Postman => save_file(
+            format!("{name}.postman_collection.json"),
+            "Export Postman Collection",
+            text,
+            ("JSON", &["json"]),
+        ),
+        Format::Rustman => save_file(
+            format!("{name}.rustman.json"),
+            "Export Rustman Collection",
+            text,
+            ("JSON", &["json"]),
+        ),
+        Format::OpenApi => save_file(
+            format!("{name}.openapi.json"),
+            "Export OpenAPI",
+            text,
+            ("JSON", &["json"]),
+        ),
+        Format::OpenCollection => save_file(
+            format!("{name}.opencollection.yml"),
+            "Export OpenCollection",
+            text,
+            ("YAML", &["yml", "yaml"]),
+        ),
+        Format::Har => save_file(
+            format!("{name}.har"),
+            "Export HAR",
+            text,
+            ("HAR", &["har"]),
+        ),
     }
 }
 
-/// The collection's name and its export as JSON.
+/// The collection's name and its export text in `format`.
 fn exported(state: &AppState, col_id: &str, format: Format) -> Option<(String, String)> {
     let collection = state.collections.iter().find(|c| c.id == col_id)?;
     let imported = crate::app::tree::collection_from_state(state, collection);
     let options = crate::services::import::ExportOptions {
         include_secrets: state.sidebar.export_include_secrets,
     };
-    let json = match format {
+    let text = match format {
         Format::Postman => crate::services::import::postman::export(&imported, options),
         Format::Rustman => crate::services::import::native_export(&imported, options),
+        Format::OpenApi => crate::services::export::openapi_export(&imported, options),
+        Format::OpenCollection => crate::services::export::opencollection_export(&imported, options),
+        Format::Har => crate::services::export::har_export(&imported, options),
     };
-    Some((collection.name.clone(), json))
+    Some((collection.name.clone(), text))
+}
+
+/// Generates standalone HTML documentation for one collection and asks where
+/// to save it. The document never contains variable values or credentials.
+fn export_docs(state: &mut AppState, col_id: &str) -> Task<Message> {
+    state.sidebar.context_menu = None;
+    state.export_dialog_collection = None;
+    let Some((file_name, html)) = exported_docs(state, col_id) else {
+        state.status_message = Some("The collection no longer exists".to_owned());
+        return Task::none();
+    };
+    save_file(file_name, "Export HTML docs", html, ("HTML", &["html"]))
+}
+
+/// The file name and standalone HTML for one collection's docs.
+fn exported_docs(state: &AppState, col_id: &str) -> Option<(String, String)> {
+    let collection = state.collections.iter().find(|c| c.id == col_id)?;
+    let name = collection.name.clone();
+    let imported = crate::app::tree::collection_from_state(state, collection);
+    let options = crate::services::docs::DocsOptions {
+        title: name.clone(),
+        environments: state.environments.clone(),
+    };
+    let html = crate::services::docs::generate_docs(&[imported], &options);
+    Some((format!("{name}.html"), html))
 }
 
 fn pick_collection_file() -> Task<Message> {
     Task::perform(
         async {
             let file = rfd::AsyncFileDialog::new()
-                .add_filter("JSON | YAML", &["json", "yml", "yaml"])
-                .set_title("Import a collection (Postman, OpenAPI, HTTPie or Rustman)")
+                .add_filter(
+                    "Collections | API specs",
+                    &["json", "yml", "yaml", "bru", "har", "wsdl", "xml"],
+                )
+                .set_title(
+                    "Import a collection (Postman, Bruno, OpenAPI, OpenCollection, HAR, Insomnia, WSDL, HTTPie or Rustman)",
+                )
                 .pick_file()
                 .await?;
             let limit = crate::consts::IMPORT_FILE_LIMIT;
             Some(match crate::services::files::read_capped(file.path(), limit).await {
-                Ok(bytes) => crate::services::import::import_collection(&String::from_utf8_lossy(&bytes)),
+                Ok(bytes) => {
+                    let text = String::from_utf8_lossy(&bytes).into_owned();
+                    tokio::task::spawn_blocking(move || crate::services::import::import_collection(&text))
+                        .await
+                        .unwrap_or_else(|e| Err(format!("Import task failed: {e}")))
+                }
                 Err(e) => Err(e.describe(&file.file_name(), limit)),
             })
+        },
+        |outcome| match outcome {
+            Some(Ok(outcome)) => Message::Import(ImportMsg::CollectionsImported(outcome)),
+            Some(Err(e)) => Message::Import(ImportMsg::Error(e)),
+            None => Message::App(AppMsg::Noop),
+        },
+    )
+}
+
+fn pick_bruno_folder() -> Task<Message> {
+    Task::perform(
+        async {
+            let folder = rfd::AsyncFileDialog::new()
+                .set_title("Import a Bruno project folder, or a folder holding several")
+                .pick_folder()
+                .await?;
+            let path = folder.path().to_path_buf();
+            let outcome = tokio::task::spawn_blocking(move || crate::services::source::import_bruno_folder(&path))
+                .await
+                .unwrap_or_else(|e| Err(format!("Bruno import task failed: {e}")));
+            Some(outcome)
         },
         |outcome| match outcome {
             Some(Ok(outcome)) => Message::Import(ImportMsg::CollectionsImported(outcome)),
@@ -211,21 +323,26 @@ fn import_summary(requests: usize, warnings: &[String]) -> String {
     summary
 }
 
-/// Ask where to save `json`, write it, and report the outcome. Cancelling
+/// Ask where to save `text`, write it, and report the outcome. Cancelling
 /// the dialog is silent; a failed write is reported, never shown as success.
-fn save_json(file_name: String, title: &'static str, json: String) -> Task<Message> {
+fn save_file(
+    file_name: String,
+    title: &'static str,
+    text: String,
+    filter: (&'static str, &'static [&'static str]),
+) -> Task<Message> {
     Task::perform(
         async move {
             let file = rfd::AsyncFileDialog::new()
                 .set_file_name(&file_name)
-                .add_filter("JSON", &["json"])
+                .add_filter(filter.0, filter.1)
                 .set_title(title)
                 .save_file()
                 .await?;
             let path = file.path().to_path_buf();
             let written = tokio::task::spawn_blocking({
                 let path = path.clone();
-                move || write_atomically(&path, json.as_bytes())
+                move || write_atomically(&path, text.as_bytes())
             })
             .await
             .map_err(std::io::Error::other)
@@ -245,12 +362,35 @@ fn save_json(file_name: String, title: &'static str, json: String) -> Task<Messa
 }
 
 /// Writes beside `path`, then renames over it, so a failed write never
-/// destroys the file being replaced.
+/// destroys the file being replaced. Owner-only permissions keep an export
+/// that includes secrets out of other users' reach.
 fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = std::path::PathBuf::from(tmp);
-    let result = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    let result = (|| {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        // A leftover from a killed export is replaced without following a
+        // symlink someone may have left at the temp path.
+        let mut file = match options.open(&tmp) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let _ = std::fs::remove_file(&tmp);
+                options.open(&tmp)?
+            }
+            other => other?,
+        };
+        file.write_all(bytes)?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
     if result.is_err() {
         // Best effort: the write error is the one worth reporting.
         let _ = std::fs::remove_file(&tmp);
@@ -291,15 +431,91 @@ mod tests {
             let _ = crate::app::update::update(state, crate::message::Message::Import(msg));
         };
         send(&mut state, super::ImportMsg::OpenExportDialog(id.clone()));
-        for format in [super::Format::Postman, super::Format::Rustman] {
-            assert!(!super::exported(&state, &id, format).unwrap().1.contains("s3cret-token"), "{format:?} strips by default");
+        let formats = [
+            super::Format::Postman,
+            super::Format::Rustman,
+            super::Format::OpenApi,
+            super::Format::OpenCollection,
+            super::Format::Har,
+        ];
+        for format in formats {
+            let text = super::exported(&state, &id, format).unwrap().1;
+            assert!(!text.is_empty(), "{format:?} writes something");
+            assert!(!text.contains("s3cret-token"), "{format:?} strips by default");
         }
         send(&mut state, super::ImportMsg::ExportIncludeSecretsToggled);
-        for format in [super::Format::Postman, super::Format::Rustman] {
-            assert!(super::exported(&state, &id, format).unwrap().1.contains("s3cret-token"), "{format:?} keeps them when asked");
+        for format in formats {
+            let text = super::exported(&state, &id, format).unwrap().1;
+            if format == super::Format::OpenApi {
+                assert!(!text.contains("s3cret-token"), "OpenAPI never writes credentials");
+            } else {
+                assert!(text.contains("s3cret-token"), "{format:?} keeps them when asked");
+            }
         }
         send(&mut state, super::ImportMsg::OpenExportDialog(id));
         assert!(!state.sidebar.export_include_secrets, "every export starts with secrets left out");
+    }
+
+    #[test]
+    fn docs_export_generates_standalone_html_without_secrets() {
+        let dir = TempDir::new("export-docs");
+        let mut state = crate::app::boot::load(dir.path().to_path_buf());
+        let mut collection = crate::test_support::sample_collection();
+        collection.collection.description = "Shop description".into();
+        collection.requests[0].description = "Lists items".into();
+        collection.requests[0].url = "https://user:hunter2@shop.example/items?api_key=query-secret".into();
+        let snapshot = crate::domain::collection::SavedRequestSnapshot::from(&collection.requests[0]);
+        collection.requests[0].examples.push(crate::domain::collection::ResponseExample::new(
+            "Happy path".into(),
+            snapshot,
+            crate::domain::collection::ExampleResponse {
+                status: 200,
+                status_text: "OK".into(),
+                headers: vec![("Set-Cookie".into(), "sid=cookie-secret".into())],
+                body: "{\"items\":[]}".into(),
+                body_is_binary: false,
+                size: 12,
+            },
+        ));
+        let env = crate::domain::environment::AppEnvironment {
+            id: "env".into(),
+            name: "Staging".into(),
+            variables: vec![crate::domain::environment::EnvVariable::new("token".into(), "env-secret".into())],
+            is_active: false,
+            color: None,
+            parent_id: None,
+        };
+        state.environments.push(env);
+        let id = collection.collection.id.clone();
+        crate::app::tree::insert_collection(&mut state, collection);
+
+        let (file_name, html) = super::exported_docs(&state, &id).expect("docs for the collection");
+        assert_eq!(file_name, "Storefront API.html");
+        assert!(html.starts_with("<!doctype html>"));
+        assert!(html.contains("Shop description"));
+        assert!(html.contains("Lists items"));
+        assert!(html.contains("Happy path"));
+        assert!(html.contains("Staging"));
+        assert!(html.contains("token"), "variable names are listed");
+        for secret in ["hunter2", "query-secret", "cookie-secret", "env-secret"] {
+            assert!(!html.contains(secret), "docs leaked {secret:?}");
+        }
+
+        state.export_dialog_collection = Some(id.clone());
+        state.sidebar.context_menu = Some(id.clone());
+        let _ = crate::app::update::update(
+            &mut state,
+            crate::message::Message::Import(super::ImportMsg::ExportDocs(id)),
+        );
+        assert!(state.export_dialog_collection.is_none());
+        assert!(state.sidebar.context_menu.is_none());
+
+        let _ = crate::app::update::update(
+            &mut state,
+            crate::message::Message::Import(super::ImportMsg::ExportDocs("missing".into())),
+        );
+        assert_eq!(state.status_message.as_deref(), Some("The collection no longer exists"));
+        assert!(super::exported_docs(&state, "missing").is_none());
     }
 
     #[test]
@@ -323,23 +539,23 @@ mod tests {
     }
 
     #[test]
-    fn a_postman_file_s_variables_arrive_as_an_environment_once() {
+    fn a_postman_file_s_variables_land_on_the_collection_and_survive_a_reload() {
         let postman = r#"{"info":{"name":"Shop","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
             "variable":[{"key":"base","value":"https://shop.example"}],
             "item":[{"name":"List","request":{"method":"GET","url":"{{base}}/items"}}]}"#;
         let dir = TempDir::new("postman-variables");
         let mut state = crate::app::boot::load(dir.path().to_path_buf());
-        for _ in 0..2 {
-            let outcome = crate::services::import::import_collection(postman).expect("valid Postman file");
-            let _ = crate::app::update::update(&mut state, crate::message::Message::Import(super::ImportMsg::CollectionsImported(outcome)));
-        }
-        let [env] = state.environments.as_slice() else { panic!("{:?}", state.environments) };
-        assert_eq!((env.name.as_str(), env.is_active), ("Shop", true), "the only environment is the active one");
-        assert_eq!(env.variables.get("base").map(String::as_str), Some("https://shop.example"));
+        let outcome = crate::services::import::import_collection(postman).expect("valid Postman file");
+        let _ = crate::app::update::update(&mut state, crate::message::Message::Import(super::ImportMsg::CollectionsImported(outcome)));
+        assert!(state.environments.is_empty(), "collection variables don't create an environment");
+        let [collection] = state.collections.as_slice() else { panic!("{:?}", state.collections) };
+        assert_eq!(collection.variables.len(), 1);
+        assert_eq!((collection.variables[0].key.as_str(), collection.variables[0].value.as_str()), ("base", "https://shop.example"));
         let _ = state.db();
         let reloaded = crate::app::boot::load(dir.path().to_path_buf());
-        assert_eq!(reloaded.environments.len(), 1, "saved, and not added twice");
-        assert!(reloaded.environments[0].is_active);
+        assert!(reloaded.environments.is_empty());
+        assert_eq!(reloaded.collections[0].variables.len(), 1);
+        assert_eq!(reloaded.collections[0].variables[0].value, "https://shop.example");
     }
 
     #[test]
@@ -350,6 +566,64 @@ mod tests {
         write_atomically(&path, b"new").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
         assert!(!dir.path().join("out.json.tmp").exists());
+    }
+
+    #[test]
+    fn importing_a_bruno_project_dir_adds_collection_and_environment() {
+        let proj = TempDir::new("bruno-gui-proj");
+        std::fs::write(
+            proj.path().join("bruno.json"),
+            r#"{"version":"1","name":"Acme Bruno","type":"collection"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            proj.path().join("ping.bru"),
+            "meta {\n  name: Ping\n  type: http\n  seq: 1\n}\n\nget {\n  url: {{base}}/ping\n}\n",
+        )
+        .unwrap();
+        let envs = proj.path().join("environments");
+        std::fs::create_dir(&envs).unwrap();
+        std::fs::write(envs.join("Local.bru"), "vars {\n  base: http://localhost:8080\n}\n").unwrap();
+
+        let outcome = crate::services::import::import_bruno_dir(proj.path()).expect("valid Bruno dir");
+        let dir = TempDir::new("bruno-gui-state");
+        let mut state = crate::app::boot::load(dir.path().to_path_buf());
+        let _ = crate::app::update::update(
+            &mut state,
+            crate::message::Message::Import(super::ImportMsg::CollectionsImported(outcome)),
+        );
+        assert_eq!(state.collections.len(), 1);
+        assert_eq!(state.collections[0].name, "Acme Bruno");
+        assert_eq!(state.environments.len(), 1);
+        assert_eq!(state.environments[0].name, "Local");
+        assert_eq!(
+            state.environments[0].get("base"),
+            Some("http://localhost:8080")
+        );
+        assert!(
+            state.status_message.as_deref().is_some_and(|m| m.contains("Imported 1 request")),
+            "{:?}",
+            state.status_message
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_export_is_not_world_readable_and_does_not_follow_a_temp_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new("export-mode");
+        let path = dir.path().join("out.json");
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, b"untouched").unwrap();
+        std::os::unix::fs::symlink(&victim, dir.path().join("out.json.tmp")).unwrap();
+        write_atomically(&path, b"secret").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"secret");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o077,
+            0
+        );
     }
 
     #[test]

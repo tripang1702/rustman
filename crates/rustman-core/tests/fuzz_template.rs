@@ -5,10 +5,9 @@
 //! Runs are seeded, so failures reproduce. `RUSTMAN_FUZZ_CASES` scales the
 //! case counts up for long runs.
 
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use rustman_core::domain::environment::AppEnvironment;
+use rustman_core::domain::environment::{AppEnvironment, EnvVariable};
 use rustman_core::domain::headers::Headers;
 use rustman_core::domain::model::Auth;
 use rustman_core::domain::request::{
@@ -18,6 +17,7 @@ use rustman_core::domain::resolved::{ResolvedBody, ResolvedRequest};
 use rustman_core::template::{resolve_url, substitute};
 use rustman_core::text::{head_capped, human_size, is_json_document, pretty_json};
 use rustman_core::url::percent_encode;
+use rustman_core::vars::{VariableLayer, VariableScope, substitute_in, unresolved_names};
 
 // ── Support ──────────────────────────────────────────────────────────────────
 
@@ -114,9 +114,11 @@ fn env(vars: &[(&str, &str)]) -> AppEnvironment {
         name: "e".into(),
         variables: vars
             .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect::<HashMap<_, _>>(),
+            .map(|(k, v)| EnvVariable::new((*k).to_owned(), (*v).to_owned()))
+            .collect(),
         is_active: true,
+        color: None,
+        parent_id: None,
     }
 }
 
@@ -156,9 +158,10 @@ fn substitution_with_no_variables_is_the_identity() {
 }
 
 /// Text built from literal chunks without braces and `{{ name }}`
-/// placeholders, and what it expands to.
+/// placeholders, and what it expands to once, recursively: a value that
+/// holds a placeholder is expanded again.
 fn template(rng: &mut Rng, vars: &AppEnvironment) -> (String, String) {
-    let names: Vec<&String> = vars.variables.keys().collect();
+    let names: Vec<&str> = vars.variables.iter().map(|v| v.key.as_str()).collect();
     let (mut text, mut expanded) = (String::new(), String::new());
     for _ in 0..rng.range(1, 8) {
         if rng.chance(50) {
@@ -168,22 +171,49 @@ fn template(rng: &mut Rng, vars: &AppEnvironment) -> (String, String) {
         } else {
             let name = *rng.pick(&names);
             let pad = |rng: &mut Rng| " ".repeat(rng.below(3));
-            text.push_str(&format!("{{{{{}{name}{}}}}}", pad(rng), pad(rng)));
-            expanded.push_str(&vars.variables[name]);
+            let placeholder = format!("{{{{{}{name}{}}}}}", pad(rng), pad(rng));
+            text.push_str(&placeholder);
+            // A variable whose value loops back to itself leaves the
+            // placeholder as typed, padding included.
+            if rustman_core::vars::reaches_self(
+                vars.get(name).unwrap(),
+                name,
+                &rustman_core::vars::VariableScope::from_env(Some(vars)),
+                0,
+            ) {
+                expanded.push_str(&placeholder);
+            } else {
+                expanded.push_str(&expand_value(vars.get(name).unwrap(), vars));
+            }
         }
     }
     (text, expanded)
 }
 
+/// The value of a variable as it ends up after recursive expansion, with
+/// a self-reference left literal (a cycle stops there).
+fn expand_value(value: &str, vars: &AppEnvironment) -> String {
+    let mut out = value.to_owned();
+    for _ in 0..10 {
+        let next = substitute(&out, Some(vars));
+        if next == out {
+            break;
+        }
+        out = next;
+    }
+    out
+}
+
 #[test]
 fn defined_variables_expand_once() {
     let mut rng = Rng::new(0x7_0002);
-    // A value that itself looks like a variable is not expanded again.
+    // A value that holds a placeholder is expanded recursively; a value
+    // that references itself stops at the cycle.
     let vars = env(&[
         ("a", "1"),
         ("base_url", "https://api.example.com"),
         ("ü", "é😀"),
-        ("self", "{{self}}"),
+        ("self", "{{ self }}"),
         ("other", "{{a}}"),
         ("empty", ""),
         ("braces", "}}{{"),
@@ -470,5 +500,126 @@ fn json_helpers_accept_anything() {
     }
     for bytes in [0, 1023, 1024, 1_048_575, 1_048_576, usize::MAX] {
         assert!(!human_size(bytes).is_empty());
+    }
+}
+
+// ── VariableScope resolver ───────────────────────────────────────────────────
+
+/// Every variable's value is a random mix of literal text and references to
+/// other variables (sometimes itself), so the graph has cycles and deep
+/// chains. `substitute_in` must terminate, never panic, leave cycles
+/// literal, and resolve every acyclic variable to its fully expanded value.
+#[test]
+fn recursive_resolution_terminates_and_keeps_cycles_literal() {
+    let mut rng = Rng::new(0x7_0004);
+    let names = ["v0", "v1", "v2", "v3", "v4", "v5"];
+    for _ in 0..cases(4_000) {
+        let mut rows: Vec<EnvVariable> = Vec::new();
+        for name in names {
+            let mut value = String::new();
+            for _ in 0..rng.range(0, 3) {
+                if rng.chance(55) {
+                    value.push_str(rng.pick(&["x", "-", "{{", "}}", " ", "é"]));
+                } else {
+                    let target = *rng.pick(&names);
+                    value.push_str(&format!("{{{{{target}}}}}"));
+                }
+            }
+            rows.push(EnvVariable::new(name.to_owned(), value));
+        }
+        let scope = VariableScope {
+            layers: vec![VariableLayer::Environment(rows.clone())],
+        };
+        let refs: Vec<String> = names.iter().map(|n| format!("{{{{{n}}}}}")).collect();
+        let text: String = (0..rng.range(1, 6))
+            .map(|_| rng.pick(&refs).as_str())
+            .collect();
+        let started = Instant::now();
+        let out = substitute_in(&text, &scope);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "slow on {text:?}"
+        );
+        // A second pass is stable once nothing more can expand: the
+        // resolver never loops and its output is already a fixed point for
+        // every acyclic variable.
+        assert_eq!(
+            substitute_in(&out, &scope),
+            out,
+            "not a fixed point: {out:?}"
+        );
+        // Every placeholder the output still holds is one the scope doesn't
+        // define (a cycle's leftover or literal braces fused into a name).
+        for name in unresolved_names(&out, &scope) {
+            assert!(
+                scope.get(&name).is_none(),
+                "{name} is defined but stayed in {out:?}"
+            );
+        }
+    }
+}
+
+/// More layers never make a defined name unresolved, and the highest layer
+/// always wins.
+#[test]
+fn scope_precedence_is_highest_layer_wins() {
+    let mut rng = Rng::new(0x7_0005);
+    let layers = ["collection", "folder", "env", "request", "runtime"];
+    for _ in 0..cases(2_000) {
+        let mut scope = VariableScope::empty();
+        let mut chosen = Vec::new();
+        for (i, name) in layers.iter().enumerate() {
+            if rng.chance(70) {
+                let value = format!("{name}-{i}");
+                let variable = EnvVariable::new("a".into(), value.clone());
+                match *name {
+                    "collection" => scope.push(VariableLayer::Collection(vec![variable])),
+                    "folder" => scope.push(VariableLayer::Folder(vec![variable])),
+                    "env" => scope.push(VariableLayer::Environment(vec![variable])),
+                    "request" => scope.push(VariableLayer::Request(vec![variable])),
+                    _ => scope.push(VariableLayer::Runtime(std::collections::BTreeMap::from([
+                        ("a".into(), value.clone()),
+                    ]))),
+                };
+                chosen.push(value);
+            }
+        }
+        assert!(unresolved_names("{{a}}", &scope).is_empty() || chosen.is_empty());
+        let got = substitute_in("{{a}}", &scope);
+        match chosen.last() {
+            Some(top) => assert_eq!(&got, top),
+            None => assert_eq!(got, "{{a}}"),
+        }
+    }
+}
+
+/// Random nesting across many variables never survives more than the depth
+/// cap in unresolved placeholders, and never recurses unboundedly.
+#[test]
+fn deep_chains_stop_at_the_cap() {
+    for depth in [1usize, 5, 10, 11, 50] {
+        let mut rows: Vec<EnvVariable> = (0..=depth)
+            .map(|i| {
+                let value = if i == depth {
+                    "end".to_owned()
+                } else {
+                    format!("{{{{v{}}}}}", i + 1)
+                };
+                EnvVariable::new(format!("v{i}"), value)
+            })
+            .collect();
+        rows.reverse();
+        let scope = VariableScope {
+            layers: vec![VariableLayer::Environment(rows)],
+        };
+        let out = substitute_in("{{v0}}", &scope);
+        if depth <= 10 {
+            assert_eq!(out, "end", "depth {depth}");
+        } else {
+            assert!(
+                out.contains("{{") && !out.is_empty(),
+                "depth {depth}: {out}"
+            );
+        }
     }
 }

@@ -1,10 +1,7 @@
-use std::collections::HashMap;
-
 use rustman_core::store::Change;
 
 use crate::app::AppState;
 use crate::domain::environment::AppEnvironment;
-use crate::domain::request::KeyValue;
 use crate::message::SidebarMsg;
 use crate::state::sidebar::variable_rows;
 
@@ -14,8 +11,10 @@ pub(super) fn handle(state: &mut AppState, msg: SidebarMsg) {
             let env = AppEnvironment {
                 id: uuid::Uuid::new_v4().to_string(),
                 name: format!("Environment {}", state.environments.len() + 1),
-                variables: HashMap::new(),
+                variables: Vec::new(),
                 is_active: state.environments.is_empty(),
+                color: None,
+                parent_id: None,
             };
             save(state, &env);
             state.environments.push(env);
@@ -24,16 +23,51 @@ pub(super) fn handle(state: &mut AppState, msg: SidebarMsg) {
             for env in &mut state.environments {
                 env.is_active = env.id == id;
             }
-            state.write(vec![Change::ActivateEnvironment { id: Some(id.clone()) }]);
+            let active = (!id.is_empty()).then_some(id);
+            state.write(vec![Change::ActivateEnvironment { id: active }]);
         }
         SidebarMsg::EnvironmentToggleEdit(id) => toggle_edit(state, id),
         SidebarMsg::EnvironmentVarAdded(env_id)
-            if state.sidebar.env_editing.as_deref() == Some(&env_id) => {
-                state.sidebar.env_edit_rows.push(KeyValue::new_empty());
-            }
+            if state.sidebar.env_editing.as_deref() == Some(&env_id) =>
+        {
+            state
+                .sidebar
+                .env_edit_rows
+                .push(crate::domain::environment::EnvVariable::new(String::new(), String::new()));
+        }
         SidebarMsg::EnvironmentVarKeyChanged(env_id, row, key) => edit_row(state, &env_id, &row, |r| r.key = key),
         SidebarMsg::EnvironmentVarValueChanged(env_id, row, value) => edit_row(state, &env_id, &row, |r| r.value = value),
+        SidebarMsg::EnvironmentVarToggled(env_id, row) => edit_row(state, &env_id, &row, |r| r.enabled = !r.enabled),
+        SidebarMsg::EnvironmentVarKindChanged(env_id, row, kind) => edit_row(state, &env_id, &row, |r| r.kind = kind),
+        SidebarMsg::EnvironmentVarSecretToggled(env_id, row) => edit_row(state, &env_id, &row, |r| r.secret = !r.secret),
+        SidebarMsg::EnvironmentVarDescriptionChanged(env_id, row, description) => {
+            edit_row(state, &env_id, &row, |r| r.description = description)
+        }
         SidebarMsg::EnvironmentVarRemoved(env_id, row) => remove_row(state, &env_id, &row),
+        SidebarMsg::EnvironmentColorChanged(env_id, color) => {
+            if let Some(env) = state.environments.iter_mut().find(|e| e.id == env_id) {
+                env.color = color;
+                let env = env.clone();
+                save(state, &env);
+            }
+        }
+        SidebarMsg::EnvironmentParentChanged(env_id, parent) => {
+            let valid = match parent.as_deref() {
+                None => true,
+                Some("") => false,
+                Some(id) if id == env_id => false,
+                Some(id) => state.environments.iter().find(|e| e.id == id).is_some_and(|candidate| {
+                    !candidate.chain(&state.environments).iter().any(|e| e.id == env_id)
+                }),
+            };
+            if valid
+                && let Some(env) = state.environments.iter_mut().find(|e| e.id == env_id)
+            {
+                env.parent_id = parent.filter(|p| !p.is_empty());
+                let env = env.clone();
+                save(state, &env);
+            }
+        }
         _ => {}
     }
 }
@@ -54,19 +88,22 @@ fn toggle_edit(state: &mut AppState, id: String) {
     state.sidebar.env_edit_rows = rows;
 }
 
-/// Applies one row's edit to the variables it touches: the key it had and
-/// the key it has. Every other variable stays as stored, so a value a
-/// script changed meanwhile survives typing in another row.
-fn edit_row(state: &mut AppState, env_id: &str, row: &str, edit: impl FnOnce(&mut KeyValue)) {
+/// Applies one row's edit to the row and writes every row back to the
+/// environment. Stored values a script changed meanwhile are merged into the
+/// rows first, so they survive typing in another row.
+fn edit_row(
+    state: &mut AppState,
+    env_id: &str,
+    row: &str,
+    edit: impl FnOnce(&mut crate::domain::environment::EnvVariable),
+) {
     if state.sidebar.env_editing.as_deref() != Some(env_id) {
         return;
     }
     state.sidebar.sync_env_rows(&state.environments);
     let Some(entry) = state.sidebar.env_edit_rows.iter_mut().find(|r| r.id == row) else { return };
-    let before = entry.key.trim().to_owned();
     edit(entry);
-    let after = entry.key.trim().to_owned();
-    rekey(state, env_id, &[&before, &after]);
+    persist_rows(state, env_id);
 }
 
 fn remove_row(state: &mut AppState, env_id: &str, row: &str) {
@@ -75,25 +112,29 @@ fn remove_row(state: &mut AppState, env_id: &str, row: &str) {
     }
     state.sidebar.sync_env_rows(&state.environments);
     let Some(i) = state.sidebar.env_edit_rows.iter().position(|r| r.id == row) else { return };
-    let removed = state.sidebar.env_edit_rows.remove(i);
-    rekey(state, env_id, &[removed.key.trim()]);
+    state.sidebar.env_edit_rows.remove(i);
+    persist_rows(state, env_id);
 }
 
-/// Stores each of `keys` with the value of the first row holding it, or
-/// drops it when no row does. Blank keys are never stored.
-fn rekey(state: &mut AppState, env_id: &str, keys: &[&str]) {
-    let Some(env) = state.environments.iter_mut().find(|e| e.id == env_id) else { return };
-    for &key in keys.iter().filter(|k| !k.is_empty()) {
-        match state.sidebar.env_edit_rows.iter().find(|r| r.key.trim() == key) {
-            Some(row) => env.variables.insert(key.to_owned(), row.value.clone()),
-            None => env.variables.remove(key),
-        };
-    }
-    save_by_id(state, env_id);
-}
-
-fn save_by_id(state: &mut AppState, id: &str) {
-    if let Some(env) = state.environments.iter().find(|e| e.id == id).cloned() {
+/// Rebuilds the environment's variables from the editor rows, skipping blank
+/// keys. The env tables are the source of truth while the editor is open;
+/// duplicates are kept so removing the first lets the next win, as before.
+fn persist_rows(state: &mut AppState, env_id: &str) {
+    let rows = state.sidebar.env_edit_rows.clone();
+    let variables: Vec<_> = rows
+        .into_iter()
+        .filter(|r| !r.key.trim().is_empty())
+        .map(|mut row| {
+            row.key = row.key.trim().to_owned();
+            if row.id.is_empty() {
+                row.id = uuid::Uuid::new_v4().to_string();
+            }
+            row
+        })
+        .collect();
+    if let Some(env) = state.environments.iter_mut().find(|e| e.id == env_id) {
+        env.variables = variables;
+        let env = env.clone();
         save(state, &env);
     }
 }
@@ -126,9 +167,9 @@ mod tests {
         let first = row(&state, 0);
         send(&mut state, SidebarMsg::EnvironmentVarKeyChanged(id.clone(), first.clone(), " base_url ".into()));
         send(&mut state, SidebarMsg::EnvironmentVarValueChanged(id.clone(), first.clone(), "https://x".into()));
-        let vars = &state.environments[0].variables;
-        assert_eq!(vars.get("base_url").map(String::as_str), Some("https://x"));
-        assert_eq!(vars.len(), 1, "the blank second row is not saved");
+        let vars = &state.environments[0];
+        assert_eq!(vars.get("base_url"), Some("https://x"));
+        assert_eq!(vars.variables.len(), 1, "the blank second row is not saved");
 
         send(&mut state, SidebarMsg::EnvironmentVarRemoved(id.clone(), first));
         assert!(state.environments[0].variables.is_empty());
@@ -152,17 +193,17 @@ mod tests {
     #[test]
     fn a_value_a_script_set_survives_typing_in_another_row() {
         let (mut state, dir, id) = editing(&[("base", "https://x"), ("token", "old")]);
-        state.environments[0].variables.insert("token".into(), "fresh".into());
-        state.environments[0].variables.insert("session".into(), "s1".into());
+        state.environments[0].set("token", "fresh".into());
+        state.environments[0].set("session", "s1".into());
         let base = row(&state, 0);
         send(&mut state, SidebarMsg::EnvironmentVarValueChanged(id.clone(), base, "https://y".into()));
-        let vars = &state.environments[0].variables;
-        assert_eq!((vars["base"].as_str(), vars["token"].as_str(), vars["session"].as_str()), ("https://y", "fresh", "s1"));
+        let vars = &state.environments[0];
+        assert_eq!((vars.get("base"), vars.get("token"), vars.get("session")), (Some("https://y"), Some("fresh"), Some("s1")));
         let shown = state.sidebar.env_edit_rows.iter().any(|r| (r.key.as_str(), r.value.as_str()) == ("token", "fresh"));
         assert!(shown, "the rows show the new value");
         drop(state);
         let stored = crate::app::boot::load(dir.path().to_path_buf());
-        assert_eq!(stored.environments[0].variables["token"], "fresh");
+        assert_eq!(stored.environments[0].get("token"), Some("fresh"));
     }
 
     #[test]
@@ -170,10 +211,10 @@ mod tests {
         let (mut state, _dir, id) = editing(&[("a", "1"), ("a", "2")]);
         let rows = &state.sidebar.env_edit_rows;
         assert!(!crate::state::sidebar::shadowed(rows, 0) && crate::state::sidebar::shadowed(rows, 1));
-        assert_eq!(state.environments[0].variables["a"], "1", "the first row wins");
+        assert_eq!(state.environments[0].get("a"), Some("1"), "the first row wins");
         let first = row(&state, 0);
         send(&mut state, SidebarMsg::EnvironmentVarRemoved(id, first));
-        assert_eq!(state.environments[0].variables["a"], "2");
+        assert_eq!(state.environments[0].get("a"), Some("2"));
     }
 
     #[test]
@@ -184,8 +225,49 @@ mod tests {
             send(&mut state, SidebarMsg::EnvironmentVarRemoved(id.clone(), first.clone()));
         }
         send(&mut state, SidebarMsg::EnvironmentVarValueChanged(id, first, "x".into()));
-        let vars = &state.environments[0].variables;
-        assert_eq!((vars.len(), vars["b"].as_str()), (1, "2"), "the double remove took one variable");
+        let vars = &state.environments[0];
+        assert_eq!((vars.variables.len(), vars.get("b")), (1, Some("2")), "the double remove took one variable");
+    }
+
+    #[test]
+    fn variable_metadata_is_saved_and_reloaded() {
+        use crate::domain::environment::VariableKind;
+        let (mut state, dir, id) = editing(&[("token", "s3cret")]);
+        let row_id = row(&state, 0);
+        send(&mut state, SidebarMsg::EnvironmentVarKindChanged(id.clone(), row_id.clone(), VariableKind::Number));
+        send(&mut state, SidebarMsg::EnvironmentVarSecretToggled(id.clone(), row_id.clone()));
+        send(&mut state, SidebarMsg::EnvironmentVarDescriptionChanged(id.clone(), row_id.clone(), "api token".into()));
+        send(&mut state, SidebarMsg::EnvironmentVarToggled(id.clone(), row_id));
+        let stored = &state.environments[0].variables[0];
+        assert_eq!(stored.kind, VariableKind::Number);
+        assert!(stored.secret);
+        assert!(!stored.enabled);
+        assert_eq!(stored.description, "api token");
+        drop(state);
+        let reloaded = crate::app::boot::load(dir.path().to_path_buf());
+        let stored = &reloaded.environments[0].variables[0];
+        assert_eq!(stored.kind, VariableKind::Number);
+        assert!(stored.secret && !stored.enabled);
+        assert_eq!(stored.description, "api token");
+    }
+
+    #[test]
+    fn environment_colour_and_parent_are_saved() {
+        let dir = crate::test_support::TempDir::new("env-meta");
+        let mut state = crate::app::boot::load(dir.path().to_path_buf());
+        send(&mut state, SidebarMsg::EnvironmentCreated);
+        send(&mut state, SidebarMsg::EnvironmentCreated);
+        let (child, parent) = (state.environments[0].id.clone(), state.environments[1].id.clone());
+        send(&mut state, SidebarMsg::EnvironmentColorChanged(child.clone(), Some("#3b82f6".into())));
+        send(&mut state, SidebarMsg::EnvironmentParentChanged(child.clone(), Some(parent.clone())));
+        assert_eq!(state.environments[0].color.as_deref(), Some("#3b82f6"));
+        assert_eq!(state.environments[0].parent_id.as_deref(), Some(parent.as_str()));
+        // A cycle is refused.
+        send(&mut state, SidebarMsg::EnvironmentParentChanged(parent.clone(), Some(child.clone())));
+        assert_eq!(state.environments[1].parent_id, None);
+        drop(state);
+        let reloaded = crate::app::boot::load(dir.path().to_path_buf());
+        assert_eq!(reloaded.environments[0].parent_id.as_deref(), Some(parent.as_str()));
     }
 
     #[test]
@@ -207,7 +289,15 @@ mod tests {
         let active: Vec<&str> = reloaded.environments.iter().filter(|e| e.is_active).map(|e| e.id.as_str()).collect();
         assert_eq!(active, vec![second.as_str()]);
         let kept = reloaded.environments.iter().find(|e| e.id == first).unwrap();
-        assert!(kept.variables.contains_key("token"), "selecting never rewrites other environments' variables");
+        assert!(kept.get("token").is_some(), "selecting never rewrites other environments' variables");
+
+        drop(reloaded);
+        let mut reloaded = crate::app::boot::load(dir.path().to_path_buf());
+        send(&mut reloaded, SidebarMsg::EnvironmentSelected(String::new()));
+        assert!(reloaded.environments.iter().all(|e| !e.is_active), "No env clears the active environment");
+        drop(reloaded);
+        let reloaded = crate::app::boot::load(dir.path().to_path_buf());
+        assert!(reloaded.environments.iter().all(|e| !e.is_active));
     }
 
     #[test]
@@ -227,8 +317,8 @@ mod tests {
         };
         request(&mut state, crate::message::RequestMsg::UrlChanged("{{base}}/users".into()));
         request(&mut state, crate::message::RequestMsg::ExportCurl);
-        assert!(state.curl_modal_command.contains("https://api.example/users"), "{}", state.curl_modal_command);
-        request(&mut state, crate::message::RequestMsg::CurlKeepVariablesToggled);
-        assert!(state.curl_modal_command.contains("{{base}}/users"), "{}", state.curl_modal_command);
+        assert!(state.codegen_snippet.contains("https://api.example/users"), "{}", state.codegen_snippet);
+        request(&mut state, crate::message::RequestMsg::CodegenKeepVariablesToggled);
+        assert!(state.codegen_snippet.contains("{{base}}/users"), "{}", state.codegen_snippet);
     }
 }

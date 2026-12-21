@@ -6,7 +6,7 @@ pub mod format;
 pub mod source;
 pub mod spreadsheet;
 
-pub use rustman_formats::{curl, import};
+pub use rustman_formats::{codegen, curl, docs, export, import};
 pub use rustman_git::{repos, vcs};
 pub use rustman_http::websocket;
 #[cfg(feature = "self-update")]
@@ -27,6 +27,9 @@ pub mod http {
         pub env_id: Option<String>,
         /// The request as sent, after the pre-request scripts' changes.
         pub request: Request,
+        /// Runtime variable writes from the pre-request scripts, carried to
+        /// the response scripts of this send.
+        pub runtime_vars: std::collections::BTreeMap<String, String>,
         pub response: HttpResponse,
     }
 }

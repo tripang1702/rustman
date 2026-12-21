@@ -42,12 +42,13 @@ fn serve_at_host(state: &mut AppState, response: Vec<u8>) -> std::thread::JoinHa
     state.environments = vec![AppEnvironment {
         id: "env".into(),
         name: "Local".into(),
-        variables: [
-            ("host".to_owned(), url.trim_start_matches("http://").to_owned()),
-            ("token".to_owned(), "t0k".to_owned()),
-        ]
-        .into(),
+        variables: vec![
+            crate::domain::environment::EnvVariable::new("host".to_owned(), url.trim_start_matches("http://").to_owned()),
+            crate::domain::environment::EnvVariable::new("token".to_owned(), "t0k".to_owned()),
+        ],
         is_active: true,
+        color: None,
+        parent_id: None,
     }];
     server
 }
@@ -74,6 +75,17 @@ fn request<'a>(state: &'a AppState, collection: &str, name: &str) -> &'a crate::
     state.requests[collection].iter().find(|r| r.name == name).expect(name)
 }
 
+fn custom_proxy(proxy: &str) -> crate::domain::proxy::ProxySettings {
+    let (host, port) = proxy.strip_prefix("http://").unwrap().rsplit_once(':').unwrap();
+    crate::domain::proxy::ProxySettings {
+        mode: crate::domain::proxy::GlobalProxyMode::Custom,
+        protocol: "http".into(),
+        hostname: host.into(),
+        port: port.into(),
+        ..Default::default()
+    }
+}
+
 #[test]
 fn a_url_imports_its_collection_and_remembers_where_it_came_from() {
     let (mut state, _dir) = app("url-import");
@@ -95,6 +107,63 @@ fn a_url_imports_its_collection_and_remembers_where_it_came_from() {
     let stored = crate::services::storage::get_collections(&state.db()).unwrap();
     assert_eq!(stored[0].source, Some(source), "and saved with the collection");
     assert!(state.url_import.url.is_empty() && state.url_import.header_value.is_empty());
+}
+
+#[test]
+fn a_url_import_uses_the_global_proxy() {
+    let (mut state, _dir) = app("url-import-proxy");
+    let (proxy, server) = serve_once(http("200 OK", "Content-Type: application/json\r\n", V1));
+    state.proxy_settings = custom_proxy(&proxy);
+    state.invalidate_http_client();
+
+    import_url(&mut state, "http://upstream.invalid/openapi.json", "");
+
+    let wire = server.join().unwrap();
+    assert!(
+        wire.starts_with("GET http://upstream.invalid/openapi.json "),
+        "{wire}"
+    );
+    assert_eq!(state.collections.len(), 1);
+}
+
+#[test]
+fn a_source_refresh_uses_the_collection_proxy_override() {
+    let (mut state, _dir) = app("refresh-collection-proxy");
+    let (proxy, server) = serve_once(http("200 OK", "ETag: \"v1\"\r\nContent-Type: application/json\r\n", V1));
+    state.proxy_settings = custom_proxy(&proxy);
+    state.invalidate_http_client();
+    import_url(&mut state, "http://upstream.invalid/openapi.json", "");
+    server.join().unwrap();
+    let id = state.collections[0].id.clone();
+
+    let (proxy, server) = serve_once(http("304 Not Modified", "", ""));
+    state.proxy_settings = crate::domain::proxy::ProxySettings {
+        mode: crate::domain::proxy::GlobalProxyMode::Off,
+        ..Default::default()
+    };
+    state.invalidate_http_client();
+    let (host, port) = proxy.strip_prefix("http://").unwrap().rsplit_once(':').unwrap();
+    state.collections[0].settings = Some(Box::new(crate::domain::collection::CollectionSettings {
+        proxy: crate::domain::collection::CollectionProxy {
+            mode: crate::domain::collection::ProxyMode::Custom,
+            hostname: host.into(),
+            port: port.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }));
+    refresh(&mut state, RefreshMsg::Asked(id));
+
+    let wire = server.join().unwrap();
+    assert!(
+        wire.starts_with("GET http://upstream.invalid/openapi.json "),
+        "{wire}"
+    );
+    assert!(
+        matches!(state.refresh.as_ref().map(|r| &r.phase), Some(RefreshPhase::UpToDate)),
+        "{:?}",
+        state.refresh.as_ref().map(|r| &r.phase)
+    );
 }
 
 #[test]

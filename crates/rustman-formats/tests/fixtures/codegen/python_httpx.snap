@@ -1,0 +1,54 @@
+--- json ---
+import httpx
+
+url = "https://api.example.com/v1/items?tag=a%20b"
+
+headers = {
+    "Authorization": "Bearer secret-token",
+    "Content-Type": "application/json",
+    "X-Trace": "abc123",
+}
+
+content = "{\"name\":\"Rustman\"}"
+
+response = httpx.request("POST", url, headers=headers, content=content)
+print(response.status_code)
+print(response.text)
+--- urlencoded ---
+import httpx
+
+url = "https://api.example.com/login"
+
+headers = {
+    "X-Trace": "abc123",
+    "Content-Type": "application/x-www-form-urlencoded",
+}
+
+data = [
+    ("user", "rustman"),
+    ("note", "a b&c"),
+]
+
+response = httpx.request("POST", url, headers=headers, data=data)
+print(response.status_code)
+print(response.text)
+--- multipart ---
+import httpx
+
+url = "https://api.example.com/upload"
+
+headers = {
+    "X-Trace": "abc123",
+}
+
+data = [
+    ("name", "rustman"),
+]
+
+files = [
+    ("avatar", ("avatar.png", open("avatar.png", "rb"), "image/png")),
+]
+
+response = httpx.request("POST", url, headers=headers, data=data, files=files)
+print(response.status_code)
+print(response.text)

@@ -216,10 +216,14 @@ mod tests {
     #[test]
     fn changed_files_are_named_by_their_collection() {
         let collections = vec![Collection {
+            description: String::new(),
             id: "c1".into(),
             name: "Acme API".into(),
             created_at: 0,
             source: None,
+            variables: Vec::new(),
+            settings: None,
+            tags: Vec::new(),
         }];
         let removed = HashMap::from([("c2".to_owned(), "Old API".to_owned())]);
         assert_eq!(change_label("c1.json", &collections, &removed), "Acme API");

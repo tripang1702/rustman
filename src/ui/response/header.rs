@@ -73,6 +73,7 @@ fn actions<'a>(resp: &HttpResponse, t: &'a Tokens) -> Element<'a, Message> {
     };
     let savable = !resp.body_stored || resp.binary_data.is_some();
     row![
+        action(icons::file_plus(), Some(ResponseMsg::SaveExample), "Save response as example", None),
         action(icons::search(), Some(ResponseMsg::SearchOpen), "Search", Some(shortcut("F"))),
         action(icons::import(), savable.then_some(ResponseMsg::SaveBody), "Save to file", None),
         action(icons::copy(), (!resp.is_binary).then_some(ResponseMsg::CopyBody), "Copy body", None),

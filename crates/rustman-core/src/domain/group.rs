@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use super::collection::{Collection, SavedRequest};
+use super::collection::{Collection, CollectionAuth, SavedRequest};
+use super::environment::EnvVariable;
+use super::model::{AuthSettings, Scripts};
 
 /// A folder inside a collection. Groups nest to any depth.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -12,8 +14,24 @@ pub struct Group {
     /// from the id alone.
     pub parent_is_collection: bool,
     pub name: String,
+    /// What the folder is for; shown in the docs generator.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     /// Manual order among siblings; lower sorts first.
     pub sort_order: i64,
+    /// Variables that apply to requests in this folder and below.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<EnvVariable>,
+    /// Auth requests in this folder inherit when they choose `Inherit`;
+    /// `None` defers to the parent folder, then the collection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<CollectionAuth>,
+    /// Tags inherited by requests in this folder and below.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Folder-level pre-request, post-response and test scripts.
+    #[serde(default, skip_serializing_if = "Scripts::is_empty")]
+    pub scripts: Scripts,
 }
 
 impl Group {
@@ -29,9 +47,36 @@ impl Group {
             parent_id,
             parent_is_collection,
             name,
+            description: String::new(),
             sort_order,
+            variables: Vec::new(),
+            auth: None,
+            tags: Vec::new(),
+            scripts: Scripts::default(),
         }
     }
+}
+
+/// The auth settings of every folder on the chain from `group_id` up to the
+/// collection, nearest first — the `folders` argument of
+/// [`crate::domain::model::resolve_auth_settings`].
+pub fn folder_auth_chain(groups: &[Group], group_id: Option<&str>) -> Vec<AuthSettings> {
+    let mut out = Vec::new();
+    let mut current = group_id;
+    for _ in 0..=groups.len() {
+        let Some(id) = current else { break };
+        let Some(group) = groups.iter().find(|g| g.id == id) else {
+            break;
+        };
+        if let Some(auth) = &group.auth {
+            out.push(auth.to_auth_settings());
+        }
+        if group.parent_is_collection {
+            break;
+        }
+        current = Some(group.parent_id.as_str());
+    }
+    out
 }
 
 /// A group together with everything nested inside it.
@@ -41,9 +86,23 @@ pub struct ImportedGroup {
     pub parent_id: String,
     pub parent_is_collection: bool,
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub sort_order: i64,
     pub requests: Vec<SavedRequest>,
     pub groups: Vec<ImportedGroup>,
+    /// Variables that apply to requests in this folder and below.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<EnvVariable>,
+    /// Auth requests in this folder inherit when they choose `Inherit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<CollectionAuth>,
+    /// Tags inherited by requests in this folder and below.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Folder-level pre-request, post-response and test scripts.
+    #[serde(default, skip_serializing_if = "Scripts::is_empty")]
+    pub scripts: Scripts,
 }
 
 impl From<&ImportedGroup> for Group {
@@ -54,7 +113,12 @@ impl From<&ImportedGroup> for Group {
             parent_id: g.parent_id.clone(),
             parent_is_collection: g.parent_is_collection,
             name: g.name.clone(),
+            description: g.description.clone(),
             sort_order: g.sort_order,
+            variables: g.variables.clone(),
+            auth: g.auth.clone(),
+            tags: g.tags.clone(),
+            scripts: g.scripts.clone(),
         }
     }
 }
@@ -92,6 +156,13 @@ impl ImportedCollection {
             walk(g, &mut out);
         }
         out
+    }
+
+    /// The auth settings of every folder on the chain from the request's
+    /// folder up to the collection, nearest first.
+    pub fn folder_auth_chain(&self, request: &SavedRequest) -> Vec<AuthSettings> {
+        let groups: Vec<Group> = self.all_groups().into_iter().map(Group::from).collect();
+        folder_auth_chain(&groups, request.group_id.as_deref())
     }
 
     /// Every request in this collection, depth-first.
@@ -144,9 +215,14 @@ fn subtree(
             parent_id: g.parent_id.clone(),
             parent_is_collection: g.parent_is_collection,
             name: g.name.clone(),
+            description: g.description.clone(),
             sort_order: g.sort_order,
             requests: direct_requests(requests, &g.id, false),
             groups: subtree(groups, requests, &g.id, false),
+            variables: g.variables.clone(),
+            auth: g.auth.clone(),
+            tags: g.tags.clone(),
+            scripts: g.scripts.clone(),
         })
         .collect()
 }
@@ -177,7 +253,12 @@ mod tests {
             parent_id: parent.into(),
             parent_is_collection,
             name: id.into(),
+            description: String::new(),
             sort_order: order,
+            variables: Vec::new(),
+            auth: None,
+            tags: Vec::new(),
+            scripts: Scripts::default(),
         }
     }
 
@@ -187,6 +268,28 @@ mod tests {
         request.group_id = group.map(Into::into);
         request.sort_order = order;
         request
+    }
+
+    #[test]
+    fn folder_auth_chain_is_nearest_first() {
+        let mut inner = group("inner", "outer", false, 0);
+        inner.auth = Some(crate::domain::collection::CollectionAuth {
+            auth_type: crate::domain::request::AuthType::Bearer,
+            bearer_token: "inner".into(),
+            ..Default::default()
+        });
+        let mut outer = group("outer", "c", true, 0);
+        outer.auth = Some(crate::domain::collection::CollectionAuth {
+            auth_type: crate::domain::request::AuthType::Bearer,
+            bearer_token: "outer".into(),
+            ..Default::default()
+        });
+        let groups = [inner, outer];
+        let chain = folder_auth_chain(&groups, Some("inner"));
+        assert_eq!(chain.len(), 2);
+        assert_eq!(chain[0].bearer.token, "inner");
+        assert_eq!(chain[1].bearer.token, "outer");
+        assert!(folder_auth_chain(&groups, None).is_empty());
     }
 
     #[test]
@@ -207,8 +310,12 @@ mod tests {
         let collection = Collection {
             id: "c".into(),
             name: "c".into(),
+            description: String::new(),
             created_at: 0,
             source: None,
+            variables: Vec::new(),
+            settings: None,
+            tags: Vec::new(),
         };
         let tree = ImportedCollection::from_parts(collection, &groups, &requests);
 

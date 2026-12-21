@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use rustman_core::domain::{
     collection::{Collection, SavedRequest},
-    environment::AppEnvironment,
+    environment::EnvVariable,
     group::{ImportedCollection, ImportedGroup},
     request::{
         ApiKeyLocation, AuthType, BodyType, FormField, FormFieldType, HttpMethod, KeyValue,
@@ -31,6 +31,8 @@ struct PostmanCollection {
 #[derive(Deserialize)]
 struct PostmanInfo {
     name: String,
+    #[serde(default)]
+    description: Option<Value>,
 }
 
 /// One entry of an `item` list. Postman tells a folder from a request only
@@ -51,6 +53,8 @@ enum PostmanItem {
 struct RawItem {
     #[serde(default)]
     name: String,
+    #[serde(default)]
+    description: Option<Value>,
     item: Option<Vec<PostmanItem>>,
     /// Raw JSON, parsed in `try_from`, so its errors can name the item.
     request: Option<Value>,
@@ -60,12 +64,14 @@ struct RawItem {
 
 struct PostmanFolder {
     name: String,
+    description: String,
     item: Vec<PostmanItem>,
     auth: Option<PostmanAuth>,
 }
 
 struct PostmanRequestItem {
     name: String,
+    description: String,
     request: PostmanRequest,
 }
 
@@ -106,10 +112,12 @@ impl TryFrom<RawItem> for PostmanItem {
     fn try_from(raw: RawItem) -> Result<Self, ItemError> {
         let RawItem {
             name,
+            description,
             item,
             request,
             auth,
         } = raw;
+        let description = description_text(description.as_ref());
         if let Some(item) = item {
             let auth = auth
                 .map(serde_json::from_value)
@@ -118,7 +126,12 @@ impl TryFrom<RawItem> for PostmanItem {
                     name: name.clone(),
                     reason,
                 })?;
-            return Ok(Self::Folder(Box::new(PostmanFolder { name, item, auth })));
+            return Ok(Self::Folder(Box::new(PostmanFolder {
+                name,
+                description,
+                item,
+                auth,
+            })));
         }
         let request = match request {
             // Both schema versions allow the short form `"request": "<url>"`.
@@ -131,6 +144,7 @@ impl TryFrom<RawItem> for PostmanItem {
         };
         Ok(Self::Request(Box::new(PostmanRequestItem {
             name,
+            description,
             request,
         })))
     }
@@ -301,6 +315,8 @@ struct PostmanAuth {
     basic: Option<AuthSettings>,
     apikey: Option<AuthSettings>,
     jwt: Option<AuthSettings>,
+    digest: Option<AuthSettings>,
+    ntlm: Option<AuthSettings>,
 }
 
 /// One scheme's settings: v2.1 writes a `[{"key", "value"}]` list, v2.0 a
@@ -329,6 +345,16 @@ impl AuthSettings {
         };
         value_text(value?)
     }
+}
+
+/// A Postman description: a string, or an object with a `content` string.
+fn description_text(value: Option<&Value>) -> String {
+    let text = match value {
+        Some(Value::String(text)) => Some(text.as_str()),
+        Some(Value::Object(obj)) => obj.get("content").and_then(Value::as_str),
+        _ => None,
+    };
+    text.unwrap_or_default().to_owned()
 }
 
 /// A setting or variable value as text: numbers and booleans in their JSON
@@ -362,25 +388,18 @@ fn variables(list: Option<&Value>) -> Vec<(String, String)> {
 // ── Import ────────────────────────────────────────────────────────────────────
 
 /// A v2.0 or v2.1 collection file, with warnings for what it held that
-/// Rustman can't represent. The collection's variables come as an
-/// environment named after it.
+/// Rustman can't represent. The collection's variables become its Vars.
 pub fn import(json: &str) -> Result<ImportOutcome, String> {
     let file: PostmanCollection =
         serde_json::from_str(json).map_err(|e| format!("Invalid Postman JSON: {e}"))?;
     let variables = variables(file.variable.as_ref());
-    let (collection, warnings) = convert(file);
-    let environments = (!variables.is_empty())
-        .then(|| AppEnvironment {
-            id: uuid::Uuid::new_v4().to_string(),
-            name: collection.collection.name.clone(),
-            variables: variables.into_iter().collect(),
-            is_active: false,
-        })
+    let (mut collection, warnings) = convert(file);
+    collection.collection.variables = variables
         .into_iter()
+        .map(|(key, value)| EnvVariable::new(key, value))
         .collect();
     Ok(ImportOutcome {
         collections: vec![collection],
-        environments,
         warnings,
         ..ImportOutcome::default()
     })
@@ -389,7 +408,8 @@ pub fn import(json: &str) -> Result<ImportOutcome, String> {
 /// The collection a parsed file describes, plus warnings about what it
 /// held that Rustman can't represent.
 fn convert(file: PostmanCollection) -> (ImportedCollection, Vec<String>) {
-    let collection = Collection::new(file.info.name);
+    let mut collection = Collection::new(file.info.name);
+    collection.description = description_text(file.info.description.as_ref());
     let mut importer = Importer {
         collection_id: collection.id.clone(),
         warnings: Vec::new(),
@@ -461,10 +481,15 @@ impl Importer {
             parent_id: parent.group_id.unwrap_or(&self.collection_id).to_owned(),
             parent_is_collection: parent.group_id.is_none(),
             name: folder.name.clone(),
+            description: folder.description.clone(),
             sort_order,
             requests,
             groups,
             id,
+            variables: Vec::new(),
+            auth: None,
+            tags: Vec::new(),
+            scripts: Default::default(),
         }
     }
 
@@ -483,6 +508,7 @@ impl Importer {
             item.name.clone(),
             sort_order,
         );
+        req.description.clone_from(&item.description);
         req.method = match r.method.as_deref().map(str::parse) {
             None => HttpMethod::Get,
             Some(Ok(method)) => method,
@@ -517,7 +543,7 @@ impl Importer {
         };
         Auth::from_postman(own).unwrap_or_else(|| {
             self.warnings.push(format!(
-                "\"{item}\" uses {} auth, which Rustman can't send, so it was imported without auth",
+                "\"{item}\" uses {} auth, which Rustman doesn't import yet, so it was imported without auth",
                 own.kind
             ));
             Auth::None
@@ -733,6 +759,15 @@ enum Auth {
         secret: String,
         subject: String,
     },
+    Digest {
+        user: String,
+        pass: String,
+    },
+    Ntlm {
+        user: String,
+        pass: String,
+        domain: String,
+    },
 }
 
 impl Auth {
@@ -764,6 +799,15 @@ impl Auth {
                 },
             }),
             "jwt" => jwt_from_postman(auth.jwt.as_ref()),
+            "digest" => Some(Self::Digest {
+                user: setting(&auth.digest, "username"),
+                pass: setting(&auth.digest, "password"),
+            }),
+            "ntlm" => Some(Self::Ntlm {
+                user: setting(&auth.ntlm, "username"),
+                pass: setting(&auth.ntlm, "password"),
+                domain: setting(&auth.ntlm, "domain"),
+            }),
             _ => None,
         }
     }
@@ -794,6 +838,17 @@ impl Auth {
                 req.jwt_secret = secret;
                 req.jwt_subject = subject;
                 AuthType::JwtUser
+            }
+            Self::Digest { user, pass } => {
+                req.digest_username = user;
+                req.digest_password = pass;
+                AuthType::Digest
+            }
+            Self::Ntlm { user, pass, domain } => {
+                req.ntlm_username = user;
+                req.ntlm_password = pass;
+                req.ntlm_domain = domain;
+                AuthType::Ntlm
             }
         };
     }
@@ -848,12 +903,16 @@ fn json_object(text: &str) -> Option<serde_json::Map<String, Value>> {
 /// The collection as a Postman v2.1 file.
 pub fn export(imported: &ImportedCollection, options: ExportOptions) -> String {
     let imported = options.apply(imported);
+    let mut info = json!({
+        "_postman_id": imported.collection.id,
+        "name": imported.collection.name,
+        "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    });
+    if !imported.collection.description.is_empty() {
+        info["description"] = json!(imported.collection.description);
+    }
     let col = json!({
-        "info": {
-            "_postman_id": imported.collection.id,
-            "name": imported.collection.name,
-            "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-        },
+        "info": info,
         "item": export_items(&imported.groups, &imported.requests),
     });
 
@@ -871,7 +930,12 @@ fn export_items(groups: &[ImportedGroup], requests: &[SavedRequest]) -> Vec<Valu
 }
 
 fn export_group(group: &ImportedGroup) -> Value {
-    json!({ "name": group.name, "item": export_items(&group.groups, &group.requests) })
+    let mut item =
+        json!({ "name": group.name, "item": export_items(&group.groups, &group.requests) });
+    if !group.description.is_empty() {
+        item["description"] = json!(group.description);
+    }
+    item
 }
 
 fn export_request(req: &SavedRequest) -> Value {
@@ -886,7 +950,7 @@ fn export_request(req: &SavedRequest) -> Value {
         headers.push(json!({ "key": "Cookie", "value": req.cookie_string, "disabled": false }));
     }
 
-    json!({
+    let mut item = json!({
         "name": req.name,
         "request": {
             "auth": export_auth(req),
@@ -895,7 +959,11 @@ fn export_request(req: &SavedRequest) -> Value {
             "url": export_url(req),
             "body": export_body(req),
         }
-    })
+    });
+    if !req.description.is_empty() {
+        item["description"] = json!(req.description);
+    }
+    item
 }
 
 /// `url.raw` holds only the enabled params, so the `query` list is where a
@@ -977,8 +1045,31 @@ fn export_form(fields: &[FormField]) -> Value {
 fn export_auth(req: &SavedRequest) -> Value {
     let setting = |key: &str, value: &str| json!({ "key": key, "value": value, "type": "string" });
     match req.auth_type {
-        // Cookie auth travels as a header; see `export_request`.
-        AuthType::None | AuthType::Cookie => json!({ "type": "noauth" }),
+        // Cookie auth travels as a header; see `export_request`. WSSE,
+        // OAuth 2.0 and AWS SigV4 have no faithful Postman equivalent here.
+        AuthType::None
+        | AuthType::Inherit
+        | AuthType::Cookie
+        | AuthType::Wsse
+        | AuthType::OAuth2
+        | AuthType::AwsV4 => {
+            json!({ "type": "noauth" })
+        }
+        AuthType::Digest => json!({
+            "type": "digest",
+            "digest": [
+                setting("username", &req.digest_username),
+                setting("password", &req.digest_password),
+            ],
+        }),
+        AuthType::Ntlm => json!({
+            "type": "ntlm",
+            "ntlm": [
+                setting("username", &req.ntlm_username),
+                setting("password", &req.ntlm_password),
+                setting("domain", &req.ntlm_domain),
+            ],
+        }),
         AuthType::Bearer => json!({
             "type": "bearer",
             "bearer": [setting("token", &req.bearer_token)],
@@ -1201,21 +1292,17 @@ mod import_export_tests {
     }
 
     #[test]
-    fn collection_variables_import_as_an_environment() {
+    fn collection_variables_import_as_collection_variables() {
         let outcome = import(&fixture("postman-v2.1-storefront.json")).unwrap();
-        let [env] = outcome.environments.as_slice() else {
-            panic!("{:?}", outcome.environments);
-        };
-        assert_eq!(env.name, outcome.collections[0].collection.name);
-        assert!(!env.is_active);
-        let mut vars: Vec<(&str, &str)> = env
-            .variables
+        assert!(outcome.environments.is_empty());
+        let vars = &outcome.collections[0].collection.variables;
+        let mut pairs: Vec<(&str, &str)> = vars
             .iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .map(|v| (v.key.as_str(), v.value.as_str()))
             .collect();
-        vars.sort_unstable();
+        pairs.sort_unstable();
         assert_eq!(
-            vars,
+            pairs,
             [("base_url", "https://api.example.com/v1"), ("token", "")]
         );
 
@@ -1225,12 +1312,15 @@ mod import_export_tests {
                 {"value": "keyless"}, "junk"]}"#,
         )
         .unwrap();
-        assert_eq!(
-            outcome.environments[0].variables,
-            [("n".to_owned(), "3".to_owned())].into()
-        );
+        let pairs: Vec<(&str, &str)> = outcome.collections[0]
+            .collection
+            .variables
+            .iter()
+            .map(|v| (v.key.as_str(), v.value.as_str()))
+            .collect();
+        assert_eq!(pairs, [("n", "3")]);
         let outcome = import(r#"{"info": {"name": "c"}, "item": [], "variable": {}}"#).unwrap();
-        assert!(outcome.environments.is_empty());
+        assert!(outcome.collections[0].collection.variables.is_empty());
     }
 
     #[test]
@@ -1646,7 +1736,7 @@ mod import_export_tests {
     /// A request's auth type and the settings that type sends.
     fn active_auth(r: &SavedRequest) -> (AuthType, Vec<&str>) {
         let settings = match r.auth_type {
-            AuthType::None => vec![],
+            AuthType::None | AuthType::Inherit => vec![],
             AuthType::Bearer => vec![r.bearer_token.as_str()],
             AuthType::Basic => vec![r.basic_user.as_str(), r.basic_pass.as_str()],
             AuthType::ApiKey => vec![
@@ -1660,6 +1750,24 @@ mod import_export_tests {
                 r.jwt_algo.as_str(),
             ],
             AuthType::Cookie => vec![r.cookie_string.as_str()],
+            AuthType::Wsse => vec![r.wsse_username.as_str(), r.wsse_password.as_str()],
+            AuthType::OAuth2 => vec![
+                r.oauth2_grant.as_str(),
+                r.oauth2_access_token_url.as_str(),
+                r.oauth2_client_id.as_str(),
+                r.oauth2_access_token.as_str(),
+            ],
+            AuthType::AwsV4 => vec![
+                r.aws_access_key_id.as_str(),
+                r.aws_region.as_str(),
+                r.aws_service.as_str(),
+            ],
+            AuthType::Digest => vec![r.digest_username.as_str(), r.digest_password.as_str()],
+            AuthType::Ntlm => vec![
+                r.ntlm_username.as_str(),
+                r.ntlm_password.as_str(),
+                r.ntlm_domain.as_str(),
+            ],
         };
         (r.auth_type.clone(), settings)
     }
@@ -1668,8 +1776,15 @@ mod import_export_tests {
     fn every_auth_postman_can_hold_survives_export_and_import() {
         let mut covered = Vec::new();
         for want in request_variants() {
-            if want.auth_type == AuthType::Cookie {
-                continue; // Postman has no cookie auth: see the next test.
+            if matches!(
+                want.auth_type,
+                AuthType::Cookie
+                    | AuthType::Inherit
+                    | AuthType::Wsse
+                    | AuthType::OAuth2
+                    | AuthType::AwsV4
+            ) {
+                continue; // Postman has no cookie, inherited, WSSE, OAuth 2.0 or SigV4 auth here.
             }
             let got = round_trip(want.clone());
             assert_eq!(active_auth(&got), active_auth(&want), "{}", want.name);
@@ -1681,6 +1796,8 @@ mod import_export_tests {
             AuthType::Basic,
             AuthType::ApiKey,
             AuthType::JwtUser,
+            AuthType::Digest,
+            AuthType::Ntlm,
         ] {
             assert!(covered.contains(&auth), "{auth:?} not exercised");
         }
@@ -1818,7 +1935,7 @@ mod import_export_tests {
         );
         let dropped = |item: &str, kind: &str| {
             format!(
-                "\"{item}\" uses {kind} auth, which Rustman can't send, so it was imported without auth"
+                "\"{item}\" uses {kind} auth, which Rustman doesn't import yet, so it was imported without auth"
             )
         };
         assert_eq!(

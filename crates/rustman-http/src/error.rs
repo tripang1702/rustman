@@ -13,6 +13,14 @@ pub(crate) enum SendError {
     ApiKeyHeader(String),
     #[error("{0}")]
     GraphQl(String),
+    #[error("{0}")]
+    OAuth2(String),
+    #[error("AWS SigV4: {0}")]
+    AwsV4(String),
+    #[error("Digest authentication: {0}")]
+    Digest(String),
+    #[error("NTLM authentication: {0}")]
+    Ntlm(String),
     #[error("File field '{0}' has no data — pick a file first")]
     MissingFile(String),
     #[error("Base64 decode: {0}")]
@@ -25,12 +33,22 @@ pub(crate) enum SendError {
     ReadBody(reqwest::Error),
     #[error("Read body: error decoding response body: {0}")]
     Decode(std::io::Error),
-    #[error("Too many redirects (more than {})", crate::redirect::MAX_REDIRECTS)]
-    TooManyRedirects,
+    #[error("Too many redirects (more than {0})")]
+    TooManyRedirects(usize),
     #[error(
         "Refused a redirect from HTTPS to plain HTTP, which would expose the request's headers, auth or body"
     )]
     InsecureRedirect,
+    #[error("Request timed out: operation timed out")]
+    Timeout,
+    #[error("Response is an event stream (SSE), which can't be read in a collection run")]
+    EventStream,
+}
+
+/// The user-facing message for a reqwest error: its category and deepest
+/// cause, without reqwest's URL-echoing wrapper.
+pub(crate) fn describe(e: &reqwest::Error) -> String {
+    format!("{}: {}", category(e), root_cause(e))
 }
 
 fn category(e: &reqwest::Error) -> &'static str {

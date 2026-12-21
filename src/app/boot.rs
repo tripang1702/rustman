@@ -85,7 +85,13 @@ pub(crate) fn load(data_dir: PathBuf) -> AppState {
         None
     });
     let writable = db.is_some() && storage_error.is_none();
-    let Workspace { collections, groups, requests: saved_requests, mut environments } = workspace.unwrap_or_default();
+    let Workspace {
+        collections,
+        groups,
+        requests: saved_requests,
+        mut environments,
+        global_variables,
+    } = workspace.unwrap_or_default();
     let mut requests: HashMap<String, Vec<SavedRequest>> =
         collections.iter().map(|c| (c.id.clone(), Vec::new())).collect();
     for request in saved_requests {
@@ -166,7 +172,11 @@ pub(crate) fn load(data_dir: PathBuf) -> AppState {
         requests,
         history,
         environments,
-        http_client: std::cell::OnceCell::new(),
+        global_variables,
+        http_pool: crate::services::http::ClientPool::new(
+            crate::services::http::TlsOptions::default(),
+        ),
+        token_cache: crate::services::http::TokenCache::default(),
         store,
         _data_lock: data_lock,
         data_dir,
@@ -180,6 +190,10 @@ pub(crate) fn load(data_dir: PathBuf) -> AppState {
         palette_selected: 0,
         palette_results: Default::default(),
         settings_page: None,
+        collection_page: None,
+        example_view: None,
+        save_example_dialog: None,
+        create_example_dialog: None,
         creator_taps: 0,
         creator_unlocked: false,
         export_dialog_collection: None,
@@ -197,12 +211,13 @@ pub(crate) fn load(data_dir: PathBuf) -> AppState {
         git_active_repo: crate::services::repos::LOCAL_ID.to_owned(),
         git_repo_summaries: Vec::new(),
         git_clone_url: String::new(),
-        curl_modal_open: false,
-        curl_modal_command: String::new(),
+        codegen_open: false,
+        codegen_snippet: String::new(),
         import_dialog_open: false,
         importing: false,
         url_import: Default::default(),
         refresh: None,
+        runner: Default::default(),
         git_history_search: String::new(),
         git_user_name: String::new(),
         git_user_email: String::new(),
@@ -222,6 +237,7 @@ pub(crate) fn load(data_dir: PathBuf) -> AppState {
         global_pre_request_editor: iced::widget::text_editor::Content::new(),
         global_test_editor: iced::widget::text_editor::Content::new(),
         tls_options: crate::services::http::TlsOptions::default(),
+        proxy_settings: crate::domain::proxy::ProxySettings::default(),
         session_dirty: false,
         session_changed_at: std::time::Instant::now(),
         keyboard_modifiers: iced::keyboard::Modifiers::default(),

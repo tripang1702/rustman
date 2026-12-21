@@ -10,10 +10,14 @@ use rustman_testkit::TempDir;
 
 fn collection(id: &str) -> Collection {
     Collection {
+        description: String::new(),
         id: id.into(),
         name: id.into(),
         created_at: 0,
         source: None,
+        variables: Vec::new(),
+        settings: None,
+        tags: Vec::new(),
     }
 }
 

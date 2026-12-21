@@ -26,7 +26,24 @@ pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
         .padding([24, 8])
         .into(),
 
-        BodyType::Json | BodyType::Text => tab
+        BodyType::Json => {
+            let editor: Element<Message> = tab
+                .body_editor
+                .view()
+                .map(|m| Message::Request(RequestMsg::BodyEdited(m)));
+            match &tab.body_json_error {
+                Some(error) => column![
+                    container(editor).height(Length::Fill).width(Length::Fill),
+                    json_error_bar(error),
+                ]
+                .height(Length::Fill)
+                .width(Length::Fill)
+                .into(),
+                None => editor,
+            }
+        }
+
+        BodyType::Text => tab
             .body_editor
             .view()
             .map(|m| Message::Request(RequestMsg::BodyEdited(m))),
@@ -61,6 +78,31 @@ pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
             .into()
         }
     }
+}
+
+/// The live JSON parse error under the body editor, with the location
+/// serde_json reports.
+fn json_error_bar<'a>(error: &'a str) -> Element<'a, Message> {
+    let t = Palette::tokens();
+    container(
+        row![
+            icons::alert_triangle().size(12).color(t.status.error),
+            text("Invalid JSON")
+                .size(11)
+                .font(crate::ui::theme::UI_FONT_MEDIUM)
+                .color(t.status.error),
+            text(error).size(11).color(Palette::text_muted()),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center),
+    )
+    .style(move |_| iced::widget::container::Style {
+        background: Some(Background::Color(t.error_soft)),
+        ..Default::default()
+    })
+    .padding([5, 10])
+    .width(Length::Fill)
+    .into()
 }
 
 /// Expand + copy buttons for a form row, shown only when the value is in

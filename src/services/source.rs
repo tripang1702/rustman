@@ -1,5 +1,7 @@
-//! Fetching the document a collection comes from, and reading it as
-//! collections whatever its format.
+//! Fetching the document a collection comes from, reading a local Bruno
+//! folder, and parsing either as collections whatever the format.
+
+use std::path::Path;
 
 use rustman_core::domain::collection::{CollectionSource, SavedRequest};
 use rustman_core::domain::environment::AppEnvironment;
@@ -7,7 +9,10 @@ use rustman_core::domain::request::KeyValue;
 use rustman_core::run::{HttpTransport, Response, SendOptions};
 use rustman_core::text::human_size;
 
-use super::import::{FormatRegistry, ImportOutcome};
+use super::import::{
+    FormatRegistry, ImportOutcome, bruno_dir_format, find_bruno_projects, import_bruno_dir,
+    is_bruno_project,
+};
 
 /// A document to fetch.
 #[derive(Debug, Clone, Default)]
@@ -65,6 +70,7 @@ impl Fetch {
             last_modified: response.headers.get("last-modified").map(str::to_owned),
             headers: self.headers.iter().filter(|h| !h.key.trim().is_empty()).cloned().collect(),
             operations: Default::default(),
+            local_folder: None,
         };
         rustman_core::secrets::strip_source_secrets(&mut source);
         source
@@ -78,6 +84,96 @@ pub enum Fetched {
     Unchanged,
     /// The document's collections, each with its [`CollectionSource`] set.
     Read(ImportOutcome),
+}
+
+/// Imports a Bruno project folder, or every Bruno project under a parent
+/// folder, setting each collection's source to the folder it came from.
+///
+/// A parent folder is searched recursively for `bruno.json` or
+/// `opencollection.yml`/`.yaml` roots. Broken projects become warnings when
+/// another project imports; when none can be imported the errors are
+/// returned.
+pub fn import_bruno_folder(dir: &Path) -> Result<ImportOutcome, String> {
+    if is_bruno_project(dir) {
+        let mut outcome = import_bruno_dir(dir)?;
+        attach_local_source(&mut outcome, dir);
+        return Ok(outcome);
+    }
+    let projects = find_bruno_projects(dir)?;
+    if projects.is_empty() {
+        return Err(format!(
+            "No Bruno projects found in {} (expected bruno.json or opencollection.yml)",
+            dir.display()
+        ));
+    }
+    let mut combined = ImportOutcome::default();
+    let mut failures = Vec::new();
+    for project in projects {
+        let label = project
+            .strip_prefix(dir)
+            .ok()
+            .filter(|relative| !relative.as_os_str().is_empty())
+            .map(|relative| relative.display().to_string());
+        match import_bruno_dir(&project) {
+            Ok(mut outcome) => {
+                attach_local_source(&mut outcome, &project);
+                combined.collections.append(&mut outcome.collections);
+                combined.environments.append(&mut outcome.environments);
+                combined.operation_ids.extend(outcome.operation_ids);
+                for warning in outcome.warnings {
+                    combined.warnings.push(match &label {
+                        Some(label) => format!("{label}: {warning}"),
+                        None => warning,
+                    });
+                }
+            }
+            Err(e) => failures.push(match &label {
+                Some(label) => format!("{label}: {e}"),
+                None => e,
+            }),
+        }
+    }
+    if combined.collections.is_empty() {
+        return Err(format!(
+            "Couldn't import any Bruno project from {}: {}",
+            dir.display(),
+            failures.join("; ")
+        ));
+    }
+    combined
+        .warnings
+        .extend(failures.into_iter().map(|e| format!("Skipped {e}")));
+    Ok(combined)
+}
+
+/// Reads a recorded local Bruno folder again, with its source metadata
+/// refreshed.
+pub fn read_bruno_folder(folder: &str) -> Result<Fetched, String> {
+    let dir = Path::new(folder);
+    if !dir.is_dir() {
+        return Err(format!("The source folder is no longer there: {folder}"));
+    }
+    let mut outcome = import_bruno_dir(dir).map_err(|e| format!("Couldn't read {folder}: {e}"))?;
+    attach_local_source(&mut outcome, dir);
+    Ok(Fetched::Read(outcome))
+}
+
+/// Sets each collection's source to `dir` and the format its manifest names.
+fn attach_local_source(outcome: &mut ImportOutcome, dir: &Path) {
+    let format = bruno_dir_format(dir).unwrap_or("Bruno collection").to_owned();
+    let local_folder = Some(dir.to_string_lossy().into_owned());
+    for collection in &mut outcome.collections {
+        collection.collection.source = Some(CollectionSource {
+            url: String::new(),
+            format: format.clone(),
+            fetched_at: rustman_core::time::now_millis(),
+            etag: None,
+            last_modified: None,
+            headers: Vec::new(),
+            operations: Default::default(),
+            local_folder: local_folder.clone(),
+        });
+    }
 }
 
 /// Fetches `what` through `transport`, `{{variables}}` expanded from `env`,

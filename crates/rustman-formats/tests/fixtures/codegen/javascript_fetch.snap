@@ -1,0 +1,47 @@
+--- json ---
+const url = "https://api.example.com/v1/items?tag=a%20b";
+const headers = {
+  "Authorization": "Bearer secret-token",
+  "Content-Type": "application/json",
+  "X-Trace": "abc123",
+};
+const payload = "{\"name\":\"Rustman\"}";
+const response = await fetch(url, {
+  method: "POST",
+  headers,
+  body: payload,
+});
+console.log(response.status);
+console.log(await response.text());
+--- urlencoded ---
+const url = "https://api.example.com/login";
+const headers = {
+  "X-Trace": "abc123",
+  "Content-Type": "application/x-www-form-urlencoded",
+};
+const body = new URLSearchParams([
+  ["user", "rustman"],
+  ["note", "a b&c"],
+]);
+const response = await fetch(url, {
+  method: "POST",
+  headers,
+  body,
+});
+console.log(response.status);
+console.log(await response.text());
+--- multipart ---
+const url = "https://api.example.com/upload";
+const headers = {
+  "X-Trace": "abc123",
+};
+const body = new FormData();
+body.append("name", "rustman");
+body.append("avatar", new Blob([/* contents of avatar.png */], { type: "image/png" }), "avatar.png");
+const response = await fetch(url, {
+  method: "POST",
+  headers,
+  body,
+});
+console.log(response.status);
+console.log(await response.text());

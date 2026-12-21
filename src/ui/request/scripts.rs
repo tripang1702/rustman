@@ -14,6 +14,10 @@ pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
         .pre_request_editor
         .view()
         .map(|m| Message::Request(RequestMsg::PreRequestScriptEdited(m)));
+    let post_response: Element<Message> = tab
+        .post_response_editor
+        .view()
+        .map(|m| Message::Request(RequestMsg::PostResponseScriptEdited(m)));
     let test: Element<Message> = tab
         .test_editor
         .view()
@@ -25,6 +29,11 @@ pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
             "Runs before each request · env(), set_header()"
         ),
         container(pre_request).height(Length::FillPortion(1)),
+        script_section_header(
+            "Post-response Script",
+            "Runs after the response arrives · before tests"
+        ),
+        container(post_response).height(Length::FillPortion(1)),
         script_section_header(
             "Test Script",
             "Runs after response · use test(name, condition)"

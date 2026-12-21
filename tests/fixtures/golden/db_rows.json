@@ -4,7 +4,11 @@
       "id": "col-storefront",
       "name": "Storefront API",
       "created_at": 1785000000000,
-      "source": null
+      "source": null,
+      "variables": null,
+      "settings": null,
+      "tags": null,
+      "description": null
     }
   ],
   "groups": [
@@ -13,21 +17,24 @@
       "parent_id": "col-storefront",
       "parent_is_collection": 1,
       "name": "Catalog",
-      "sort_order": 0
+      "sort_order": 0,
+      "data": null
     },
     {
       "id": "grp-products",
       "parent_id": "grp-catalog",
       "parent_is_collection": 0,
       "name": "Products",
-      "sort_order": 0
+      "sort_order": 0,
+      "data": null
     },
     {
       "id": "grp-empty",
       "parent_id": "col-storefront",
       "parent_is_collection": 1,
       "name": "Empty folder",
-      "sort_order": 1
+      "sort_order": 1,
+      "data": null
     }
   ],
   "requests": [
@@ -246,6 +253,7 @@
         "jwt_subject": "user-42",
         "jwt_algo": "HS256",
         "pre_request_script": "env.set(\"started\", now())\n",
+        "post_response_script": "print(\"after\")\n",
         "test_script": "test(\"ok\", status == 200)\n"
       },
       "group_id": "grp-products",
@@ -449,13 +457,15 @@
             "jwt_subject": "user-42",
             "jwt_algo": "HS256",
             "pre_request_script": "env.set(\"started\", now())\n",
+            "post_response_script": "print(\"after\")\n",
             "test_script": "test(\"ok\", status == 200)\n",
             "saved_as": [
               "col-storefront",
               "req-full"
             ],
             "active_request_tab": "Scripts",
-            "active_response_tab": "Tests"
+            "active_response_tab": "Tests",
+            "saved_group_id": "grp-products"
           },
           {
             "id": "tab-scratch",

@@ -1,5 +1,7 @@
+pub mod collection;
 pub mod command_palette;
 pub mod components;
+pub mod examples;
 pub mod format;
 pub mod icons;
 pub mod layout;

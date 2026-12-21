@@ -8,6 +8,10 @@ use crate::{
     message::{Message, RequestMsg},
     state::tabs::RequestTabState,
     ui::{
+        components::auth_forms::{
+            self, AwsV4Form, AwsV4FormMsg, FormStyle, OAuth2Form, OAuth2FormMsg,
+        },
+        components::{Surface, scroll},
         icons::{self, eye, eye_closed},
         styles::{self, tip},
         theme::{ICON_SM, Palette, TEXT_CAPTION, TEXT_MD, TEXT_SM},
@@ -38,6 +42,10 @@ const AUTH_TYPES: &[Choice] = &[
         label: "No Auth",
     },
     Choice {
+        id: "inherit",
+        label: "Inherit from parent",
+    },
+    Choice {
         id: "bearer",
         label: "Bearer Token",
     },
@@ -57,6 +65,26 @@ const AUTH_TYPES: &[Choice] = &[
         id: "cookie",
         label: "Cookie",
     },
+    Choice {
+        id: "wsse",
+        label: "WSSE",
+    },
+    Choice {
+        id: "digest",
+        label: "Digest Auth",
+    },
+    Choice {
+        id: "ntlm",
+        label: "NTLM",
+    },
+    Choice {
+        id: "oauth2",
+        label: "OAuth 2.0",
+    },
+    Choice {
+        id: "awsv4",
+        label: "AWS SigV4",
+    },
 ];
 
 const KEY_LOCATIONS: &[Choice] = &[
@@ -74,7 +102,7 @@ fn choice(list: &'static [Choice], id: &str) -> Option<Choice> {
     list.iter().copied().find(|c| c.id == id)
 }
 
-pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
+pub fn view<'a>(tab: &'a RequestTabState, state: &'a crate::app::AppState) -> Element<'a, Message> {
     let type_picker = row![
         field_label("Type"),
         pick_list(
@@ -200,24 +228,190 @@ pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
         .spacing(6)
         .into(),
 
+        AuthType::Wsse => column![
+            labeled_input("Username", "Username", &tab.wsse_username, |s| {
+                Message::Request(RequestMsg::WsseUsernameChanged(s))
+            }),
+            labeled_input_secure("Password", "Password", &tab.wsse_password, true, |s| {
+                Message::Request(RequestMsg::WssePasswordChanged(s))
+            }),
+            hint("Sent as an X-WSSE UsernameToken header, digested fresh for every request"),
+        ]
+        .spacing(6)
+        .into(),
+
+        AuthType::Digest => column![
+            labeled_input("Username", "Username", &tab.digest_username, |s| {
+                Message::Request(RequestMsg::DigestUsernameChanged(s))
+            }),
+            labeled_input_secure("Password", "Password", &tab.digest_password, true, |s| {
+                Message::Request(RequestMsg::DigestPasswordChanged(s))
+            }),
+            hint("Answers the server's 401 Digest challenge (MD5 or SHA-256)"),
+        ]
+        .spacing(6)
+        .into(),
+
+        AuthType::Ntlm => column![
+            labeled_input("Username", "Username", &tab.ntlm_username, |s| {
+                Message::Request(RequestMsg::NtlmUsernameChanged(s))
+            }),
+            labeled_input_secure("Password", "Password", &tab.ntlm_password, true, |s| {
+                Message::Request(RequestMsg::NtlmPasswordChanged(s))
+            }),
+            labeled_input("Domain", "Domain (optional)", &tab.ntlm_domain, |s| {
+                Message::Request(RequestMsg::NtlmDomainChanged(s))
+            }),
+            hint("Runs the NTLMv2 challenge handshake with the server"),
+        ]
+        .spacing(6)
+        .into(),
+
+        AuthType::OAuth2 => auth_forms::oauth2_form(
+            FormStyle {
+                tokens: state.tokens(),
+                label_color: state.tokens().text_muted,
+                hint_color: state.tokens().text_subtle,
+                surface: Surface::Canvas,
+            },
+            OAuth2Form::from_tab(tab),
+            oauth2_message,
+        ),
+
+        AuthType::AwsV4 => auth_forms::aws_v4_form(
+            FormStyle {
+                tokens: state.tokens(),
+                label_color: state.tokens().text_muted,
+                hint_color: state.tokens().text_subtle,
+                surface: Surface::Canvas,
+            },
+            AwsV4Form::from_tab(tab),
+            aws_v4_message,
+        ),
+
+        AuthType::Inherit => no_auth_with(
+            "This request inherits authorization from its folder or collection",
+            "Pick a type above to override it for this request only.",
+        ),
+
         AuthType::None => no_auth(),
     };
 
-    let col = column![type_picker, fields].spacing(10);
+    let banner = if tab.auth_type == AuthType::Inherit {
+        inherit_banner(tab, state)
+    } else {
+        None
+    };
+    let col = match banner {
+        Some(banner) => column![type_picker, banner, fields].spacing(10),
+        None => column![type_picker, fields].spacing(10),
+    };
 
-    container(col).padding([12, 14]).width(Length::Fill).into()
+    scroll::vertical(state.tokens(), container(col).padding([12, 14]).width(Length::Fill))
+        .height(Length::Fill)
+        .into()
+}
+
+fn oauth2_message(msg: OAuth2FormMsg) -> Message {
+    use RequestMsg as R;
+    Message::Request(match msg {
+        OAuth2FormMsg::GrantChanged(v) => R::OAuth2GrantChanged(v),
+        OAuth2FormMsg::FieldChanged(field, v) => R::OAuth2FieldChanged(field, v),
+        OAuth2FormMsg::PlacementChanged(v) => R::OAuth2PlacementChanged(v),
+        OAuth2FormMsg::AutoFetchToggled => R::OAuth2AutoFetchToggled,
+        OAuth2FormMsg::AutoRefreshToggled => R::OAuth2AutoRefreshToggled,
+        OAuth2FormMsg::ExtraParams(a) => R::OAuth2ExtraParams(a),
+        OAuth2FormMsg::FetchToken => R::OAuth2FetchToken,
+        OAuth2FormMsg::ClearCache => R::OAuth2ClearCache,
+    })
+}
+
+fn aws_v4_message(msg: AwsV4FormMsg) -> Message {
+    Message::Request(match msg {
+        AwsV4FormMsg::FieldChanged(field, v) => RequestMsg::AwsV4FieldChanged(field, v),
+    })
+}
+
+/// Where this request's inherited auth actually comes from, resolved the
+/// same way the send path resolves it.
+fn inherit_banner<'a>(tab: &'a RequestTabState, state: &'a crate::app::AppState) -> Option<Element<'a, Message>> {
+    use rustman_core::domain::model::{AuthKind, AuthSource, resolve_auth};
+    let request = tab.to_request().auth;
+    let mut folders: Vec<(String, rustman_core::domain::model::AuthSettings)> = Vec::new();
+    let mut current = tab.saved_group_id.as_deref();
+    for _ in 0..=state.groups.len() {
+        let id = current?;
+        let group = state.groups.iter().find(|g| g.id == id)?;
+        if let Some(auth) = &group.auth {
+            folders.push((group.id.clone(), auth.to_auth_settings()));
+        }
+        if group.parent_is_collection {
+            break;
+        }
+        current = Some(group.parent_id.as_str());
+    }
+    let collection = tab.saved_as.as_ref().and_then(|(id, _)| {
+        state
+            .collections
+            .iter()
+            .find(|c| &c.id == id)
+            .map(|c| c.settings_or_default().auth.to_auth_settings())
+    });
+    let folder_refs: Vec<(&str, &rustman_core::domain::model::AuthSettings)> = folders
+        .iter()
+        .map(|(id, auth)| (id.as_str(), auth))
+        .collect();
+    let (_auth, source) = resolve_auth(&request, &folder_refs, collection.as_ref());
+    let scheme = |kind: &AuthKind| match kind {
+        AuthKind::None => "No Auth",
+        AuthKind::Basic => "Basic Auth",
+        AuthKind::Bearer => "Bearer Token",
+        AuthKind::ApiKey => "API Key",
+        AuthKind::Cookie => "Cookie",
+        AuthKind::Jwt => "JWT (HS256)",
+        AuthKind::Wsse => "WSSE",
+        AuthKind::OAuth2 => "OAuth 2.0",
+        AuthKind::AwsV4 => "AWS SigV4",
+        AuthKind::Digest => "Digest Auth",
+        AuthKind::Ntlm => "NTLM",
+        AuthKind::Inherit => "Inherit",
+    };
+    let banner_text = match &source {
+        AuthSource::Folder(id) => {
+            let name = state.groups.iter().find(|g| &g.id == id).map_or(id.as_str(), |g| g.name.as_str());
+            let kind = folders.iter().find(|(fid, _)| fid == id).map(|(_, a)| a.active.clone()).unwrap_or_default();
+            format!("Inheriting {} from folder \u{201c}{name}\u{201d}", scheme(&kind))
+        }
+        AuthSource::Collection => match collection.as_ref().map(|a| &a.active) {
+            Some(AuthKind::None) => "No parent sets auth — this request sends no credentials".to_owned(),
+            Some(kind) => format!("Inheriting {} from the collection", scheme(kind)),
+            None => "No parent sets auth — this request sends no credentials".to_owned(),
+        },
+        AuthSource::Request => "This request's own auth".to_owned(),
+    };
+    Some(
+        container(text(banner_text).size(TEXT_SM).color(Palette::text_muted()))
+            .padding([8, 10])
+            .width(Length::Fill)
+            .into(),
+    )
 }
 
 /// The "No Auth" state: a short explanation instead of a blank panel.
 fn no_auth() -> Element<'static, Message> {
+    no_auth_with(
+        "This request does not use authorization",
+        "Pick a type above to add a bearer token, basic auth, an API key, a signed JWT or a cookie.",
+    )
+}
+
+fn no_auth_with(title: &'static str, detail: &'static str) -> Element<'static, Message> {
     container(
         column![
             icons::lock().size(20).color(Palette::text_subtle()),
             Space::new().height(crate::ui::theme::SPACE_XS),
-            text("This request does not use authorization")
-                .size(TEXT_MD)
-                .color(Palette::text_muted()),
-            text("Pick a type above to add a bearer token, basic auth, an API key, a signed JWT or a cookie.")
+            text(title).size(TEXT_MD).color(Palette::text_muted()),
+            text(detail)
                 .size(TEXT_CAPTION)
                 .color(Palette::text_subtle())
                 .align_x(Alignment::Center),

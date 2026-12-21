@@ -44,6 +44,8 @@ pub static METHOD_COLUMN: LazyLock<f32> = LazyLock::new(|| {
 pub struct Context<'a> {
     pub t: &'static Tokens,
     pub selected: Option<&'a str>,
+    pub selected_collection: Option<&'a str>,
+    pub selected_example: Option<&'a str>,
     pub renaming: Option<&'a Rename>,
     pub menu: Option<&'a str>,
     pub drag: Option<Drag<'a>>,
@@ -88,7 +90,12 @@ pub fn view(cx: &Context<'_>, index: usize, line: &Line) -> Element<'static, Mes
     }
     let menu_open = cx.menu == Some(row.id.as_str());
     let panel = menu_open.then(|| row_menu(cx.t, row));
-    let selected = cx.selected == Some(row.id.as_str()) && matches!(row.kind, RowKind::Request { .. });
+    let selected = match row.kind {
+        RowKind::Request { .. } => cx.selected == Some(row.id.as_str()),
+        RowKind::Example { .. } => cx.selected_example == Some(row.id.as_str()),
+        RowKind::Collection { .. } => cx.selected_collection == Some(row.id.as_str()),
+        RowKind::Folder { .. } | RowKind::Empty { .. } => false,
+    };
     let base = draggable(cx, index, line, selected);
     let actions = actions_button(cx.t, row, menu_open);
     if cx.drag.is_some() {
@@ -145,10 +152,12 @@ fn draggable(cx: &Context<'_>, index: usize, line: &Line, selected: bool) -> Ele
             Message::Sidebar(SidebarMsg::ItemPressed(id.clone())),
             Message::Sidebar(SidebarMsg::ItemDragEnd),
         )
-        .on_drag_start(Message::Sidebar(SidebarMsg::ItemDragStarted(id.clone())))
         .on_right_press(Message::Sidebar(SidebarMsg::ContextMenuOpened(id.clone())))
         .hover_background((!selected).then_some(t.hover), 0.0)
         .indicator_colors(t.accent, t.accent_soft);
+    if row_kind.is_some() {
+        gesture = gesture.on_drag_start(Message::Sidebar(SidebarMsg::ItemDragStarted(id.clone())));
+    }
     if let (Some(drag), Some(row_kind)) = (&cx.drag, row_kind) {
         gesture = gesture
             .dragging(true)
@@ -202,7 +211,7 @@ fn actions_width(row: &Row) -> f32 {
 
 fn lead_width(row: &Row) -> f32 {
     match row.kind {
-        RowKind::Request { .. } => *METHOD_COLUMN,
+        RowKind::Request { .. } | RowKind::Example { .. } => *METHOD_COLUMN,
         _ => INDENT,
     }
 }
@@ -213,6 +222,12 @@ fn body(t: &'static Tokens, line: &Line) -> Element<'static, Message> {
             .size(TEXT_CAPTION)
             .font(MONO)
             .color(t.method_color(method.as_str()))
+            .width(*METHOD_COLUMN)
+            .into(),
+        RowKind::Example { status, .. } => text(status.to_string())
+            .size(TEXT_CAPTION)
+            .font(MONO)
+            .color(t.status_color(*status))
             .width(*METHOD_COLUMN)
             .into(),
         RowKind::Collection { expanded, .. } | RowKind::Folder { expanded } => {
@@ -231,8 +246,8 @@ fn body(t: &'static Tokens, line: &Line) -> Element<'static, Message> {
     row![lead, label].align_y(Alignment::Center).into()
 }
 
-/// The "…" menu button, after a Refresh button on collections imported
-/// from a URL.
+/// The "…" menu button, after a Refresh button on collections with a
+/// source.
 fn actions_button(t: &'static Tokens, item: &Row, open: bool) -> Element<'static, Message> {
     let more = icon_button_toggled(t, icons::more(), IconSize::Small, open)
         .on_press(Message::Sidebar(SidebarMsg::ContextMenuOpened(item.id.clone())));

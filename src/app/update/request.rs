@@ -4,26 +4,75 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::app::AppState;
-use crate::app::request_ops::{format_body, send_request};
+use crate::app::request_ops::{apply_collection_request, format_body, send_request};
 use crate::consts::{IMPORT_FILE_LIMIT, PASTE_GUARD_LEN, URL_GUARD_LEN};
 use crate::domain::request::{BodyType, sync_params_from_url, sync_url_from_params};
 use crate::jobs::JobKind;
-use crate::message::{AppMsg, FormatTarget, Message, PickedFile, RequestMsg};
+use crate::message::{
+    AppMsg, FormatTarget, KvField, Message, OAuth2Field, OAuth2TokenTarget, PickedFile,
+    RequestMsg,
+};
 use crate::services::curl;
 use crate::services::import::{PastedCommand, classify_pasted_command, httpie};
-use crate::state::tabs::{EditKind, Keeps, RequestTabState, body_syntax, editor_message_edits_content};
+use crate::state::tabs::{
+    Completion, CompletionField, EditKind, Keeps, RequestTabState, body_syntax,
+    editor_message_edits_content,
+};
 use rustman_core::text::human_size;
+use rustman_core::store::Change;
 
 /// Pasted commands above this size parse on the blocking pool, so a huge
 /// paste never adds parsing time to iced's own input shaping.
 const ASYNC_IMPORT_LEN: usize = 256 * 1024;
 
-/// The active tab as a cURL command. `{{variables}}` are filled from the
-/// active environment, so the command runs as copied, unless the user
-/// asked to keep them.
-fn export_curl(state: &AppState) -> Result<String, String> {
-    let env = if state.chrome.curl_keep_variables { None } else { state.active_env() };
-    curl::export(&state.tabs.active_tab().to_request().resolve(env))
+/// A typed timeout in milliseconds: a blank, non-numeric or zero field means
+/// "use the app's default timeout".
+fn parse_ms(text: &str) -> Option<u64> {
+    text.trim().parse::<u64>().ok().filter(|ms| *ms > 0)
+}
+
+/// The active tab as code for `target`. `{{variables}}` are filled from the
+/// active environment, so the snippet runs as copied, unless the user asked
+/// to keep them. Inherited auth and collection headers are applied the same
+/// way they are when the request is sent.
+fn export_code(
+    state: &AppState,
+    target: crate::services::codegen::Target,
+) -> Result<String, String> {
+    use rustman_core::vars::VariableScope;
+    let tab = state.tabs.active_tab();
+    let scope = if state.chrome.codegen_keep_variables {
+        VariableScope::empty()
+    } else {
+        state.scope_for_tab(tab, state.active_env())
+    };
+    let mut request = tab.to_request();
+    if let Some(collection) = state
+        .collections
+        .iter()
+        .find(|c| c.id == request.collection_id.as_str())
+    {
+        apply_collection_request(
+            &mut request,
+            &collection.settings_or_default(),
+            &state.groups,
+        );
+    }
+    crate::services::codegen::generate(&request.resolve_in(&scope), target)
+}
+
+/// Opens the code dialog on `target`, showing it only when the request can
+/// be generated (an invalid GraphQL variables document reports a status).
+fn open_codegen(state: &mut AppState, target: crate::services::codegen::Target) -> Task<Message> {
+    state.chrome.codegen_target = target;
+    match export_code(state, target) {
+        Ok(snippet) => {
+            state.codegen_snippet = snippet;
+            state.codegen_open = true;
+        }
+        Err(err) => state.status_message = Some(err),
+    }
+    Task::none()
 }
 
 /// Sends the active tab unless its URL is empty, and records what went out
@@ -90,10 +139,17 @@ fn send(state: &mut AppState) -> Task<Message> {
         return Task::none();
     }
     let task = send_request(state);
-    let timeout_ms = state.default_timeout_ms;
+    // What the response view compares against the elapsed time: the request's
+    // own timeout when it set one, the app's otherwise.
+    let timeout_ms = state
+        .tabs
+        .active_tab()
+        .timeout_ms
+        .unwrap_or(state.default_timeout_ms);
     let env = state.environments.iter().find(|e| e.is_active);
+    let scope = state.scope_for_tab(state.tabs.active_tab(), env);
     let tab = state.tabs.active_tab_mut();
-    let url = rustman_core::template::resolve_url(&tab.url, env);
+    let url = rustman_core::template::resolve_url_in(&tab.url, &scope);
     tab.sent = Some(crate::state::response_view::Sent::new(&tab.method, &url, std::time::Instant::now()));
     if !tab.is_loading
         && let Some(resp) = tab.response.take()
@@ -114,7 +170,217 @@ fn for_tab(
     task.map(move |m| Message::Request(RequestMsg::ForTab(tab_id.clone(), Box::new(edited(m)))))
 }
 
+/// Creates `{{name}}` with an empty value in the scope chosen from the
+/// URL preview's undefined-variable menu.
+fn create_variable(state: &mut AppState, name: &str, scope: crate::message::VariableScopeChoice) -> Task<Message> {
+    use crate::domain::environment::{AppEnvironment, EnvVariable};
+    use crate::message::VariableScopeChoice;
+    let name = name.trim();
+    if name.is_empty() {
+        return Task::none();
+    }
+    state.chrome.open_menu = None;
+    state.chrome.variable_menu_name = None;
+    state.chrome.url_hover_x = None;
+    let scope_label = match scope {
+        VariableScopeChoice::Request => {
+            let tab = state.tabs.active_tab_mut();
+            if !tab.request_vars.iter().any(|v| v.key.trim() == name) {
+                tab.checkpoint(Keeps::Fields);
+                tab.request_vars.push(EnvVariable::new(name.to_owned(), String::new()));
+                tab.modified = true;
+            }
+            tab.active_request_tab = crate::message::RequestTab::Vars;
+            tab.completion = None;
+            "this request"
+        }
+        VariableScopeChoice::Collection => {
+            let Some((collection_id, _)) = state.tabs.active_tab().saved_as.clone() else {
+                state.status_message = Some(format!("Save the request in a collection before creating {{{{{name}}}}} there."));
+                return Task::none();
+            };
+            if let Some(collection) = state.collections.iter_mut().find(|c| c.id == collection_id) {
+                if !collection.variables.iter().any(|v| v.key.trim() == name) {
+                    collection.variables.push(EnvVariable::new(name.to_owned(), String::new()));
+                }
+                let variables = collection.variables.clone();
+                state.write(vec![Change::SetCollectionVariables {
+                    id: collection_id,
+                    variables,
+                }]);
+            }
+            "the collection"
+        }
+        VariableScopeChoice::Environment => {
+            if let Some(env) = state.environments.iter_mut().find(|e| e.is_active) {
+                if !env.variables.iter().any(|v| v.key.trim() == name) {
+                    env.variables.push(EnvVariable::new(name.to_owned(), String::new()));
+                }
+                let env = env.clone();
+                state.write(vec![Change::PutEnvironment(env)]);
+            } else {
+                let mut env = AppEnvironment {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    name: format!("Environment {}", state.environments.len() + 1),
+                    variables: vec![EnvVariable::new(name.to_owned(), String::new())],
+                    is_active: true,
+                    color: None,
+                    parent_id: None,
+                };
+                env.is_active = true;
+                state.write(vec![Change::PutEnvironment(env.clone())]);
+                state.environments.push(env);
+            }
+            "the environment"
+        }
+        VariableScopeChoice::Global => {
+            state.global_variables.entry(name.to_owned()).or_default();
+            state.write(vec![Change::SetGlobalVariables(state.global_variables.clone())]);
+            "global variables"
+        }
+    };
+    state.status_message = Some(format!("Created {{{{{name}}}}} in {scope_label}."));
+    Task::none()
+}
+
+/// The text after the last unclosed `{{`, with its byte offset, if any.
+fn open_placeholder(text: &str) -> Option<(usize, &str)> {
+    let start = text.rfind("{{")?;
+    let after = &text[start + 2..];
+    if after.contains("}}") || after.contains('{') || after.contains('}') {
+        return None;
+    }
+    Some((start, after))
+}
+
+/// Whether a field edit opens, updates or closes the variable-completion
+/// popup. Runs on every edit of URL and key-value text fields.
+fn track_completion(tab: &mut RequestTabState, field: CompletionField, text: &str) {
+    match open_placeholder(text) {
+        Some((_, query)) => {
+            tab.completion = Some(Completion {
+                field: field.clone(),
+                query: query.trim_start().to_owned(),
+                selected: 0,
+            });
+        }
+        None => tab.completion = None,
+    }
+    tab.last_edit_field = Some(field);
+}
+
+/// Replaces an open `{{query` with `{{name}}`, or appends `{{name}}` when
+/// there is none.
+fn insert_completion(text: &str, name: &str) -> String {
+    let mut out = match open_placeholder(text) {
+        Some((start, _)) => text[..start].to_owned(),
+        None => text.to_owned(),
+    };
+    out.push_str("{{");
+    out.push_str(name);
+    out.push_str("}}");
+    out
+}
+
+fn completion_references(completion: &Option<Completion>, id: &str) -> bool {
+    completion.as_ref().is_some_and(|c| match &c.field {
+        CompletionField::HeaderKey(row)
+        | CompletionField::HeaderValue(row)
+        | CompletionField::ParamKey(row)
+        | CompletionField::ParamValue(row)
+        | CompletionField::RequestVarKey(row)
+        | CompletionField::RequestVarValue(row) => row == id,
+        CompletionField::Url => false,
+    })
+}
+
+/// The query after an open `{{` in `field`, or an empty query when Alt+Space
+/// opens completion on a field with no open placeholder.
+fn field_query(tab: &RequestTabState, field: &CompletionField) -> Option<String> {
+    let text = match field {
+        CompletionField::Url => Some(tab.url.as_str()),
+        CompletionField::HeaderKey(id) | CompletionField::HeaderValue(id) => tab
+            .headers
+            .iter()
+            .find(|h| &h.id == id)
+            .map(|h| match field {
+                CompletionField::HeaderKey(_) => h.key.as_str(),
+                _ => h.value.as_str(),
+            }),
+        CompletionField::ParamKey(id) | CompletionField::ParamValue(id) => tab
+            .params
+            .iter()
+            .find(|p| &p.id == id)
+            .map(|p| match field {
+                CompletionField::ParamKey(_) => p.key.as_str(),
+                _ => p.value.as_str(),
+            }),
+        CompletionField::RequestVarKey(id) | CompletionField::RequestVarValue(id) => tab
+            .request_vars
+            .iter()
+            .find(|v| &v.id == id)
+            .map(|v| match field {
+                CompletionField::RequestVarKey(_) => v.key.as_str(),
+                _ => v.value.as_str(),
+            }),
+    }?;
+    Some(open_placeholder(text).map_or(String::new(), |(_, q)| q.trim_start().to_owned()))
+}
+
+fn apply_completion(tab: &mut RequestTabState, field: &CompletionField, name: &str) {
+    match field {
+        CompletionField::Url => {
+            let new_url = insert_completion(&tab.url, name);
+            tab.set_url(new_url);
+            tab.params = sync_params_from_url(&tab.url, &tab.params);
+            tab.modified = true;
+            show_rows_in_bulk_editors(tab);
+        }
+        CompletionField::HeaderKey(id) | CompletionField::HeaderValue(id) => {
+            if let Some(header) = row_mut(&mut tab.headers, id) {
+                match field {
+                    CompletionField::HeaderKey(_) => header.key = insert_completion(&header.key, name),
+                    _ => header.value = insert_completion(&header.value, name),
+                }
+                tab.modified = true;
+            }
+        }
+        CompletionField::ParamKey(id) | CompletionField::ParamValue(id) => {
+            let mut changed = false;
+            if let Some(param) = row_mut(&mut tab.params, id) {
+                match field {
+                    CompletionField::ParamKey(_) => param.key = insert_completion(&param.key, name),
+                    _ => param.value = insert_completion(&param.value, name),
+                }
+                changed = true;
+            }
+            if changed {
+                sync_url_to_params(tab);
+            }
+        }
+        CompletionField::RequestVarKey(id) | CompletionField::RequestVarValue(id) => {
+            if let Some(variable) = var_mut(&mut tab.request_vars, id) {
+                match field {
+                    CompletionField::RequestVarKey(_) => variable.key = insert_completion(&variable.key, name),
+                    _ => variable.value = insert_completion(&variable.value, name),
+                }
+                tab.modified = true;
+            }
+        }
+    }
+}
+
+fn var_mut<'a>(
+    rows: &'a mut [crate::domain::environment::EnvVariable],
+    id: &str,
+) -> Option<&'a mut crate::domain::environment::EnvVariable> {
+    rows.iter_mut().find(|v| v.id == id)
+}
+
 pub(super) fn handle(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
+    if let RequestMsg::VariableCreated { name, scope } = msg {
+        return create_variable(state, &name, scope);
+    }
     let (tab, edit) = match &msg {
         RequestMsg::ForTab(tab_id, edit) => (state.tabs.get_mut(tab_id), &**edit),
         edit => (Some(state.tabs.active_tab_mut()), edit),
@@ -142,6 +408,73 @@ fn walk_history(state: &mut AppState, forward: bool) {
     }
 }
 
+fn oauth2_field_mut(
+    tab: &mut RequestTabState,
+    field: OAuth2Field,
+) -> &mut String {
+    use OAuth2Field as F;
+    match field {
+        F::AuthorizationUrl => &mut tab.oauth2_authorization_url,
+        F::AccessTokenUrl => &mut tab.oauth2_access_token_url,
+        F::RefreshTokenUrl => &mut tab.oauth2_refresh_token_url,
+        F::ClientId => &mut tab.oauth2_client_id,
+        F::ClientSecret => &mut tab.oauth2_client_secret,
+        F::Scope => &mut tab.oauth2_scope,
+        F::Username => &mut tab.oauth2_username,
+        F::Password => &mut tab.oauth2_password,
+        F::RedirectUri => &mut tab.oauth2_redirect_uri,
+        F::TokenId => &mut tab.oauth2_token_id,
+        F::TokenPrefix => &mut tab.oauth2_token_prefix,
+        F::TokenParam => &mut tab.oauth2_token_param,
+        F::AccessToken => &mut tab.oauth2_access_token,
+        F::RefreshToken => &mut tab.oauth2_refresh_token,
+    }
+}
+
+fn oauth2_field_value(tab: &RequestTabState, field: OAuth2Field) -> &str {
+    use OAuth2Field as F;
+    match field {
+        F::AuthorizationUrl => &tab.oauth2_authorization_url,
+        F::AccessTokenUrl => &tab.oauth2_access_token_url,
+        F::RefreshTokenUrl => &tab.oauth2_refresh_token_url,
+        F::ClientId => &tab.oauth2_client_id,
+        F::ClientSecret => &tab.oauth2_client_secret,
+        F::Scope => &tab.oauth2_scope,
+        F::Username => &tab.oauth2_username,
+        F::Password => &tab.oauth2_password,
+        F::RedirectUri => &tab.oauth2_redirect_uri,
+        F::TokenId => &tab.oauth2_token_id,
+        F::TokenPrefix => &tab.oauth2_token_prefix,
+        F::TokenParam => &tab.oauth2_token_param,
+        F::AccessToken => &tab.oauth2_access_token,
+        F::RefreshToken => &tab.oauth2_refresh_token,
+    }
+}
+
+fn aws_v4_field_mut(tab: &mut RequestTabState, field: crate::message::AwsV4Field) -> &mut String {
+    use crate::message::AwsV4Field as F;
+    match field {
+        F::AccessKeyId => &mut tab.aws_access_key_id,
+        F::SecretAccessKey => &mut tab.aws_secret_access_key,
+        F::SessionToken => &mut tab.aws_session_token,
+        F::Region => &mut tab.aws_region,
+        F::Service => &mut tab.aws_service,
+        F::ProfileName => &mut tab.aws_profile_name,
+    }
+}
+
+fn aws_v4_field_value(tab: &RequestTabState, field: crate::message::AwsV4Field) -> &str {
+    use crate::message::AwsV4Field as F;
+    match field {
+        F::AccessKeyId => &tab.aws_access_key_id,
+        F::SecretAccessKey => &tab.aws_secret_access_key,
+        F::SessionToken => &tab.aws_session_token,
+        F::Region => &tab.aws_region,
+        F::Service => &tab.aws_service,
+        F::ProfileName => &tab.aws_profile_name,
+    }
+}
+
 fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
     let (tab, msg) = match msg {
         RequestMsg::ForTab(tab_id, msg) => {
@@ -157,6 +490,7 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
         RequestMsg::UrlChanged(v) => {
             // The bar editor already holds this text; rebuilding it here
             // would reset the cursor on every keystroke.
+            track_completion(tab, CompletionField::Url, &v);
             tab.url = v;
             tab.params = sync_params_from_url(&tab.url, &tab.params);
             tab.modified = true;
@@ -215,7 +549,11 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
                 tab.modified = true;
             }
         }
-        RequestMsg::TabSelected(t) => tab.active_request_tab = t,
+        RequestMsg::TabSelected(t) => {
+            tab.active_request_tab = t;
+            tab.completion = None;
+            tab.last_edit_field = None;
+        }
         RequestMsg::BodyEdited(msg) => {
             let content_changed = editor_message_edits_content(&msg);
             if content_changed {
@@ -246,6 +584,7 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
                     "txt"
                 };
                 tab.body_editor.set_syntax(syntax);
+                tab.refresh_body_json_error();
             }
             return for_tab(&tab.id, task, RequestMsg::BodyEdited);
         }
@@ -265,6 +604,13 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
             let task = tab.pre_request_editor.update(&msg);
             return for_tab(&tab.id, task, RequestMsg::PreRequestScriptEdited);
         }
+        RequestMsg::PostResponseScriptEdited(msg) => {
+            if editor_message_edits_content(&msg) {
+                tab.modified = true;
+            }
+            let task = tab.post_response_editor.update(&msg);
+            return for_tab(&tab.id, task, RequestMsg::PostResponseScriptEdited);
+        }
         RequestMsg::TestScriptEdited(msg) => {
             if editor_message_edits_content(&msg) {
                 tab.modified = true;
@@ -272,8 +618,163 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
             let task = tab.test_editor.update(&msg);
             return for_tab(&tab.id, task, RequestMsg::TestScriptEdited);
         }
+        RequestMsg::VarAdded => {
+            tab.request_vars
+                .push(crate::domain::environment::EnvVariable::new(String::new(), String::new()));
+            tab.modified = true;
+        }
+        RequestMsg::VarRemoved(id) => {
+            if let Some(i) = tab.request_vars.iter().position(|v| v.id == id) {
+                tab.request_vars.remove(i);
+                tab.modified = true;
+                if completion_references(&tab.completion, &id) {
+                    tab.completion = None;
+                }
+            }
+        }
+        RequestMsg::VarToggled(id) => {
+            if let Some(row) = var_mut(&mut tab.request_vars, &id) {
+                row.enabled = !row.enabled;
+                tab.modified = true;
+            }
+        }
+        RequestMsg::VarKeyChanged(id, v) => {
+            if let Some(row) = var_mut(&mut tab.request_vars, &id) {
+                row.key = v.clone();
+                tab.modified = true;
+            }
+            track_completion(tab, CompletionField::RequestVarKey(id), &v);
+        }
+        RequestMsg::VarValueChanged(id, v) => {
+            if let Some(row) = var_mut(&mut tab.request_vars, &id) {
+                row.value = v.clone();
+                tab.modified = true;
+            }
+            track_completion(tab, CompletionField::RequestVarValue(id), &v);
+        }
+        RequestMsg::VarKindChanged(id, kind) => {
+            if let Some(row) = var_mut(&mut tab.request_vars, &id) {
+                row.kind = kind;
+                tab.modified = true;
+            }
+        }
+        RequestMsg::VarSecretToggled(id) => {
+            if let Some(row) = var_mut(&mut tab.request_vars, &id) {
+                row.secret = !row.secret;
+                tab.modified = true;
+            }
+        }
+        RequestMsg::VarDescriptionChanged(id, v) => {
+            if let Some(row) = var_mut(&mut tab.request_vars, &id) {
+                row.description = v;
+                tab.modified = true;
+            }
+        }
+        RequestMsg::CompletionRequested => {
+            let field = tab.last_edit_field.clone().unwrap_or(CompletionField::Url);
+            let query = field_query(tab, &field).unwrap_or_default();
+            tab.completion = Some(Completion {
+                field,
+                query,
+                selected: 0,
+            });
+        }
+        RequestMsg::CompletionMoved(delta) => {
+            let len = {
+                let tab = state.tabs.active_tab();
+                let env = state.environments.iter().find(|e| e.is_active);
+                let scope = state.scope_for_tab(tab, env);
+                crate::ui::request::completion::matching(tab, &scope).len()
+            };
+            if let Some(completion) = state.tabs.active_tab_mut().completion.as_mut() {
+                if len == 0 {
+                    completion.selected = 0;
+                } else {
+                    let current = completion.selected.min(len - 1) as i32;
+                    completion.selected = (current + delta).rem_euclid(len as i32) as usize;
+                }
+            }
+        }
+        RequestMsg::CompletionAcceptedSelected => {
+            let pick = {
+                let tab = state.tabs.active_tab();
+                let Some(completion) = tab.completion.as_ref() else {
+                    return Task::none();
+                };
+                let env = state.environments.iter().find(|e| e.is_active);
+                let scope = state.scope_for_tab(tab, env);
+                let entries = crate::ui::request::completion::matching(tab, &scope);
+                entries
+                    .get(completion.selected.min(entries.len().saturating_sub(1)))
+                    .map(|entry| entry.name.clone())
+            };
+            let Some(name) = pick else {
+                state.tabs.active_tab_mut().completion = None;
+                return Task::none();
+            };
+            return handle(state, RequestMsg::CompletionAccepted(name));
+        }
+        RequestMsg::CompletionDismissed => {
+            state.tabs.active_tab_mut().completion = None;
+        }
+        RequestMsg::UrlHovered(Some(x)) => {
+            state.chrome.url_hover_x = Some(x);
+        }
+        RequestMsg::UrlHovered(None) => {}
+        RequestMsg::UrlHoverExited => {
+            if state.chrome.open_menu != Some(crate::message::MenuId::UndefinedVariable) {
+                state.chrome.url_hover_x = None;
+            }
+        }
+        RequestMsg::CompletionAccepted(name) => {
+            let field = tab
+                .completion
+                .as_ref()
+                .map(|c| c.field.clone())
+                .or_else(|| tab.last_edit_field.clone())
+                .unwrap_or(CompletionField::Url);
+            tab.completion = None;
+            tab.last_edit_field = Some(field.clone());
+            apply_completion(tab, &field, &name);
+        }
+        RequestMsg::VariableMenuOpened(name) => {
+            state.chrome.open_menu = Some(crate::message::MenuId::UndefinedVariable);
+            state.chrome.variable_menu_name = Some(name);
+        }
+        RequestMsg::VariableCreated { .. } => {}
+        RequestMsg::TimeoutChanged(v) => {
+            tab.timeout_text = v;
+            // A blank field means "use the global timeout".
+            tab.timeout_ms = parse_ms(&tab.timeout_text);
+            tab.modified = true;
+        }
+        RequestMsg::TagsChanged(v) => {
+            tab.tags_text = v;
+            tab.modified = true;
+        }
+        RequestMsg::FollowRedirectsToggled => {
+            // `None` (inherit the app's "follow") → off; off → inherit; a
+            // pinned on → off.
+            tab.follow_redirects = match tab.follow_redirects {
+                None => Some(false),
+                Some(false) => None,
+                Some(true) => Some(false),
+            };
+            tab.modified = true;
+        }
+        RequestMsg::MaxRedirectsChanged(v) => {
+            tab.max_redirects_text = v;
+            tab.max_redirects = tab.max_redirects_text.trim().parse::<usize>().ok();
+            tab.modified = true;
+        }
+        RequestMsg::EncodeUrlToggled => {
+            tab.encode_url = Some(!tab.encode_url.unwrap_or(false));
+            tab.modified = true;
+        }
         RequestMsg::ForTab(..) => {}
         RequestMsg::NewTab => {
+            state.collection_page = None;
+            state.example_view = None;
             state.tabs.new_tab();
             return super::app_msg::focus_url_bar(state);
         }
@@ -297,6 +798,8 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
             return Task::none();
         }
         RequestMsg::SwitchTab(i) => {
+            state.collection_page = None;
+            state.example_view = None;
             state.tabs.switch_to(i);
             return Task::none();
         }
@@ -322,15 +825,17 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
         }
         RequestMsg::HeaderKeyChanged(id, v) => {
             if let Some(header) = row_mut(&mut tab.headers, &id) {
-                header.key = v;
+                header.key = v.clone();
                 tab.modified = true;
             }
+            track_completion(tab, CompletionField::HeaderKey(id), &v);
         }
         RequestMsg::HeaderValueChanged(id, v) => {
             if let Some(header) = row_mut(&mut tab.headers, &id) {
-                header.value = v;
+                header.value = v.clone();
                 tab.modified = true;
             }
+            track_completion(tab, CompletionField::HeaderValue(id), &v);
         }
         RequestMsg::ParamAppended(field, text) => {
             let _ = handle(state, RequestMsg::ParamAdded);
@@ -371,15 +876,17 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
         }
         RequestMsg::ParamKeyChanged(id, v) => {
             if let Some(param) = row_mut(&mut tab.params, &id) {
-                param.key = v;
+                param.key = v.clone();
                 sync_url_to_params(tab);
             }
+            track_completion(tab, CompletionField::ParamKey(id), &v);
         }
         RequestMsg::ParamValueChanged(id, v) => {
             if let Some(param) = row_mut(&mut tab.params, &id) {
-                param.value = v;
+                param.value = v.clone();
                 sync_url_to_params(tab);
             }
+            track_completion(tab, CompletionField::ParamValue(id), &v);
         }
         RequestMsg::HeadersBulkToggle => {
             toggle_bulk_editor(&mut tab.headers_bulk, &tab.headers, false);
@@ -454,6 +961,131 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
                 tab.modified = true;
             }
         }
+        RequestMsg::WsseUsernameChanged(v) => {
+            tab.wsse_username = v;
+            tab.modified = true;
+        }
+        RequestMsg::WssePasswordChanged(v) => {
+            tab.wsse_password = v;
+            tab.modified = true;
+        }
+        RequestMsg::DigestUsernameChanged(v) => {
+            tab.digest_username = v;
+            tab.modified = true;
+        }
+        RequestMsg::DigestPasswordChanged(v) => {
+            tab.digest_password = v;
+            tab.modified = true;
+        }
+        RequestMsg::NtlmUsernameChanged(v) => {
+            tab.ntlm_username = v;
+            tab.modified = true;
+        }
+        RequestMsg::NtlmPasswordChanged(v) => {
+            tab.ntlm_password = v;
+            tab.modified = true;
+        }
+        RequestMsg::NtlmDomainChanged(v) => {
+            tab.ntlm_domain = v;
+            tab.modified = true;
+        }
+        RequestMsg::OAuth2GrantChanged(v) => {
+            let grant = v.parse().unwrap_or_default();
+            if tab.oauth2_grant != grant {
+                tab.oauth2_grant = grant;
+                tab.modified = true;
+            }
+        }
+        RequestMsg::OAuth2FieldChanged(field, v) => {
+            *oauth2_field_mut(tab, field) = v;
+            tab.modified = true;
+        }
+        RequestMsg::OAuth2PlacementChanged(v) => {
+            let placement = v.parse().unwrap_or_default();
+            if tab.oauth2_token_placement != placement {
+                tab.oauth2_token_placement = placement;
+                tab.modified = true;
+            }
+        }
+        RequestMsg::OAuth2AutoFetchToggled => {
+            tab.oauth2_auto_fetch = !tab.oauth2_auto_fetch;
+            tab.modified = true;
+        }
+        RequestMsg::OAuth2AutoRefreshToggled => {
+            tab.oauth2_auto_refresh = !tab.oauth2_auto_refresh;
+            tab.modified = true;
+        }
+        RequestMsg::OAuth2ExtraParams(action) => {
+            use crate::message::OAuth2ExtraParamAction as A;
+            match action {
+                A::Appended(field, text) => {
+                    tab.oauth2_extra_params
+                        .push(crate::domain::request::KeyValue::new_empty());
+                    let row = tab.oauth2_extra_params.last_mut().expect("just pushed");
+                    match field {
+                        KvField::Key => row.key = text,
+                        KvField::Value => row.value = text,
+                    }
+                    let id = row.id.clone();
+                    tab.last_edit = Some(match field {
+                        KvField::Key => EditKind::OAuth2ExtraKey(id.clone()),
+                        KvField::Value => EditKind::OAuth2ExtraValue(id.clone()),
+                    });
+                    tab.modified = true;
+                    return crate::app::oauth2::focus_row(&id, field);
+                }
+                A::Toggled(id) => {
+                    if let Some(row) = row_mut(&mut tab.oauth2_extra_params, &id) {
+                        row.enabled = !row.enabled;
+                        tab.modified = true;
+                    }
+                }
+                A::KeyChanged(id, v) => {
+                    if let Some(row) = row_mut(&mut tab.oauth2_extra_params, &id) {
+                        row.key = v;
+                        tab.modified = true;
+                    }
+                }
+                A::ValueChanged(id, v) => {
+                    if let Some(row) = row_mut(&mut tab.oauth2_extra_params, &id) {
+                        row.value = v;
+                        tab.modified = true;
+                    }
+                }
+                A::Removed(id) => {
+                    if let Some(i) = tab.oauth2_extra_params.iter().position(|r| r.id == id) {
+                        tab.oauth2_extra_params.remove(i);
+                        tab.modified = true;
+                    }
+                }
+            }
+        }
+        RequestMsg::OAuth2FetchToken => {
+            let tab_id = state.tabs.active_tab().id.clone();
+            let resolved = crate::app::oauth2::resolved_tab_oauth2(state, state.tabs.active_tab());
+            let Some(resolved) = resolved else {
+                state.status_message = Some("Fill in the OAuth 2.0 settings first.".to_owned());
+                return Task::none();
+            };
+            return crate::app::oauth2::fetch_task(
+                state,
+                resolved,
+                OAuth2TokenTarget::Request(tab_id),
+            );
+        }
+        RequestMsg::OAuth2ClearCache => {
+            crate::app::oauth2::forget_tab_token(state, state.tabs.active_tab());
+            let tab = state.tabs.active_tab_mut();
+            tab.oauth2_access_token.clear();
+            tab.oauth2_refresh_token.clear();
+            tab.oauth2_expires_at = 0;
+            tab.modified = true;
+            state.status_message = Some("OAuth 2.0 token cache cleared".to_owned());
+        }
+        RequestMsg::AwsV4FieldChanged(field, v) => {
+            *aws_v4_field_mut(tab, field) = v;
+            tab.modified = true;
+        }
         RequestMsg::FormFieldTypeToggled(id) => {
             use crate::domain::request::FormFieldType;
             if let Some(field) = tab.form_fields.iter_mut().find(|f| f.id == id) {
@@ -494,8 +1126,9 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
         RequestMsg::WsMessageChanged(v) => tab.ws.draft = v,
         RequestMsg::WsConnect => {
             let env = state.environments.iter().find(|e| e.is_active);
+            let scope = state.scope_for_tab(state.tabs.active_tab(), env);
             let tab = state.tabs.active_tab_mut();
-            tab.ws.url = rustman_core::template::resolve_url(&tab.url, env);
+            tab.ws.url = rustman_core::template::resolve_url_in(&tab.url, &scope);
             tab.ws.connecting = true;
             tab.ws.connected = false;
             tab.ws.messages.clear();
@@ -630,27 +1263,36 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
             };
             tab.body_editor.set_indent_style(style);
         }
-        RequestMsg::ExportCurl => match export_curl(state) {
-            Ok(cmd) => {
-                state.curl_modal_command = cmd;
-                state.curl_modal_open = true;
-            }
-            Err(err) => state.status_message = Some(err),
-        },
-        RequestMsg::CurlKeepVariablesToggled => {
-            state.chrome.curl_keep_variables = !state.chrome.curl_keep_variables;
-            match export_curl(state) {
-                Ok(cmd) => state.curl_modal_command = cmd,
+        RequestMsg::ExportCurl => {
+            return open_codegen(state, crate::services::codegen::Target::Curl);
+        }
+        RequestMsg::OpenCodeGenerator => {
+            return open_codegen(state, state.chrome.codegen_target);
+        }
+        RequestMsg::CodegenTargetChanged(target) => {
+            return open_codegen(state, target);
+        }
+        RequestMsg::CodegenKeepVariablesToggled => {
+            state.chrome.codegen_keep_variables = !state.chrome.codegen_keep_variables;
+            match export_code(state, state.chrome.codegen_target) {
+                Ok(snippet) => state.codegen_snippet = snippet,
                 Err(err) => state.status_message = Some(err),
             }
         }
-        RequestMsg::CloseCurlModal => {
-            state.curl_modal_open = false;
+        RequestMsg::CloseCodegenModal => {
+            state.codegen_open = false;
         }
-        RequestMsg::CopyCurlToClipboard => {
-            let cmd = state.curl_modal_command.clone();
-            state.status_message = Some("cURL command copied!".to_owned());
-            return iced::clipboard::write::<Message>(cmd);
+        RequestMsg::CopyCodegenToClipboard => {
+            let snippet = state.codegen_snippet.clone();
+            let target = state.chrome.codegen_target;
+            state.status_message = Some(
+                if target == crate::services::codegen::Target::Curl {
+                    "cURL command copied!".to_owned()
+                } else {
+                    "Code snippet copied!".to_owned()
+                },
+            );
+            return iced::clipboard::write::<Message>(snippet);
         }
         RequestMsg::BodyTypeChanged(b) => {
             if tab.body_type != b {
@@ -659,6 +1301,7 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
                 // so switching to JSON highlights an existing buffer.
                 tab.body_editor.set_syntax(body_syntax(&tab.body_type));
                 tab.modified = true;
+                tab.refresh_body_json_error();
             }
         }
         RequestMsg::FormFieldAdded => {
@@ -726,6 +1369,7 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
         }
         RequestMsg::Abort => {
             tab.jobs.cancel(JobKind::Request);
+            tab.sse.stop();
             tab.is_loading = false;
         }
         RequestMsg::CommentToggle => return toggle_comments(tab),
@@ -755,6 +1399,11 @@ fn toggle_comments(tab: &mut RequestTabState) -> Task<Message> {
         RequestTab::Scripts if tab.test_editor.has_keyboard_focus() => {
             tab.modified = true;
             toggle(&mut tab.test_editor).map(|m| Message::Request(RequestMsg::TestScriptEdited(m)))
+        }
+        RequestTab::Scripts if tab.post_response_editor.has_keyboard_focus() => {
+            tab.modified = true;
+            toggle(&mut tab.post_response_editor)
+                .map(|m| Message::Request(RequestMsg::PostResponseScriptEdited(m)))
         }
         RequestTab::Scripts if tab.pre_request_editor.has_keyboard_focus() => {
             tab.modified = true;
@@ -841,7 +1490,7 @@ fn type_into_added_row(state: &mut AppState, edit: RequestMsg) -> Task<Message> 
 }
 
 fn edit_class(tab: &RequestTabState, msg: &RequestMsg) -> EditClass {
-    use crate::domain::request::{ApiKeyLocation, AuthType, KeyValue};
+    use crate::domain::request::{ApiKeyLocation, AuthType, KeyValue, OAuth2Grant, TokenPlacement};
     use EditClass::{Break, Coalesce, Discrete, Skip};
     use EditKind as K;
     use RequestMsg as M;
@@ -859,6 +1508,7 @@ fn edit_class(tab: &RequestTabState, msg: &RequestMsg) -> EditClass {
         _ => Skip,
     };
     let form = |id: &str| tab.form_fields.iter().find(|f| f.id == id);
+    let var = |id: &str| tab.request_vars.iter().find(|v| v.id == id);
     match msg {
         M::UrlChanged(v) => field(&tab.url, v, K::Url),
         // The edit lands through `UrlChanged`; an imported command
@@ -883,6 +1533,49 @@ fn edit_class(tab: &RequestTabState, msg: &RequestMsg) -> EditClass {
         M::JwtSecretChanged(v) => field(&tab.jwt_secret, v, K::JwtSecret),
         M::JwtSubjectChanged(v) => field(&tab.jwt_subject, v, K::JwtSubject),
         M::JwtAlgoChanged(v) => picked(tab.jwt_algo != *v, Keeps::Fields),
+        M::WsseUsernameChanged(v) => field(&tab.wsse_username, v, K::WsseUsername),
+        M::WssePasswordChanged(v) => field(&tab.wsse_password, v, K::WssePassword),
+        M::DigestUsernameChanged(v) => field(&tab.digest_username, v, K::DigestUsername),
+        M::DigestPasswordChanged(v) => field(&tab.digest_password, v, K::DigestPassword),
+        M::NtlmUsernameChanged(v) => field(&tab.ntlm_username, v, K::NtlmUsername),
+        M::NtlmPasswordChanged(v) => field(&tab.ntlm_password, v, K::NtlmPassword),
+        M::NtlmDomainChanged(v) => field(&tab.ntlm_domain, v, K::NtlmDomain),
+        M::OAuth2GrantChanged(v) => {
+            picked(v.parse::<OAuth2Grant>().is_ok_and(|g| g != tab.oauth2_grant), Keeps::Fields)
+        }
+        M::OAuth2FieldChanged(which, v) => {
+            field(oauth2_field_value(tab, *which), v, K::OAuth2(*which))
+        }
+        M::OAuth2PlacementChanged(v) => picked(
+            v.parse::<TokenPlacement>().is_ok_and(|p| p != tab.oauth2_token_placement),
+            Keeps::Fields,
+        ),
+        M::OAuth2AutoFetchToggled | M::OAuth2AutoRefreshToggled => Discrete(Keeps::Fields),
+        M::OAuth2ExtraParams(action) => {
+            use crate::message::OAuth2ExtraParamAction as A;
+            match action {
+                A::Toggled(id) | A::Removed(id) => {
+                    picked(row(&tab.oauth2_extra_params, id).is_some(), Keeps::Fields)
+                }
+                A::KeyChanged(id, v) => row(&tab.oauth2_extra_params, id).map_or(Skip, |r| {
+                    typed(&r.key, v, K::OAuth2ExtraKey(id.clone()), Keeps::Fields)
+                }),
+                A::ValueChanged(id, v) => row(&tab.oauth2_extra_params, id).map_or(Skip, |r| {
+                    typed(&r.value, v, K::OAuth2ExtraValue(id.clone()), Keeps::Fields)
+                }),
+                A::Appended(..) => Discrete(Keeps::Fields),
+            }
+        }
+        M::OAuth2FetchToken => Break,
+        M::OAuth2ClearCache => picked(
+            !tab.oauth2_access_token.is_empty()
+                || !tab.oauth2_refresh_token.is_empty()
+                || tab.oauth2_expires_at != 0,
+            Keeps::Fields,
+        ),
+        M::AwsV4FieldChanged(which, v) => {
+            field(aws_v4_field_value(tab, *which), v, K::AwsV4(*which))
+        }
         M::AuthTypeChanged(v) => picked(v.parse::<AuthType>().is_ok_and(|a| a != tab.auth_type), Keeps::Fields),
         M::ApiKeyLocationChanged(v) => {
             picked(v.parse::<ApiKeyLocation>().is_ok_and(|l| l != tab.api_key_location), Keeps::Fields)
@@ -903,6 +1596,37 @@ fn edit_class(tab: &RequestTabState, msg: &RequestMsg) -> EditClass {
         M::FormValueEdited(id, m) if editor_message_edits_content(m) => {
             form(id).map_or(Skip, |_| Coalesce(K::FormValue(id.clone()), Keeps::Form))
         }
+        M::TagsChanged(v) => field(&tab.tags_text, v, K::Tags),
+        M::TimeoutChanged(v) => {
+            let parsed = parse_ms(v);
+            if tab.timeout_text == *v {
+                Skip
+            } else if tab.timeout_ms == parsed {
+                Coalesce(K::Timeout, Keeps::Fields)
+            } else {
+                Discrete(Keeps::Fields)
+            }
+        }
+        M::MaxRedirectsChanged(v) => {
+            let parsed = v.trim().parse::<usize>().ok();
+            if tab.max_redirects_text == *v {
+                Skip
+            } else if tab.max_redirects == parsed {
+                Coalesce(K::MaxRedirects, Keeps::Fields)
+            } else {
+                Discrete(Keeps::Fields)
+            }
+        }
+        M::FollowRedirectsToggled | M::EncodeUrlToggled => Discrete(Keeps::Fields),
+        M::VarAdded => Discrete(Keeps::Fields),
+        M::VarRemoved(id) => picked(tab.request_vars.iter().any(|v| &v.id == id), Keeps::Fields),
+        M::VarToggled(id) | M::VarSecretToggled(id) | M::VarKindChanged(id, _) => {
+            picked(tab.request_vars.iter().any(|v| &v.id == id), Keeps::Fields)
+        }
+        M::VarKeyChanged(id, v) => var(id).map_or(Skip, |r| field(&r.key, v, K::VarKey(id.clone()))),
+        M::VarValueChanged(id, v) => var(id).map_or(Skip, |r| field(&r.value, v, K::VarValue(id.clone()))),
+        M::VarDescriptionChanged(id, v) => var(id).map_or(Skip, |r| field(&r.description, v, K::VarDescription(id.clone()))),
+        M::CompletionAccepted(_) | M::CompletionAcceptedSelected => Discrete(Keeps::Fields),
         // Imports and picked files checkpoint the tab they land in
         // (`import_into`, `attach_upload`): it may not be the active one.
         _ => Skip,
@@ -941,7 +1665,7 @@ fn toggle_js_comments(text: &str) -> String {
 /// Parse a bulk-edit text block into key/value rows. One entry per line,
 /// `Key: Value` (params also accept `key=value`, and spell line breaks
 /// `%0A`/`%0D`); a leading `#` disables the row.
-fn parse_bulk_kv(text: &str, params: bool) -> Vec<crate::domain::request::KeyValue> {
+pub(super) fn parse_bulk_kv(text: &str, params: bool) -> Vec<crate::domain::request::KeyValue> {
     let unescape = |s: &str| if params { unescape_line_breaks(s) } else { s.to_owned() };
     text.lines()
         .filter_map(|raw| {
@@ -975,7 +1699,7 @@ fn parse_bulk_kv(text: &str, params: bool) -> Vec<crate::domain::request::KeyVal
         .collect()
 }
 
-fn serialize_bulk_kv(items: &[crate::domain::request::KeyValue], params: bool) -> String {
+pub(super) fn serialize_bulk_kv(items: &[crate::domain::request::KeyValue], params: bool) -> String {
     let escape = |s: &str| if params { escape_line_breaks(s) } else { s.to_owned() };
     items
         .iter()
@@ -1196,9 +1920,11 @@ mod curl_export_tests {
             name: "env".into(),
             variables: [("user", "user-1"), ("jwt_key", "s3cret")]
                 .into_iter()
-                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .map(|(k, v)| crate::domain::environment::EnvVariable::new(k.to_owned(), v.to_owned()))
                 .collect(),
             is_active: true,
+            color: None,
+            parent_id: None,
         };
 
         let cmd = curl::export(&tab.to_request().resolve(Some(&env))).unwrap();
@@ -1237,6 +1963,98 @@ mod curl_export_tests {
         assert!(cmd.contains("application/vnd.api+json"), "{cmd}");
     }
 
+    fn state_with_collection(
+        settings: crate::domain::collection::CollectionSettings,
+    ) -> (crate::test_support::TempDir, AppState) {
+        use crate::domain::collection::Collection;
+        let dir = crate::test_support::TempDir::new("curl-export-collection");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        state.collections = vec![Collection {
+            description: String::new(),
+            id: "col".into(),
+            name: "Col".into(),
+            created_at: 0,
+            source: None,
+            variables: Vec::new(),
+            settings: Some(Box::new(settings)),
+            tags: Vec::new(),
+        }];
+        (dir, state)
+    }
+
+    #[test]
+    fn inherited_collection_auth_is_exported() {
+        use crate::domain::collection::{CollectionAuth, CollectionSettings};
+        let mut settings = CollectionSettings::default();
+        settings.auth = CollectionAuth {
+            auth_type: AuthType::Bearer,
+            bearer_token: "collection-token".into(),
+            ..CollectionAuth::default()
+        };
+        let (_dir, mut state) = state_with_collection(settings);
+        let tab = state.tabs.active_tab_mut();
+        tab.set_url("https://x.io".into());
+        tab.saved_as = Some(("col".into(), "req".into()));
+        tab.auth_type = AuthType::Inherit;
+
+        let cmd = export_code(&state, crate::services::codegen::Target::Curl).unwrap();
+        assert!(
+            cmd.contains("--header 'Authorization: Bearer collection-token'"),
+            "{cmd}"
+        );
+    }
+
+    #[test]
+    fn inherited_folder_auth_is_exported_over_collection_auth() {
+        use crate::domain::collection::{CollectionAuth, CollectionSettings};
+        use crate::domain::group::Group;
+        let mut settings = CollectionSettings::default();
+        settings.auth = CollectionAuth {
+            auth_type: AuthType::Bearer,
+            bearer_token: "collection-token".into(),
+            ..CollectionAuth::default()
+        };
+        let (_dir, mut state) = state_with_collection(settings);
+        let mut folder = Group::new("col".into(), true, "Folder".into(), 0);
+        folder.id = "folder".into();
+        folder.auth = Some(CollectionAuth {
+            auth_type: AuthType::Basic,
+            basic_user: "u".into(),
+            basic_pass: "p".into(),
+            ..CollectionAuth::default()
+        });
+        state.groups = vec![folder];
+        let tab = state.tabs.active_tab_mut();
+        tab.set_url("https://x.io".into());
+        tab.saved_as = Some(("col".into(), "req".into()));
+        tab.saved_group_id = Some("folder".into());
+        tab.auth_type = AuthType::Inherit;
+
+        let cmd = export_code(&state, crate::services::codegen::Target::Curl).unwrap();
+        assert!(cmd.contains("--user u:p"), "{cmd}");
+        assert!(!cmd.contains("collection-token"), "{cmd}");
+    }
+
+    #[test]
+    fn inherited_auth_keeps_variables_when_asked() {
+        use crate::domain::collection::{CollectionAuth, CollectionSettings};
+        let mut settings = CollectionSettings::default();
+        settings.auth = CollectionAuth {
+            auth_type: AuthType::Bearer,
+            bearer_token: "{{token}}".into(),
+            ..CollectionAuth::default()
+        };
+        let (_dir, mut state) = state_with_collection(settings);
+        state.chrome.codegen_keep_variables = true;
+        let tab = state.tabs.active_tab_mut();
+        tab.set_url("https://x.io".into());
+        tab.saved_as = Some(("col".into(), "req".into()));
+        tab.auth_type = AuthType::Inherit;
+
+        let cmd = export_code(&state, crate::services::codegen::Target::Curl).unwrap();
+        assert!(cmd.contains("--header 'Authorization: Bearer {{token}}'"), "{cmd}");
+    }
+
     #[test]
     fn exported_commands_import_back_to_the_same_request() {
         let mut tab = RequestTabState::new();
@@ -1254,6 +2072,144 @@ mod curl_export_tests {
         assert_eq!(back.auth_type, AuthType::Bearer);
         assert_eq!(back.bearer_token, "tok");
         assert_eq!(back.body_editor.content(), "{\"a\":1}");
+    }
+
+    use crate::services::codegen::Target;
+
+    #[test]
+    fn code_generator_opens_in_python_and_switches_languages() {
+        let dir = crate::test_support::TempDir::new("codegen-open");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        {
+            let tab = state.tabs.active_tab_mut();
+            tab.method = HttpMethod::Post;
+            tab.set_url("https://api.example.com/items".into());
+            tab.body_type = BodyType::Json;
+            tab.reset_body_editor("{\"name\":\"Rustman\"}");
+            tab.auth_type = AuthType::Bearer;
+            tab.bearer_token = "token-1".into();
+        }
+
+        let _ = handle(&mut state, RequestMsg::OpenCodeGenerator);
+        assert!(state.codegen_open);
+        assert_eq!(state.chrome.codegen_target, Target::Python);
+        assert!(state.codegen_snippet.contains("import requests"), "{}", state.codegen_snippet);
+        assert!(state.codegen_snippet.contains("Bearer token-1"), "{}", state.codegen_snippet);
+        assert!(state.codegen_snippet.contains("https://api.example.com/items"));
+
+        let _ = handle(&mut state, RequestMsg::CodegenTargetChanged(Target::Go));
+        assert!(state.codegen_open);
+        assert_eq!(state.chrome.codegen_target, Target::Go);
+        assert!(state.codegen_snippet.contains("package main"), "{}", state.codegen_snippet);
+
+        let _ = handle(&mut state, RequestMsg::ExportCurl);
+        assert_eq!(state.chrome.codegen_target, Target::Curl);
+        assert!(state.codegen_snippet.starts_with("curl "), "{}", state.codegen_snippet);
+        assert!(state.codegen_snippet.contains("--header 'Authorization: Bearer token-1'"));
+
+        let _ = handle(&mut state, RequestMsg::CloseCodegenModal);
+        assert!(!state.codegen_open);
+    }
+
+    #[test]
+    fn codegen_dialog_messages_are_transient() {
+        for msg in [
+            RequestMsg::ExportCurl,
+            RequestMsg::OpenCodeGenerator,
+            RequestMsg::CodegenTargetChanged(Target::Go),
+            RequestMsg::CodegenKeepVariablesToggled,
+            RequestMsg::CloseCodegenModal,
+            RequestMsg::CopyCodegenToClipboard,
+        ] {
+            assert!(
+                !crate::app::update::marks_session_dirty(&Message::Request(msg)),
+                "opening or using the code dialog must not schedule a save"
+            );
+        }
+    }
+
+    #[test]
+    fn codegen_copy_copies_the_shown_snippet() {
+        fn clipboard_write(task: Task<Message>) -> Option<String> {
+            use futures_util::StreamExt;
+            use iced_runtime::{Action, clipboard::Action as Clipboard};
+            let stream = iced_runtime::task::into_stream(task)?;
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(
+                    stream
+                        .filter_map(|action| async move {
+                            match action {
+                                Action::Clipboard(Clipboard::Write { contents, .. }) => Some(contents),
+                                _ => None,
+                            }
+                        })
+                        .collect::<Vec<_>>(),
+                )
+                .into_iter()
+                .next()
+        }
+
+        let dir = crate::test_support::TempDir::new("codegen-copy");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        state.tabs.active_tab_mut().set_url("https://api.example.com/items".into());
+        let _ = handle(&mut state, RequestMsg::OpenCodeGenerator);
+        let task = handle(&mut state, RequestMsg::CopyCodegenToClipboard);
+        assert_eq!(clipboard_write(task).as_deref(), Some(state.codegen_snippet.as_str()));
+        assert_eq!(state.status_message.as_deref(), Some("Code snippet copied!"));
+
+        let _ = handle(&mut state, RequestMsg::ExportCurl);
+        let task = handle(&mut state, RequestMsg::CopyCodegenToClipboard);
+        assert_eq!(clipboard_write(task).as_deref(), Some(state.codegen_snippet.as_str()));
+        assert_eq!(state.status_message.as_deref(), Some("cURL command copied!"));
+    }
+
+    #[test]
+    fn codegen_applies_inherited_auth_headers_and_variables() {
+        use crate::domain::collection::{CollectionAuth, CollectionSettings};
+        use crate::domain::environment::{AppEnvironment, EnvVariable};
+        let mut settings = CollectionSettings::default();
+        settings.headers = vec![KeyValue {
+            id: "hc".into(),
+            key: "X-Collection".into(),
+            value: "from-collection".into(),
+            enabled: true,
+        }];
+        settings.auth = CollectionAuth {
+            auth_type: AuthType::Bearer,
+            bearer_token: "{{token}}".into(),
+            ..CollectionAuth::default()
+        };
+        let (_dir, mut state) = state_with_collection(settings);
+        state.environments.push(AppEnvironment {
+            id: "env".into(),
+            name: "env".into(),
+            variables: [("base", "https://api.example.com"), ("token", "env-token")]
+                .into_iter()
+                .map(|(k, v)| EnvVariable::new(k.to_owned(), v.to_owned()))
+                .collect(),
+            is_active: true,
+            color: None,
+            parent_id: None,
+        });
+        let tab = state.tabs.active_tab_mut();
+        tab.set_url("{{base}}/items".into());
+        tab.saved_as = Some(("col".into(), "req".into()));
+        tab.auth_type = AuthType::Inherit;
+
+        let _ = handle(&mut state, RequestMsg::OpenCodeGenerator);
+        let snippet = &state.codegen_snippet;
+        assert!(snippet.contains("https://api.example.com/items"), "{snippet}");
+        assert!(snippet.contains("Bearer env-token"), "{snippet}");
+        assert!(snippet.contains("X-Collection"), "{snippet}");
+        assert!(snippet.contains("from-collection"), "{snippet}");
+
+        let _ = handle(&mut state, RequestMsg::CodegenKeepVariablesToggled);
+        let snippet = &state.codegen_snippet;
+        assert!(snippet.contains("{{base}}/items"), "{snippet}");
+        assert!(snippet.contains("Bearer {{token}}"), "{snippet}");
     }
 }
 
@@ -2217,6 +3173,8 @@ fn apply_parsed_command(
         tab.form_viewers.clear();
         tab.auth_type = AuthType::None;
         tab.cookie_string.clear();
+        tab.request_vars.clear();
+        tab.completion = None;
     }
     if let Some(method) = method {
         match method.parse() {
@@ -2274,6 +3232,7 @@ fn apply_parsed_command(
     } else {
         None
     };
+    tab.refresh_body_json_error();
     if let Some(focus) = focus {
         tab.active_request_tab = focus;
     }
@@ -2575,6 +3534,63 @@ mod format_race_tests {
 }
 
 #[cfg(test)]
+mod json_validation_tests {
+    use super::*;
+    use crate::domain::request::BodyType;
+    use crate::message::RequestMsg;
+    use crate::test_support::TempDir;
+
+    #[test]
+    fn json_body_errors_follow_edits_and_type_changes() {
+        let dir = TempDir::new("json-validation");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let tab = state.tabs.active_tab_mut();
+        tab.body_type = BodyType::Json;
+        tab.reset_body_editor("{\"aku\": \"test\",\n  sds : 32\n}");
+        let error = tab.body_json_error.as_deref().expect("an unquoted key is an error");
+        assert!(error.contains("key must be a string"), "{error}");
+        assert!(error.contains("line 2"), "{error}");
+
+        let tab = state.tabs.active_tab_mut();
+        tab.reset_body_editor("{\"aku\": \"test\"}");
+        assert_eq!(tab.body_json_error, None);
+
+        let tab = state.tabs.active_tab_mut();
+        tab.reset_body_editor("{oops");
+        assert!(tab.body_json_error.is_some());
+        let _ = handle(&mut state, RequestMsg::BodyTypeChanged(BodyType::Text));
+        assert_eq!(state.tabs.active_tab().body_json_error, None);
+        let _ = handle(&mut state, RequestMsg::BodyTypeChanged(BodyType::Json));
+        assert!(state.tabs.active_tab().body_json_error.is_some());
+
+        let _ = handle(
+            &mut state,
+            RequestMsg::BodyEdited(iced_code_editor::Message::Paste("{\"ok\": true}".into())),
+        );
+        // The paste lands after the old text, so the buffer is still invalid...
+        assert!(state.tabs.active_tab().body_json_error.is_some());
+        let _ = handle(
+            &mut state,
+            RequestMsg::BodyEdited(iced_code_editor::Message::SelectAll),
+        );
+        let _ = handle(
+            &mut state,
+            RequestMsg::BodyEdited(iced_code_editor::Message::Paste("{\"ok\": true}".into())),
+        );
+        assert_eq!(state.tabs.active_tab().body_json_error, None);
+    }
+
+    #[test]
+    fn loading_a_saved_invalid_json_body_shows_the_error() {
+        let mut saved = crate::domain::collection::SavedRequest::new_in("c".into(), "r".into());
+        saved.body_type = BodyType::Json;
+        saved.body = "{oops".into();
+        let tab = RequestTabState::from_saved(&saved);
+        assert!(tab.body_json_error.is_some());
+    }
+}
+
+#[cfg(test)]
 mod stale_row_tests {
     use super::*;
     use crate::test_support::TempDir;
@@ -2680,6 +3696,245 @@ mod append_tests {
 }
 
 #[cfg(test)]
+mod variable_tests {
+    use super::*;
+    use crate::domain::environment::{AppEnvironment, EnvVariable, VariableKind};
+    use crate::domain::collection::{Collection, SavedRequest};
+    use crate::message::{AppMsg, Message, RequestTab, VariableScopeChoice};
+    use crate::test_support::TempDir;
+
+    fn app() -> (TempDir, AppState) {
+        let dir = TempDir::new("request-vars");
+        let state = crate::app::boot::load(dir.path().to_path_buf());
+        (dir, state)
+    }
+
+    fn send(state: &mut AppState, msg: RequestMsg) {
+        let _ = handle(state, msg);
+    }
+
+    #[test]
+    fn request_variables_keep_their_metadata_and_undo() {
+        let (_dir, mut state) = app();
+        send(&mut state, RequestMsg::VarAdded);
+        let id = state.tabs.active_tab().request_vars[0].id.clone();
+        send(&mut state, RequestMsg::VarKeyChanged(id.clone(), "token".into()));
+        send(&mut state, RequestMsg::VarValueChanged(id.clone(), "s3cret".into()));
+        send(&mut state, RequestMsg::VarKindChanged(id.clone(), VariableKind::Boolean));
+        send(&mut state, RequestMsg::VarSecretToggled(id.clone()));
+        send(&mut state, RequestMsg::VarDescriptionChanged(id.clone(), "api token".into()));
+        send(&mut state, RequestMsg::VarToggled(id.clone()));
+        let row = state.tabs.active_tab().request_vars[0].clone();
+        assert_eq!(row.key, "token");
+        assert_eq!(row.value, "s3cret");
+        assert_eq!(row.kind, VariableKind::Boolean);
+        assert!(row.secret && !row.enabled);
+        assert_eq!(row.description, "api token");
+        assert!(state.tabs.active_tab().modified);
+        assert_eq!(state.tabs.active_tab().to_request().request_vars.len(), 1);
+
+        // A blank row isn't written out with the request.
+        send(&mut state, RequestMsg::VarAdded);
+        assert_eq!(state.tabs.active_tab().request_vars.len(), 2);
+        assert_eq!(state.tabs.active_tab().to_request().request_vars.len(), 1);
+
+        send(&mut state, RequestMsg::Undo);
+        assert_eq!(state.tabs.active_tab().request_vars.len(), 1, "undo removes the blank row");
+        send(&mut state, RequestMsg::Undo);
+        assert!(state.tabs.active_tab().request_vars[0].enabled, "undo restores the toggle");
+        send(&mut state, RequestMsg::Redo);
+        assert!(!state.tabs.active_tab().request_vars[0].enabled);
+    }
+
+    #[test]
+    fn request_variables_enter_the_resolver_scope() {
+        let (_dir, mut state) = app();
+        let mut environment = AppEnvironment {
+            id: "e".into(),
+            name: "Local".into(),
+            variables: vec![EnvVariable::new("host".into(), "env.test".into())],
+            is_active: true,
+            color: None,
+            parent_id: None,
+        };
+        environment.variables[0].secret = true;
+        state.environments.push(environment);
+        let mut collection = Collection::new("API".into());
+        collection.id = "c".into();
+        collection.variables = vec![EnvVariable::new("host".into(), "collection.test".into())];
+        state.collections.push(collection);
+        {
+            let tab = state.tabs.active_tab_mut();
+            tab.saved_as = Some(("c".into(), "r".into()));
+            tab.request_vars = vec![EnvVariable::new("host".into(), "request.test".into())];
+        }
+        let tab = state.tabs.active_tab();
+        let scope = state.scope_for_tab(tab, state.active_env());
+        assert_eq!(scope.get("host").as_deref(), Some("request.test"));
+        let entries = scope.entries();
+        let host = entries.iter().find(|e| e.name == "host").unwrap();
+        assert_eq!(host.scope.label(), "Request");
+        assert!(!host.secret, "a request variable overrides the environment's secret flag");
+    }
+
+    #[test]
+    fn dotenv_is_the_lowest_layer_and_its_entries_are_secret() {
+        let (dir, mut state) = app();
+        std::fs::write(
+            dir.path().join(".env"),
+            "host=dotenv.test\nonly_dotenv=from-dotenv\nPATH=from-dotenv\n",
+        )
+        .unwrap();
+        let mut collection = Collection::new("API".into());
+        collection.id = "c".into();
+        collection.variables = vec![EnvVariable::new("host".into(), "collection.test".into())];
+        collection.settings = Some(Box::new(crate::domain::collection::CollectionSettings {
+            env_file: ".env".into(),
+            ..Default::default()
+        }));
+        state.collections.push(collection);
+        state.global_variables.insert("host".into(), "global.test".into());
+        {
+            let tab = state.tabs.active_tab_mut();
+            tab.saved_as = Some(("c".into(), "r".into()));
+        }
+        let tab = state.tabs.active_tab();
+        let scope = state.scope_for_tab(tab, state.active_env());
+        assert_eq!(scope.get("host").as_deref(), Some("collection.test"));
+        assert_eq!(scope.get("only_dotenv").as_deref(), Some("from-dotenv"));
+        assert_eq!(scope.get("PATH").as_deref(), Some("from-dotenv"));
+        assert_eq!(
+            scope.get("process.env.PATH"),
+            std::env::var("PATH").ok(),
+            "process.env still reads the OS environment, not .env"
+        );
+        let entries = scope.entries();
+        let only_dotenv = entries
+            .iter()
+            .find(|e| e.name == "only_dotenv")
+            .expect(".env entry listed");
+        assert_eq!(only_dotenv.scope.label(), ".env");
+        assert!(only_dotenv.secret);
+        let host = entries.iter().find(|e| e.name == "host").unwrap();
+        assert_eq!(host.scope.label(), "Collection");
+    }
+
+    #[test]
+    fn completion_opens_on_placeholder_input_and_inserts_the_pick() {
+        let (_dir, mut state) = app();
+        send(&mut state, RequestMsg::UrlChanged("https://api.test/users?token={{to".into()));
+        let completion = state.tabs.active_tab().completion.as_ref().expect("completion");
+        assert_eq!(completion.field, CompletionField::Url);
+        assert_eq!(completion.query, "to");
+        send(&mut state, RequestMsg::CompletionAccepted("token".into()));
+        assert_eq!(state.tabs.active_tab().url, "https://api.test/users?token={{token}}");
+        assert!(state.tabs.active_tab().completion.is_none());
+
+        send(&mut state, RequestMsg::UrlChanged("https://api.test/".into()));
+        assert!(state.tabs.active_tab().completion.is_none());
+        send(&mut state, RequestMsg::CompletionRequested);
+        let completion = state.tabs.active_tab().completion.as_ref().expect("Alt+Space opens");
+        assert_eq!(completion.query, "");
+        send(&mut state, RequestMsg::CompletionAccepted("host".into()));
+        assert_eq!(state.tabs.active_tab().url, "https://api.test/{{host}}");
+
+        send(&mut state, RequestMsg::HeaderAdded);
+        let header_id = state.tabs.active_tab().headers[0].id.clone();
+        send(&mut state, RequestMsg::HeaderValueChanged(header_id.clone(), "Bearer {{tok".into()));
+        let completion = state.tabs.active_tab().completion.as_ref().expect("completion");
+        assert_eq!(completion.field, CompletionField::HeaderValue(header_id));
+        assert_eq!(completion.query, "tok");
+        send(&mut state, RequestMsg::CompletionAccepted("token".into()));
+        assert_eq!(state.tabs.active_tab().headers[0].value, "Bearer {{token}}");
+    }
+
+    #[test]
+    fn creating_an_undefined_variable_in_request_and_global_scope_writes_there() {
+        let (_dir, mut state) = app();
+        send(&mut state, RequestMsg::VariableCreated {
+            name: "host".into(),
+            scope: VariableScopeChoice::Request,
+        });
+        let tab = state.tabs.active_tab();
+        assert!(tab.request_vars.iter().any(|v| v.key == "host"));
+        assert_eq!(tab.active_request_tab, RequestTab::Vars);
+        assert!(tab.modified);
+        assert_eq!(state.chrome.open_menu, None);
+        assert!(state.chrome.variable_menu_name.is_none());
+        send(&mut state, RequestMsg::Undo);
+        assert!(state.tabs.active_tab().request_vars.is_empty());
+
+        state.global_variables.insert("other".into(), "kept".into());
+        send(&mut state, RequestMsg::VariableCreated {
+            name: "host".into(),
+            scope: VariableScopeChoice::Global,
+        });
+        assert_eq!(state.global_variables.get("host").map(String::as_str), Some(""));
+        assert_eq!(state.global_variables.get("other").map(String::as_str), Some("kept"));
+        send(&mut state, RequestMsg::VariableCreated {
+            name: "other".into(),
+            scope: VariableScopeChoice::Global,
+        });
+        assert_eq!(state.global_variables.get("other").map(String::as_str), Some("kept"), "existing value survives");
+    }
+
+    #[test]
+    fn creating_an_undefined_variable_in_the_environment_persists() {
+        let dir = TempDir::new("create-var-env");
+        let mut state = crate::app::boot::load(dir.path().to_path_buf());
+        send(&mut state, RequestMsg::VariableCreated {
+            name: "host".into(),
+            scope: VariableScopeChoice::Environment,
+        });
+        assert_eq!(state.environments.len(), 1);
+        assert!(state.environments[0].is_active);
+        assert_eq!(state.environments[0].get("host"), Some(""));
+        drop(state);
+        let reloaded = crate::app::boot::load(dir.path().to_path_buf());
+        assert_eq!(reloaded.environments[0].get("host"), Some(""));
+    }
+
+    #[test]
+    fn creating_an_undefined_variable_in_the_collection_needs_a_saved_request() {
+        let dir = TempDir::new("create-var-collection");
+        let mut state = crate::app::boot::load(dir.path().to_path_buf());
+        send(&mut state, RequestMsg::VariableCreated {
+            name: "host".into(),
+            scope: VariableScopeChoice::Collection,
+        });
+        assert!(state.collections.is_empty());
+        assert!(state.status_message.as_deref().is_some_and(|m| m.contains("Save the request")));
+
+        let collection = Collection::new("API".into());
+        let collection_id = collection.id.clone();
+        state.write(vec![Change::PutCollection(collection.clone())]);
+        state.collections.push(collection);
+        let saved = SavedRequest::new_in(collection_id.clone(), "r".into());
+        state.requests.entry(collection_id.clone()).or_default().push(saved.clone());
+        state.tabs.open_request(&saved);
+        send(&mut state, RequestMsg::VariableCreated {
+            name: "host".into(),
+            scope: VariableScopeChoice::Collection,
+        });
+        assert!(state.collections[0].variables.iter().any(|v| v.key == "host"));
+        drop(state);
+        let reloaded = crate::app::boot::load(dir.path().to_path_buf());
+        assert!(reloaded.collections[0].variables.iter().any(|v| v.key == "host"));
+    }
+
+    #[test]
+    fn revealing_a_secret_is_ui_state_only() {
+        let (_dir, mut state) = app();
+        let msg = || Message::App(AppMsg::VariableRevealToggled("row".into()));
+        let _ = crate::app::update::update(&mut state, msg());
+        assert!(state.chrome.revealed_variables.contains("row"));
+        assert!(!state.session_dirty);
+        let _ = crate::app::update::update(&mut state, msg());
+        assert!(!state.chrome.revealed_variables.contains("row"));
+    }
+}
+
+#[cfg(test)]
 mod tab_routing_tests {
     use super::*;
     use crate::test_support::TempDir;
@@ -2752,10 +4007,11 @@ mod tab_routing_tests {
     #[test]
     fn a_paste_lands_in_the_tab_it_was_made_in_after_a_switch() {
         type Editor = (fn(iced_code_editor::Message) -> RequestMsg, fn(&RequestTabState) -> String);
-        let editors: [Editor; 4] = [
+        let editors: [Editor; 5] = [
             (RequestMsg::BodyEdited, |t| t.body_editor.content()),
             (RequestMsg::GraphQLVariablesEdited, |t| t.graphql_variables_editor.content()),
             (RequestMsg::PreRequestScriptEdited, |t| t.pre_request_editor.content()),
+            (RequestMsg::PostResponseScriptEdited, |t| t.post_response_editor.content()),
             (RequestMsg::TestScriptEdited, |t| t.test_editor.content()),
         ];
         let dir = TempDir::new("paste-tab");
@@ -2854,5 +4110,269 @@ mod bulk_edit_tests {
         for s in ["a\nb", "%0A", "%250a", "%%0D", "50%2", "%25\n", "é%"] {
             assert_eq!(unescape_line_breaks(&escape_line_breaks(s)), s);
         }
+    }
+
+    #[test]
+    fn settings_edits_update_the_tab_and_mark_it_modified() {
+        let dir = TempDir::new("request-settings");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let tab = state.tabs.active_tab();
+        assert_eq!(
+            (tab.timeout_ms, tab.follow_redirects, tab.max_redirects, tab.encode_url),
+            (None, None, None, None)
+        );
+
+        let _ = handle(&mut state, RequestMsg::TimeoutChanged("5000".into()));
+        let _ = handle(&mut state, RequestMsg::MaxRedirectsChanged("3".into()));
+        let _ = handle(&mut state, RequestMsg::EncodeUrlToggled);
+        let _ = handle(&mut state, RequestMsg::FollowRedirectsToggled);
+        let _ = handle(&mut state, RequestMsg::FollowRedirectsToggled);
+        let _ = handle(&mut state, RequestMsg::FollowRedirectsToggled);
+        let _ = handle(&mut state, RequestMsg::TagsChanged(" smoke , auth ".into()));
+
+        let tab = state.tabs.active_tab();
+        assert_eq!(tab.tags_text, " smoke , auth ");
+        assert_eq!(tab.timeout_ms, Some(5000));
+        assert_eq!(tab.max_redirects, Some(3));
+        assert_eq!(tab.encode_url, Some(true));
+        assert_eq!(tab.follow_redirects, Some(false), "toggled off after on and off");
+        assert!(tab.modified);
+
+        let model = tab.to_request();
+        assert_eq!(model.timeout_ms, Some(5000));
+        assert_eq!(model.max_redirects, Some(3));
+        assert_eq!(model.encode_url, Some(true));
+        assert_eq!(model.follow_redirects, Some(false));
+        assert_eq!(model.tags, ["smoke", "auth"]);
+
+        // Clearing a field goes back to inheriting the app default.
+        let _ = handle(&mut state, RequestMsg::TimeoutChanged(String::new()));
+        let _ = handle(&mut state, RequestMsg::MaxRedirectsChanged(String::new()));
+        let tab = state.tabs.active_tab();
+        assert_eq!((tab.timeout_ms, tab.max_redirects), (None, None));
+        assert_eq!(
+            (tab.to_request().timeout_ms, tab.to_request().max_redirects),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn request_settings_round_trip_through_snapshots() {
+        let dir = TempDir::new("request-settings-snapshot");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let _ = handle(&mut state, RequestMsg::TimeoutChanged("7000".into()));
+        let _ = handle(&mut state, RequestMsg::MaxRedirectsChanged("4".into()));
+        let _ = handle(&mut state, RequestMsg::EncodeUrlToggled);
+        let _ = handle(&mut state, RequestMsg::FollowRedirectsToggled);
+        let _ = handle(&mut state, RequestMsg::TagsChanged("smoke, auth".into()));
+
+        let snap = crate::state::tabs::TabSnapshot::from(state.tabs.active_tab());
+        assert_eq!(snap.tags, ["smoke", "auth"]);
+        assert_eq!(snap.timeout_ms, Some(7000));
+        assert_eq!(snap.max_redirects, Some(4));
+        assert_eq!(snap.encode_url, Some(true));
+        assert_eq!(snap.follow_redirects, Some(false));
+
+        let restored = crate::state::tabs::RequestTabState::from_snapshot(snap);
+        assert_eq!(restored.timeout_ms, Some(7000));
+        assert_eq!(restored.timeout_text, "7000");
+        assert_eq!(restored.max_redirects, Some(4));
+        assert_eq!(restored.max_redirects_text, "4");
+        assert_eq!(restored.encode_url, Some(true));
+        assert_eq!(restored.follow_redirects, Some(false));
+        assert_eq!(restored.tags_text, "smoke, auth");
+    }
+}
+
+#[cfg(test)]
+mod auth_form_tests {
+    use super::*;
+    use crate::domain::request::{AuthType, OAuth2Grant, TokenPlacement};
+    use rustman_core::domain::model::{Auth, AuthKind};
+    use crate::message::{
+        AwsV4Field, KvField, OAuth2ExtraParamAction as Extra, OAuth2Field,
+    };
+
+    fn app() -> (crate::test_support::TempDir, AppState) {
+        let dir = crate::test_support::TempDir::new("request-auth-form");
+        let state = crate::app::scratch_state(dir.path().to_path_buf());
+        (dir, state)
+    }
+
+    fn send(state: &mut AppState, msg: RequestMsg) {
+        let _ = handle(state, msg);
+    }
+
+    #[test]
+    fn oauth2_and_aws_fields_reach_the_request_model() {
+        let (_dir, mut state) = app();
+        send(&mut state, RequestMsg::AuthTypeChanged("oauth2".into()));
+        send(&mut state, RequestMsg::OAuth2GrantChanged("password".into()));
+        for (field, value) in [
+            (OAuth2Field::AuthorizationUrl, "https://auth.test/authorize"),
+            (OAuth2Field::AccessTokenUrl, "https://auth.test/token"),
+            (OAuth2Field::RefreshTokenUrl, "https://auth.test/refresh"),
+            (OAuth2Field::ClientId, "client-id"),
+            (OAuth2Field::ClientSecret, "client-secret"),
+            (OAuth2Field::Scope, "read"),
+            (OAuth2Field::Username, "alice"),
+            (OAuth2Field::Password, "password"),
+            (OAuth2Field::RedirectUri, "https://app.test/cb"),
+            (OAuth2Field::TokenId, "storefront"),
+            (OAuth2Field::TokenPrefix, "Token"),
+            (OAuth2Field::TokenParam, "token"),
+            (OAuth2Field::AccessToken, "access-token"),
+            (OAuth2Field::RefreshToken, "refresh-token"),
+        ] {
+            send(&mut state, RequestMsg::OAuth2FieldChanged(field, value.into()));
+        }
+        send(&mut state, RequestMsg::OAuth2PlacementChanged("url".into()));
+        send(&mut state, RequestMsg::OAuth2AutoFetchToggled);
+        send(&mut state, RequestMsg::OAuth2AutoRefreshToggled);
+        for (field, value) in [
+            (AwsV4Field::AccessKeyId, "AKIAEXAMPLE"),
+            (AwsV4Field::SecretAccessKey, "aws-secret"),
+            (AwsV4Field::SessionToken, "aws-session"),
+            (AwsV4Field::Region, "us-east-1"),
+            (AwsV4Field::Service, "execute-api"),
+            (AwsV4Field::ProfileName, "dev"),
+        ] {
+            send(&mut state, RequestMsg::AwsV4FieldChanged(field, value.into()));
+        }
+        let auth = state.tabs.active_tab().to_request().auth;
+        assert_eq!(auth.active, AuthKind::OAuth2);
+        assert_eq!(auth.oauth2.grant, OAuth2Grant::Password);
+        assert_eq!(auth.oauth2.authorization_url, "https://auth.test/authorize");
+        assert_eq!(auth.oauth2.access_token_url, "https://auth.test/token");
+        assert_eq!(auth.oauth2.refresh_token_url, "https://auth.test/refresh");
+        assert_eq!(auth.oauth2.client_id, "client-id");
+        assert_eq!(auth.oauth2.client_secret, "client-secret");
+        assert_eq!(auth.oauth2.scope, "read");
+        assert_eq!(auth.oauth2.username, "alice");
+        assert_eq!(auth.oauth2.password, "password");
+        assert_eq!(auth.oauth2.redirect_uri, "https://app.test/cb");
+        assert_eq!(auth.oauth2.token_id, "storefront");
+        assert_eq!(auth.oauth2.placement, TokenPlacement::Url);
+        assert_eq!(auth.oauth2.token_prefix, "Token");
+        assert_eq!(auth.oauth2.token_param, "token");
+        assert!(auth.oauth2.auto_fetch && auth.oauth2.auto_refresh);
+        assert_eq!(auth.oauth2.token.access_token, "access-token");
+        assert_eq!(auth.oauth2.token.refresh_token, "refresh-token");
+        assert_eq!(auth.aws_v4.access_key_id, "AKIAEXAMPLE");
+        assert_eq!(auth.aws_v4.secret_access_key, "aws-secret");
+        assert_eq!(auth.aws_v4.session_token, "aws-session");
+        assert_eq!(auth.aws_v4.region, "us-east-1");
+        assert_eq!(auth.aws_v4.service, "execute-api");
+        assert_eq!(auth.aws_v4.profile_name, "dev");
+    }
+
+    #[test]
+    fn oauth2_and_aws_typing_coalesces_and_pastes_stand_alone() {
+        let (_dir, mut state) = app();
+        let edit = |text: &str| RequestMsg::OAuth2FieldChanged(OAuth2Field::ClientId, text.into());
+        send(&mut state, edit("a"));
+        send(&mut state, edit("ab"));
+        assert_eq!(state.tabs.active_tab().undo.len(), 1, "same field coalesces");
+        send(&mut state, RequestMsg::Pasted(Box::new(edit("abc"))));
+        assert_eq!(state.tabs.active_tab().undo.len(), 2, "a paste is its own step");
+        send(&mut state, RequestMsg::AwsV4FieldChanged(AwsV4Field::Region, "eu".into()));
+        assert_eq!(state.tabs.active_tab().undo.len(), 3);
+
+        send(&mut state, RequestMsg::Undo);
+        assert_eq!(state.tabs.active_tab().aws_region, "");
+        send(&mut state, RequestMsg::Undo);
+        assert_eq!(state.tabs.active_tab().oauth2_client_id, "ab");
+        send(&mut state, RequestMsg::Undo);
+        assert_eq!(state.tabs.active_tab().oauth2_client_id, "");
+    }
+
+    #[test]
+    fn oauth2_extra_params_undo_in_steps_and_preserve_disabled_rows() {
+        let (_dir, mut state) = app();
+        state.tabs.active_tab_mut().auth_type = AuthType::OAuth2;
+        send(
+            &mut state,
+            RequestMsg::OAuth2ExtraParams(Extra::Appended(KvField::Key, "aud".into())),
+        );
+        let id = state.tabs.active_tab().oauth2_extra_params[0].id.clone();
+        send(
+            &mut state,
+            RequestMsg::OAuth2ExtraParams(Extra::KeyChanged(id.clone(), "audience".into())),
+        );
+        assert_eq!(state.tabs.active_tab().undo.len(), 1, "row and typing one step");
+        send(
+            &mut state,
+            RequestMsg::OAuth2ExtraParams(Extra::ValueChanged(id.clone(), "storefront".into())),
+        );
+        send(
+            &mut state,
+            RequestMsg::OAuth2ExtraParams(Extra::Toggled(id.clone())),
+        );
+        assert_eq!(state.tabs.active_tab().undo.len(), 3);
+
+        let tab = state.tabs.active_tab();
+        assert_eq!(tab.oauth2_extra_params.len(), 1);
+        let row = &tab.oauth2_extra_params[0];
+        assert_eq!((row.key.as_str(), row.value.as_str(), row.enabled), ("audience", "storefront", false));
+        assert_eq!(tab.to_request().auth.oauth2.extra_params.len(), 1, "disabled rows stay stored");
+        let resolved = tab.to_request().resolve(None).auth;
+        let Auth::OAuth2(oauth) = resolved else { panic!("oauth2 auth") };
+        assert!(oauth.extra_params.is_empty(), "disabled rows do not reach resolution");
+
+        send(&mut state, RequestMsg::Undo);
+        assert!(state.tabs.active_tab().oauth2_extra_params[0].enabled);
+        send(&mut state, RequestMsg::Undo);
+        let row = &state.tabs.active_tab().oauth2_extra_params[0];
+        assert_eq!((row.key.as_str(), row.value.as_str()), ("audience", ""));
+        send(&mut state, RequestMsg::Undo);
+        assert!(state.tabs.active_tab().oauth2_extra_params.is_empty());
+
+        send(
+            &mut state,
+            RequestMsg::OAuth2ExtraParams(Extra::Appended(KvField::Key, "audience".into())),
+        );
+        let id = state.tabs.active_tab().oauth2_extra_params[0].id.clone();
+        send(
+            &mut state,
+            RequestMsg::OAuth2ExtraParams(Extra::Removed(id.clone())),
+        );
+        assert!(state.tabs.active_tab().oauth2_extra_params.is_empty());
+        send(&mut state, RequestMsg::Undo);
+        assert_eq!(state.tabs.active_tab().oauth2_extra_params.len(), 1, "undo brings the row back");
+    }
+
+    #[test]
+    fn clearing_the_oauth2_cache_is_undoable() {
+        let (_dir, mut state) = app();
+        {
+            let tab = state.tabs.active_tab_mut();
+            tab.oauth2_access_token = "tok".into();
+            tab.oauth2_refresh_token = "refresh".into();
+            tab.oauth2_expires_at = 42;
+        }
+        send(&mut state, RequestMsg::OAuth2ClearCache);
+        {
+            let tab = state.tabs.active_tab();
+            assert_eq!(
+                (tab.oauth2_access_token.as_str(), tab.oauth2_refresh_token.as_str(), tab.oauth2_expires_at),
+                ("", "", 0)
+            );
+            assert!(tab.modified);
+        }
+        assert_eq!(
+            state.status_message.as_deref(),
+            Some("OAuth 2.0 token cache cleared")
+        );
+        send(&mut state, RequestMsg::Undo);
+        let tab = state.tabs.active_tab();
+        assert_eq!(
+            (tab.oauth2_access_token.as_str(), tab.oauth2_refresh_token.as_str(), tab.oauth2_expires_at),
+            ("tok", "refresh", 42)
+        );
+
+        send(&mut state, RequestMsg::OAuth2ClearCache);
+        let undo_len = state.tabs.active_tab().undo.len();
+        send(&mut state, RequestMsg::OAuth2ClearCache);
+        assert_eq!(state.tabs.active_tab().undo.len(), undo_len, "clearing an empty cache changes nothing");
     }
 }

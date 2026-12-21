@@ -1,0 +1,71 @@
+--- json ---
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class Main {
+    public static void main(String[] args) throws Exception {
+        HttpClient client = HttpClient.newHttpClient();
+        HttpRequest request = HttpRequest.newBuilder()
+            .uri(URI.create("https://api.example.com/v1/items?tag=a%20b"))
+            .header("Authorization", "Bearer secret-token")
+            .header("Content-Type", "application/json")
+            .header("X-Trace", "abc123")
+            .method("POST", HttpRequest.BodyPublishers.ofString("{\"name\":\"Rustman\"}"))
+            .build();
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        System.out.println(response.statusCode());
+        System.out.println(response.body());
+    }
+}
+--- urlencoded ---
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class Main {
+    public static void main(String[] args) throws Exception {
+        HttpClient client = HttpClient.newHttpClient();
+        HttpRequest request = HttpRequest.newBuilder()
+            .uri(URI.create("https://api.example.com/login"))
+            .header("X-Trace", "abc123")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .method("POST", HttpRequest.BodyPublishers.ofString("user=rustman&note=a+b%26c"))
+            .build();
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        System.out.println(response.statusCode());
+        System.out.println(response.body());
+    }
+}
+--- multipart ---
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+public class Main {
+    public static void main(String[] args) throws Exception {
+        HttpClient client = HttpClient.newHttpClient();
+        ByteArrayOutputStream form = new ByteArrayOutputStream();
+        form.write("------RustmanBoundary\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nrustman\r\n".getBytes(StandardCharsets.UTF_8));
+        form.write("------RustmanBoundary\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"avatar.png\"\r\nContent-Type: image/png\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+        form.write(Files.readAllBytes(Path.of("avatar.png")));
+        form.write("\r\n".getBytes(StandardCharsets.UTF_8));
+        form.write("------RustmanBoundary--\r\n".getBytes(StandardCharsets.UTF_8));
+        HttpRequest request = HttpRequest.newBuilder()
+            .uri(URI.create("https://api.example.com/upload"))
+            .header("X-Trace", "abc123")
+            .header("Content-Type", "multipart/form-data; boundary=----RustmanBoundary")
+            .method("POST", HttpRequest.BodyPublishers.ofByteArray(form.toByteArray()))
+            .build();
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        System.out.println(response.statusCode());
+        System.out.println(response.body());
+    }
+}

@@ -7,11 +7,15 @@ pub enum Message {
     Request(RequestMsg),
     Response(ResponseMsg),
     WebSocket(WsMsg),
+    Sse(SseMsg),
     Palette(PaletteMsg),
     SaveDialog(SaveDialogMsg),
     Git(GitMsg),
     Import(ImportMsg),
     App(AppMsg),
+    Collection(CollectionMsg),
+    Example(ExampleMsg),
+    Runner(RunnerMsg),
     Settings(SettingsMsg),
     Layout(LayoutMsg),
     Window(WindowMsg),
@@ -30,6 +34,7 @@ pub enum Message {
 pub enum FolderDialogMsg {
     Opened,
     NameChanged(String),
+    TagsChanged(String),
     /// A collection or folder id.
     ParentSelected(String),
     NewCollectionToggled,
@@ -111,8 +116,130 @@ pub enum SidebarMsg {
     /// Environment id, row id, then the new text.
     EnvironmentVarKeyChanged(String, String, String),
     EnvironmentVarValueChanged(String, String, String),
+    EnvironmentVarToggled(String, String),
+    EnvironmentVarKindChanged(String, String, crate::domain::environment::VariableKind),
+    EnvironmentVarSecretToggled(String, String),
+    /// Environment id, row id, then the new description.
+    EnvironmentVarDescriptionChanged(String, String, String),
     EnvironmentVarRemoved(String, String),
+    /// Environment id and the new colour (`None` clears it).
+    EnvironmentColorChanged(String, Option<String>),
+    /// Environment id and its new parent (`None` clears it).
+    EnvironmentParentChanged(String, Option<String>),
+    /// Open the variables editor for a collection or folder.
+    VariablesOpened(VariablesTarget),
+    VariablesDialog(VariablesDialogMsg),
+    /// Open the auth editor for a folder.
+    FolderAuthOpened(String),
+    FolderAuthDialog(FolderAuthDialogMsg),
     ToggleCollapsed,
+}
+
+/// Which collection, folder or workspace scope a variables dialog edits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VariablesTarget {
+    Collection(String),
+    Folder(String),
+    Global,
+}
+
+
+/// A text field of the OAuth 2.0 auth form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OAuth2Field {
+    AuthorizationUrl,
+    AccessTokenUrl,
+    RefreshTokenUrl,
+    ClientId,
+    ClientSecret,
+    Scope,
+    Username,
+    Password,
+    RedirectUri,
+    TokenId,
+    TokenPrefix,
+    TokenParam,
+    AccessToken,
+    RefreshToken,
+}
+
+/// A text field of the AWS SigV4 auth form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AwsV4Field {
+    AccessKeyId,
+    SecretAccessKey,
+    SessionToken,
+    Region,
+    Service,
+    ProfileName,
+}
+
+/// One edit to an OAuth 2.0 extra-params row.
+#[derive(Debug, Clone)]
+pub enum OAuth2ExtraParamAction {
+    Toggled(String),
+    KeyChanged(String, String),
+    ValueChanged(String, String),
+    Removed(String),
+    Appended(KvField, String),
+}
+
+/// Which OAuth 2.0 auth a fetched token came back for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OAuth2TokenTarget {
+    Request(String),
+    Collection(String),
+    Folder(String),
+}
+
+/// Messages from the folder auth dialog.
+#[derive(Debug, Clone)]
+pub enum FolderAuthDialogMsg {
+    AuthTypeChanged(String),
+    BearerTokenChanged(String),
+    BasicUserChanged(String),
+    BasicPassChanged(String),
+    ApiKeyNameChanged(String),
+    ApiKeyValueChanged(String),
+    ApiKeyLocationChanged(String),
+    CookieStringChanged(String),
+    JwtSecretChanged(String),
+    JwtSubjectChanged(String),
+    WsseUsernameChanged(String),
+    WssePasswordChanged(String),
+    DigestUsernameChanged(String),
+    DigestPasswordChanged(String),
+    NtlmUsernameChanged(String),
+    NtlmPasswordChanged(String),
+    NtlmDomainChanged(String),
+    OAuth2GrantChanged(String),
+    OAuth2FieldChanged(OAuth2Field, String),
+    OAuth2PlacementChanged(String),
+    OAuth2AutoFetchToggled,
+    OAuth2AutoRefreshToggled,
+    OAuth2ExtraParams(OAuth2ExtraParamAction),
+    OAuth2FetchToken,
+    OAuth2ClearCache,
+    AwsV4FieldChanged(AwsV4Field, String),
+    TagsChanged(String),
+    PreRequestEdited(iced::widget::text_editor::Action),
+    PostResponseEdited(iced::widget::text_editor::Action),
+    TestsEdited(iced::widget::text_editor::Action),
+    Closed,
+}
+
+/// Messages from the collection/folder variables dialog.
+#[derive(Debug, Clone)]
+pub enum VariablesDialogMsg {
+    Added,
+    Removed(String),
+    Toggled(String),
+    KeyChanged(String, String),
+    ValueChanged(String, String),
+    KindChanged(String, crate::domain::environment::VariableKind),
+    SecretToggled(String),
+    DescriptionChanged(String, String),
+    Closed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +248,107 @@ pub enum SidebarPanel {
     History,
     Environments,
     Git,
+}
+
+// ── Collection page ───────────────────────────────────────────────────────────
+
+/// Messages from the dedicated (non-modal) collection settings page.
+#[derive(Debug, Clone)]
+pub enum CollectionMsg {
+    TabSelected(crate::state::collection_page::CollectionTab),
+    SettingsTabSelected(crate::state::collection_page::CollectionSettingsTab),
+    TagsChanged(String),
+    Saved,
+    Closed,
+    // Headers
+    HeaderToggled(String),
+    HeaderKeyChanged(String, String),
+    HeaderValueChanged(String, String),
+    HeaderRemoved(String),
+    /// Typing into the headers table's placeholder row adds a row.
+    HeaderAppended(KvField, String),
+    HeadersBulkToggle,
+    HeadersBulkEdited(iced::widget::text_editor::Action),
+    // Vars (pre-request collection variables and post-response variables)
+    VarAdded(crate::state::collection_page::CollectionVarsPart),
+    VarRemoved(crate::state::collection_page::CollectionVarsPart, String),
+    VarToggled(crate::state::collection_page::CollectionVarsPart, String),
+    VarKeyChanged(crate::state::collection_page::CollectionVarsPart, String, String),
+    VarValueChanged(crate::state::collection_page::CollectionVarsPart, String, String),
+    VarKindChanged(
+        crate::state::collection_page::CollectionVarsPart,
+        String,
+        crate::domain::environment::VariableKind,
+    ),
+    VarSecretToggled(crate::state::collection_page::CollectionVarsPart, String),
+    VarDescriptionChanged(crate::state::collection_page::CollectionVarsPart, String, String),
+    // Auth
+    AuthTypeChanged(String),
+    BearerTokenChanged(String),
+    BasicUserChanged(String),
+    BasicPassChanged(String),
+    ApiKeyNameChanged(String),
+    ApiKeyValueChanged(String),
+    ApiKeyLocationChanged(String),
+    CookieStringChanged(String),
+    JwtSecretChanged(String),
+    JwtSubjectChanged(String),
+    WsseUsernameChanged(String),
+    WssePasswordChanged(String),
+    DigestUsernameChanged(String),
+    DigestPasswordChanged(String),
+    NtlmUsernameChanged(String),
+    NtlmPasswordChanged(String),
+    NtlmDomainChanged(String),
+    OAuth2GrantChanged(String),
+    OAuth2FieldChanged(OAuth2Field, String),
+    OAuth2PlacementChanged(String),
+    OAuth2AutoFetchToggled,
+    OAuth2AutoRefreshToggled,
+    OAuth2ExtraParams(OAuth2ExtraParamAction),
+    OAuth2FetchToken,
+    OAuth2ClearCache,
+    AwsV4FieldChanged(AwsV4Field, String),
+    // Script and Tests editors
+    PreRequestEdited(iced::widget::text_editor::Action),
+    PostResponseEdited(iced::widget::text_editor::Action),
+    TestsEdited(iced::widget::text_editor::Action),
+    ScriptFlowChanged(crate::domain::collection::ScriptFlow),
+    // Protobuf
+    ProtoFileAdded,
+    ProtoFileChanged(usize, String),
+    ProtoFileRemoved(usize),
+    ImportPathAdded,
+    ImportPathChanged(usize, String),
+    ImportPathToggled(usize),
+    ImportPathRemoved(usize),
+    // Settings → Presets
+    PresetRequestTypeChanged(crate::domain::collection::PresetRequestType),
+    PresetRequestUrlChanged(String),
+    PresetEnvironmentChanged(Option<String>),
+    EnvFileChanged(String),
+    // Settings → Proxy
+    ProxyModeChanged(crate::domain::collection::ProxyMode),
+    ProxyProtocolChanged(String),
+    ProxyHostnameChanged(String),
+    ProxyPortChanged(String),
+    ProxyAuthToggled,
+    ProxyUsernameChanged(String),
+    ProxyPasswordChanged(String),
+    ProxyBypassChanged(String),
+    // Settings → Client certificates
+    CertAdded,
+    CertRemoved(usize),
+    CertDomainChanged(usize, String),
+    CertTypeChanged(usize, crate::domain::collection::ClientCertificateType),
+    CertFilePathChanged(usize, String),
+    CertKeyFilePathChanged(usize, String),
+    CertPfxFilePathChanged(usize, String),
+    CertPassphraseChanged(usize, String),
+    CertDisabledToggled(usize),
+    // Settings → Protocols
+    HttpVersionChanged(crate::domain::collection::HttpVersionMode),
+    GraphqlVersionChanged(crate::domain::collection::HttpVersionMode),
 }
 
 // ── Request ───────────────────────────────────────────────────────────────────
@@ -217,6 +445,22 @@ pub enum RequestMsg {
     JwtSecretChanged(String),
     JwtSubjectChanged(String),
     JwtAlgoChanged(String),
+    WsseUsernameChanged(String),
+    WssePasswordChanged(String),
+    DigestUsernameChanged(String),
+    DigestPasswordChanged(String),
+    NtlmUsernameChanged(String),
+    NtlmPasswordChanged(String),
+    NtlmDomainChanged(String),
+    OAuth2GrantChanged(String),
+    OAuth2FieldChanged(OAuth2Field, String),
+    OAuth2PlacementChanged(String),
+    OAuth2AutoFetchToggled,
+    OAuth2AutoRefreshToggled,
+    OAuth2ExtraParams(OAuth2ExtraParamAction),
+    OAuth2FetchToken,
+    OAuth2ClearCache,
+    AwsV4FieldChanged(AwsV4Field, String),
     // Form file upload
     FormFieldTypeToggled(String),
     FormFieldPickFile(String),
@@ -232,7 +476,49 @@ pub enum RequestMsg {
     },
     // Scripts
     PreRequestScriptEdited(iced_code_editor::Message),
+    PostResponseScriptEdited(iced_code_editor::Message),
     TestScriptEdited(iced_code_editor::Message),
+    // Request-scope variables
+    VarAdded,
+    VarRemoved(String),
+    VarToggled(String),
+    VarKeyChanged(String, String),
+    VarValueChanged(String, String),
+    VarKindChanged(String, crate::domain::environment::VariableKind),
+    VarSecretToggled(String),
+    /// Row id, then the new description.
+    VarDescriptionChanged(String, String),
+    // Variable completion popup
+    /// Alt+Space: open the completion popup for the field last typed in.
+    CompletionRequested,
+    /// Move the highlighted completion entry by this many rows.
+    CompletionMoved(i32),
+    /// Insert the highlighted completion entry.
+    CompletionAcceptedSelected,
+    /// Dismiss the completion popup without inserting anything.
+    CompletionDismissed,
+    /// Insert `{{name}}` at the open placeholder (or at the end).
+    CompletionAccepted(String),
+    /// Pointer moved over the URL bar, at this x offset inside the bar.
+    /// `None` means the pointer is below the bar (over the preview row):
+    /// keep the hovered variable so its control stays reachable.
+    UrlHovered(Option<f32>),
+    /// Pointer left the URL bar and its hover preview.
+    UrlHoverExited,
+    /// Open the "create variable" menu for this unresolved `{{name}}`.
+    VariableMenuOpened(String),
+    // Undefined-variable chip
+    /// Create the variable in one of the scopes from the undefined-chip menu.
+    VariableCreated {
+        name: String,
+        scope: VariableScopeChoice,
+    },
+    // Settings (per-request)
+    TimeoutChanged(String),
+    FollowRedirectsToggled,
+    TagsChanged(String),
+    MaxRedirectsChanged(String),
+    EncodeUrlToggled,
     // WebSocket
     WsConnect,
     WsDisconnect,
@@ -288,10 +574,13 @@ pub enum RequestMsg {
         file: Option<(String, Result<Vec<u8>, String>)>,
     },
     ExportCurl,
-    /// The cURL dialog's "keep {{variables}}" toggle.
-    CurlKeepVariablesToggled,
-    CloseCurlModal,
-    CopyCurlToClipboard,
+    /// Open the code generator with the last chosen language.
+    OpenCodeGenerator,
+    CodegenTargetChanged(crate::services::codegen::Target),
+    /// The code dialog's "keep {{variables}}" toggle.
+    CodegenKeepVariablesToggled,
+    CloseCodegenModal,
+    CopyCodegenToClipboard,
     FormatBody,
     ToggleBodyIndentStyle,
     CommentToggle,
@@ -308,9 +597,59 @@ pub enum RequestTab {
     Headers,
     Body,
     Auth,
+    Vars,
     Scripts,
     Settings,
     WebSocket,
+}
+
+/// Where an undefined variable can be created from the URL bar's chip menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VariableScopeChoice {
+    Request,
+    Collection,
+    Environment,
+    Global,
+}
+
+// ── Response examples ─────────────────────────────────────────────────────────
+
+/// Messages for response examples: saving the current response, creating one
+/// by hand, opening the read-only view, trying it and deleting it.
+#[derive(Debug, Clone)]
+pub enum ExampleMsg {
+    SaveNameChanged(String),
+    SaveConfirmed,
+    SaveClosed,
+    CreateOpened {
+        collection_id: String,
+        request_id: String,
+    },
+    CreateNameChanged(String),
+    CreateStatusChanged(String),
+    CreateStatusTextChanged(String),
+    CreateHeadersEdited(iced::widget::text_editor::Action),
+    CreateBodyEdited(iced::widget::text_editor::Action),
+    CreateConfirmed,
+    CreateClosed,
+    Opened {
+        collection_id: String,
+        request_id: String,
+        example_id: String,
+    },
+    Closed,
+    Try,
+    /// Open an example and immediately send it in a new unlinked tab.
+    TryRequested {
+        collection_id: String,
+        request_id: String,
+        example_id: String,
+    },
+    Delete {
+        collection_id: String,
+        request_id: String,
+        example_id: String,
+    },
 }
 
 // ── Response ──────────────────────────────────────────────────────────────────
@@ -318,6 +657,8 @@ pub enum RequestTab {
 #[derive(Debug, Clone)]
 pub enum ResponseMsg {
     TabSelected(ResponseTab),
+    /// Open the "Save response" name dialog for the active tab.
+    SaveExample,
     CopyBody,
     /// Save the raw bytes of the current binary response to a file.
     SaveBody,
@@ -372,6 +713,8 @@ pub enum MenuId {
     HeaderSuggestions(usize),
     /// Settings → Appearance → Interface zoom.
     SettingsZoom,
+    /// The creation menu of an undefined variable.
+    UndefinedVariable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
@@ -392,10 +735,12 @@ pub enum WsMsg {
     TextFrame {
         tab_id: String,
         text: String,
+        truncated: bool,
     },
     BinaryFrame {
         tab_id: String,
-        data: Vec<u8>,
+        len: usize,
+        head: Vec<u8>,
     },
     Disconnected {
         tab_id: String,
@@ -407,6 +752,29 @@ pub enum WsMsg {
     Handshake {
         tab_id: String,
         sender: mpsc::Sender<String>,
+    },
+}
+
+// ── Server-Sent Events ────────────────────────────────────────────────────────
+
+/// Events from a tab's live SSE response stream. Each carries the tab it
+/// belongs to and the request generation that opened it, so a stream from a
+/// background tab or an earlier send never touches another response.
+#[derive(Debug, Clone)]
+pub enum SseMsg {
+    Event {
+        tab_id: String,
+        generation: u64,
+        event: crate::services::http::SseEvent,
+    },
+    Error {
+        tab_id: String,
+        generation: u64,
+        error: String,
+    },
+    Closed {
+        tab_id: String,
+        generation: u64,
     },
 }
 
@@ -574,14 +942,22 @@ pub enum ClashChoice {
 
 #[derive(Debug, Clone)]
 pub enum ImportMsg {
-    /// Pick a collection file (Postman, OpenAPI, HTTPie or Rustman) to import.
+    /// Pick a collection file (Postman, Bruno, OpenAPI, OpenCollection, HAR,
+    /// Insomnia, WSDL, HTTPie or Rustman) to import.
     ImportCollectionFile,
+    /// Pick a Bruno project folder to import.
+    ImportCollectionFolder,
     OpenExportDialog(String),
     CloseExportDialog,
     /// The Export dialog's "Include secrets" switch.
     ExportIncludeSecretsToggled,
     ExportCollection(String),
     ExportCollectionJson(String),
+    ExportCollectionOpenApi(String),
+    ExportCollectionOpenCollection(String),
+    ExportCollectionHar(String),
+    /// Export one collection as standalone HTML documentation.
+    ExportDocs(String),
     ExportAllCollections,
     CollectionsImported(crate::services::import::ImportOutcome),
     /// Start card: fill in the sample request and send it.
@@ -622,6 +998,47 @@ pub enum RefreshMsg {
     Closed,
 }
 
+// ── Collection runner ─────────────────────────────────────────────────────────
+
+/// The collection runner dialog and its background run.
+#[derive(Debug, Clone)]
+pub enum RunnerMsg {
+    /// Open the runner on the active tab's collection, or the first one.
+    Open,
+    /// Open the runner on a specific collection (the tree row's menu).
+    OpenCollection(String),
+    /// Close the dialog, or stop the running collection first.
+    Closed,
+    CollectionChanged(String),
+    RequestToggled(String),
+    /// `None` selects "No environment".
+    EnvironmentChanged(Option<String>),
+    IterationsChanged(String),
+    PickDataFile,
+    /// `None` when the file picker was cancelled.
+    DataFilePicked(Option<Result<(std::path::PathBuf, Vec<rustman_core::runner::DataRow>), String>>),
+    DataFileCleared,
+    TagsChanged(String),
+    ExcludeTagsChanged(String),
+    ParallelToggled,
+    ConcurrencyChanged(String),
+    Run,
+    Pause,
+    Resume,
+    Stop,
+    Progress {
+        generation: u64,
+        outcome: Box<rustman_core::runner::RequestOutcome>,
+    },
+    Finished {
+        generation: u64,
+        outcome: Result<crate::state::runner::RunnerFinished, String>,
+    },
+    OutcomeSelected(usize),
+    SaveReport(crate::state::runner::ReportFormat),
+    ReportSaved(Result<String, String>),
+}
+
 // ── App-level ─────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
@@ -658,6 +1075,13 @@ pub enum AppMsg {
     HttpResponse {
         generation: u64,
         result: Box<HttpResult>,
+    },
+    /// Headers of a `text/event-stream` response arrived; events follow over
+    /// `Message::Sse`.
+    SseOpened {
+        generation: u64,
+        tab_id: String,
+        response: Box<crate::domain::response::HttpResponse>,
     },
     /// Open a URL or a folder in the system's default app.
     OpenUrl(String),
@@ -708,6 +1132,13 @@ pub enum AppMsg {
     StoreFailed(String),
     /// Saving tab `tab_id` as a request failed once it reached the database.
     RequestSaveFailed { tab_id: String, error: String },
+    /// Reveal (or mask again) the secret variable with this id.
+    VariableRevealToggled(String),
+    /// A manual "Get Access Token" request finished.
+    OAuth2TokenFetched {
+        target: OAuth2TokenTarget,
+        result: Result<rustman_core::domain::model::OAuth2Token, String>,
+    },
     Noop,
 }
 
@@ -734,6 +1165,15 @@ pub enum SettingsMsg {
     GlobalTestScriptEdited(iced::widget::text_editor::Action),
     /// Toggle one of the TLS/connection workarounds (issue #40).
     TlsOptionToggled(TlsOption),
+    /// Global proxy (Settings → Network & TLS).
+    ProxyModeChanged(crate::domain::proxy::GlobalProxyMode),
+    ProxyProtocolChanged(String),
+    ProxyHostnameChanged(String),
+    ProxyPortChanged(String),
+    ProxyAuthToggled,
+    ProxyUsernameChanged(String),
+    ProxyPasswordChanged(String),
+    ProxyBypassChanged(String),
     /// Three taps on the About footer reveal the creator card.
     CreatorTapped,
     #[cfg(feature = "self-update")]

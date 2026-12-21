@@ -89,14 +89,13 @@ pub fn insert_collection(state: &mut AppState, imported: ImportedCollection) {
     changes.push(Change::PutCollection(col.clone()));
     changes.push(Change::DeleteRequestsIn { collection_id: col.id.clone() });
     changes.extend(old_group_ids.iter().chain(&moved).map(|id| Change::DeleteGroup { id: id.clone() }));
-    changes.extend(groups.iter().cloned().map(Change::AddGroup));
+    changes.extend(groups.iter().cloned().map(|group| Change::AddGroup(Box::new(group))));
     changes.extend(requests.iter().map(|r| Change::PutRequest(Box::new(r.clone()))));
     state.write(changes);
 
     if exists {
         if let Some(existing) = state.collections.iter_mut().find(|c| c.id == col.id) {
-            existing.name = col.name.clone();
-            existing.source.clone_from(&col.source);
+            *existing = col.clone();
         }
     } else {
         state.collections.push(col.clone());
@@ -464,20 +463,29 @@ mod drop_tests {
 
     fn col(id: &str) -> Collection {
         Collection {
+            description: String::new(),
             id: id.to_owned(),
             name: id.to_owned(),
             created_at: 0,
             source: None,
+            variables: Vec::new(),
+            settings: None,
+            tags: Vec::new(),
         }
     }
 
     fn group(id: &str, parent: &str, parent_is_collection: bool, order: i64) -> Group {
         Group {
+            description: String::new(),
             id: id.to_owned(),
             parent_id: parent.to_owned(),
             parent_is_collection,
             name: id.to_owned(),
             sort_order: order,
+            variables: Vec::new(),
+            auth: None,
+            tags: Vec::new(),
+            scripts: Default::default(),
         }
     }
 

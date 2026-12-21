@@ -10,9 +10,6 @@ use reqwest::{Method, StatusCode, Url};
 use crate::error::SendError;
 use crate::response::ACCEPTED_ENCODINGS;
 
-/// Redirects followed before giving up, as browsers and curl do.
-pub(crate) const MAX_REDIRECTS: usize = 10;
-
 /// Where `response` redirects to, if it is a redirect with a usable
 /// `Location`.
 pub(crate) fn target(response: &reqwest::Response) -> Option<Url> {

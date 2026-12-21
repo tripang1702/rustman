@@ -3096,6 +3096,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "md-5"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
+dependencies = [
+ "cfg-if",
+ "digest 0.10.7",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4877,20 +4887,24 @@ name = "rustman-core"
 version = "0.4.1"
 dependencies = [
  "base64 0.23.0",
+ "futures-util",
+ "hex",
  "hmac",
  "serde",
  "serde_json",
+ "sha1",
  "sha2 0.11.0",
  "uuid",
 ]
 
 [[package]]
 name = "rustman-engine"
-version = "0.1.1"
-source = "git+https://github.com/rust-man-org/rustman-engine?tag=v0.1.1#2f481d70fe34afeff3ecde3c7a855b4e13b57698"
+version = "0.3.0"
+source = "git+https://github.com/tripang1702/rustman-engine?tag=v0.3.0#d284cc93ca3f626213f5bb5688eb52b38b9d2212"
 dependencies = [
  "aes-gcm",
  "base64 0.23.0",
+ "regex",
  "serde_json",
  "sha2 0.10.9",
 ]
@@ -4901,6 +4915,7 @@ version = "0.4.1"
 dependencies = [
  "base64 0.23.0",
  "log",
+ "roxmltree",
  "rustman-core",
  "rustman-testkit",
  "serde",
@@ -4929,15 +4944,21 @@ dependencies = [
  "async-compression",
  "base64 0.23.0",
  "futures-util",
+ "hex",
+ "hmac",
  "http",
  "log",
+ "md-5",
  "reqwest",
  "rustls",
  "rustman-core",
+ "serde_json",
+ "sha2 0.11.0",
  "thiserror 2.0.18",
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
+ "uuid",
 ]
 
 [[package]]

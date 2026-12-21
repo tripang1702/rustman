@@ -1,9 +1,11 @@
 use iced::Task;
-use rustman_core::script::run_tests;
+use rustman_core::script::{ScopedScripts, run_response_chain};
 use rustman_core::store::HistoryStore;
 
 use crate::app::AppState;
-use crate::app::scripting::{Engine, save_env_changes};
+use crate::app::scripting::{
+    Engine, RequestScripts, save_collection_changes, save_env_changes,
+};
 use crate::app::session::{AUTOSAVE_PAUSE, persist_session, save_before_exit};
 use crate::domain::collection::SavedRequest;
 use crate::domain::history::HistoryEntry;
@@ -55,6 +57,7 @@ pub(super) fn focus_url_bar(state: &mut AppState) -> Task<Message> {
     tab.body_editor.lose_focus();
     tab.graphql_variables_editor.lose_focus();
     tab.pre_request_editor.lose_focus();
+    tab.post_response_editor.lose_focus();
     tab.test_editor.lose_focus();
     tab.response_editor.lose_focus();
     iced::widget::operation::focus(crate::ui::request::url_bar::URL_EDITOR_ID)
@@ -72,8 +75,28 @@ fn nothing_left_to_write(state: &AppState) -> bool {
 
 pub(super) fn handle(state: &mut AppState, msg: AppMsg) -> Task<Message> {
     match msg {
+        AppMsg::SseOpened {
+            generation,
+            tab_id,
+            response,
+        } => {
+            let timeout_ms = u64::try_from(state.request_timeout().as_millis()).unwrap_or(u64::MAX);
+            let Some(tab) = state.tabs.get_mut(&tab_id) else {
+                return Task::none();
+            };
+            if !tab.jobs.is_current(JobKind::Request, generation)
+                || tab.sse.generation != generation
+            {
+                return Task::none();
+            }
+            tab.jobs.cancel(JobKind::Parse);
+            tab.sse.active = true;
+            tab.is_loading = true;
+            tab.start_sse_response(*response, timeout_ms);
+            return Task::none();
+        }
         AppMsg::HttpResponse { generation, result } => {
-            let HttpResult { tab_id, env_id, request, response } = *result;
+            let HttpResult { tab_id, env_id, request, runtime_vars, response } = *result;
             let timeout_ms = u64::try_from(state.request_timeout().as_millis()).unwrap_or(u64::MAX);
             let Some(tab) = state.tabs.get_mut(&tab_id) else {
                 return Task::none();
@@ -81,6 +104,7 @@ pub(super) fn handle(state: &mut AppState, msg: AppMsg) -> Task<Message> {
             if !tab.jobs.is_current(JobKind::Request, generation) {
                 return Task::none();
             }
+            tab.sse.stop();
             tab.is_loading = false;
             tab.viewer_processing = true;
             let (status, duration_ms) = (response.status, response.duration_ms);
@@ -88,12 +112,31 @@ pub(super) fn handle(state: &mut AppState, msg: AppMsg) -> Task<Message> {
             tab.set_response(response, timeout_ms);
 
             let global_test_script = state.global_test_editor.text();
+            let script_chain = RequestScripts::load(state, &request);
+            let folders = script_chain.folder_scripts();
+            let chain = script_chain.chain(&folders, &[]);
+            let mut scope = state.scope_for(&request, state.environments.iter().find(|e| Some(&e.id) == env_id.as_ref()));
+            for (name, value) in &runtime_vars {
+                scope.set_runtime_var(name, value);
+            }
             let env = state.environments.iter_mut().find(|e| Some(&e.id) == env_id.as_ref());
             let Some(response) = state.tabs.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.response.as_ref()) else {
                 return Task::none();
             };
-            let scripts = run_tests(&Engine, &global_test_script, &request, response, env);
+            let ScopedScripts {
+                outcome: scripts,
+                ..
+            } = run_response_chain(
+                &Engine,
+                &global_test_script,
+                &chain,
+                &request,
+                response,
+                &scope,
+                env,
+            );
             save_env_changes(state, env_id.as_deref(), &scripts);
+            save_collection_changes(state, request.collection_id.as_str(), &scripts);
 
             // What was sent, under an id of its own: the tab's id would make
             // every entry from one tab reopen that tab.
@@ -222,6 +265,8 @@ pub(super) fn handle(state: &mut AppState, msg: AppMsg) -> Task<Message> {
                 }
         }
         AppMsg::WindowCloseRequested(id) => {
+            // Don't let an in-flight collection run hold the runtime open.
+            state.runner.cancel();
             save_before_exit(state);
             if state.git.jobs.is_busy() && state.git.close_when_idle.replace(id).is_none() {
                 state.status_message = Some("Closing once git is done; close again to quit now".to_owned());
@@ -281,8 +326,65 @@ pub(super) fn handle(state: &mut AppState, msg: AppMsg) -> Task<Message> {
         }
         AppMsg::MenuToggled(menu) => {
             state.chrome.open_menu = (state.chrome.open_menu != Some(menu)).then_some(menu);
+            if state.chrome.open_menu != Some(crate::message::MenuId::UndefinedVariable) {
+                state.chrome.variable_menu_name = None;
+            }
         }
-        AppMsg::MenuDismissed => state.chrome.open_menu = None,
+        AppMsg::MenuDismissed => {
+            state.chrome.open_menu = None;
+            state.chrome.variable_menu_name = None;
+            state.chrome.url_hover_x = None;
+        }
+        AppMsg::VariableRevealToggled(id) => {
+            if !state.chrome.revealed_variables.remove(&id) {
+                state.chrome.revealed_variables.insert(id);
+            }
+        }
+        AppMsg::OAuth2TokenFetched { target, result } => match result {
+            Ok(token) => {
+                let applied = match target {
+                    crate::message::OAuth2TokenTarget::Request(tab_id) => {
+                        if let Some(tab) = state.tabs.get_mut(&tab_id) {
+                            tab.oauth2_access_token = token.access_token;
+                            if !token.refresh_token.is_empty() {
+                                tab.oauth2_refresh_token = token.refresh_token;
+                            }
+                            tab.oauth2_expires_at = token.expires_at;
+                            tab.modified = true;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    crate::message::OAuth2TokenTarget::Collection(id) => {
+                        if let Some(page) = state.collection_page.as_mut()
+                            && page.collection_id == id
+                        {
+                            crate::app::oauth2::store_oauth2_token(&mut page.draft.auth, token);
+                            page.dirty = true;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    crate::message::OAuth2TokenTarget::Folder(id) => {
+                        if let Some(dialog) = state.sidebar.folder_auth_dialog.as_mut()
+                            && dialog.id == id
+                        {
+                            crate::app::oauth2::store_oauth2_token(&mut dialog.auth, token);
+                            super::sidebar::folder_auth::persist(state);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if applied {
+                    state.status_message = Some("OAuth 2.0 access token fetched".to_owned());
+                }
+            }
+            Err(error) => state.status_message = Some(error),
+        },
         AppMsg::TabStripScrolled { offset, viewport, content } => {
             state.chrome.strip = crate::app::StripScroll { offset, viewport, content };
         }
@@ -360,6 +462,7 @@ mod format_tests {
 #[cfg(test)]
 mod response_tests {
     use super::*;
+    use rustman_core::script::run_tests_in;
     use crate::domain::environment::AppEnvironment;
     use crate::state::tabs::make_code_editor;
     use crate::test_support::TempDir;
@@ -368,8 +471,10 @@ mod response_tests {
         AppEnvironment {
             id: id.into(),
             name: id.into(),
-            variables: [("token".to_owned(), "old".to_owned())].into(),
+            variables: vec![crate::domain::environment::EnvVariable::new("token".into(), "old".into())],
             is_active,
+            color: None,
+            parent_id: None,
         }
     }
 
@@ -385,6 +490,7 @@ mod response_tests {
             tab_id: state.tabs.active_tab().id.clone(),
             env_id: env_id.map(str::to_owned),
             request,
+            runtime_vars: Default::default(),
             response: HttpResponse { status: 200, ..Default::default() },
         };
         let _ = handle(state, AppMsg::HttpResponse { generation, result: Box::new(result) });
@@ -414,6 +520,93 @@ mod response_tests {
     }
 
     #[test]
+    fn response_scripts_use_the_runtime_vars_and_flow_and_persist_collection_writes() {
+        use std::collections::BTreeMap;
+
+        use rustman_core::domain::collection::{
+            Collection, CollectionScripts, CollectionSettings, ScriptFlow,
+        };
+        use rustman_core::domain::environment::EnvVariable;
+        use rustman_core::domain::group::Group;
+        use rustman_core::domain::model::Scripts;
+        use rustman_core::store::Change;
+
+        let dir = TempDir::new("response-folder-flow");
+        let mut state = crate::app::boot::load(dir.path().to_path_buf());
+        let mut collection = Collection::new("Col".into());
+        collection.id = "col".into();
+        collection.variables = vec![EnvVariable::new("tenant".into(), "old".into())];
+        collection.settings = Some(Box::new(CollectionSettings {
+            scripts: CollectionScripts {
+                post_response: "test(\"collection post\", true)\nset_collection_var(\"tenant\", \"new\")".into(),
+                ..CollectionScripts::default()
+            },
+            tests: "test(\"collection test\", true)".into(),
+            script_flow: ScriptFlow::Sandwich,
+            ..CollectionSettings::default()
+        }));
+        state.write(vec![Change::PutCollection(collection.clone())]);
+        state.collections.push(collection);
+        let mut folder = Group::new("col".into(), true, "Folder".into(), 0);
+        folder.id = "folder".into();
+        folder.scripts = Scripts {
+            post_response: "test(\"folder post\", true)\nset_collection_var(\"folder_var\", \"f\")".into(),
+            test: "test(\"folder test\", env(\"token\") == \"runtime\")".into(),
+            ..Scripts::default()
+        };
+        state.groups.push(folder);
+
+        let tab = state.tabs.active_tab_mut();
+        tab.saved_as = Some(("col".into(), "req".into()));
+        tab.saved_group_id = Some("folder".into());
+        tab.post_response_editor = make_code_editor("test(\"request post\", true)", "txt");
+        tab.test_editor = make_code_editor(
+            "test(\"request test\", env(\"token\") == \"runtime\" && env(\"tenant\") == \"new\" && env(\"folder_var\") == \"f\")",
+            "txt",
+        );
+        let (generation, request) = send(&mut state);
+        let result = HttpResult {
+            tab_id: state.tabs.active_tab().id.clone(),
+            env_id: None,
+            request,
+            runtime_vars: BTreeMap::from([("token".to_owned(), "runtime".to_owned())]),
+            response: HttpResponse { status: 200, ..Default::default() },
+        };
+        let _ = handle(&mut state, AppMsg::HttpResponse { generation, result: Box::new(result) });
+
+        let tab = state.tabs.active_tab();
+        assert_eq!(tab.script_error, None);
+        let results: Vec<_> = tab
+            .test_results
+            .iter()
+            .map(|t| (t.name.as_str(), t.passed))
+            .collect();
+        assert_eq!(
+            results,
+            [
+                ("request post", true),
+                ("folder post", true),
+                ("collection post", true),
+                ("request test", true),
+                ("folder test", true),
+                ("collection test", true),
+            ]
+        );
+        let stored = state.collections[0].variables.clone();
+        let value = |key: &str, rows: &[EnvVariable]| {
+            rows.iter()
+                .find(|v| v.key == key)
+                .map(|v| v.value.clone())
+        };
+        assert_eq!(value("tenant", &stored).as_deref(), Some("new"));
+        assert_eq!(value("folder_var", &stored).as_deref(), Some("f"));
+        drop(state);
+        let reloaded = crate::app::boot::load(dir.path().to_path_buf());
+        assert_eq!(value("tenant", &reloaded.collections[0].variables).as_deref(), Some("new"));
+        assert_eq!(value("folder_var", &reloaded.collections[0].variables).as_deref(), Some("f"));
+    }
+
+    #[test]
     fn test_scripts_write_to_the_environment_the_request_was_sent_with() {
         let dir = TempDir::new("response-env");
         let mut state = crate::app::scratch_state(dir.path().to_path_buf());
@@ -423,8 +616,8 @@ mod response_tests {
         state.environments[0].is_active = false;
         state.environments[1].is_active = true;
         respond(&mut state, generation, request, Some("a"));
-        assert_eq!(state.environments[0].variables["token"], "new");
-        assert_eq!(state.environments[1].variables["token"], "old", "switched to after the send");
+        assert_eq!(state.environments[0].get("token"), Some("new"));
+        assert_eq!(state.environments[1].get("token"), Some("old"), "switched to after the send");
     }
 
     /// The test-script run on a response, which happens on the UI thread.
@@ -440,7 +633,7 @@ mod response_tests {
         for (label, script) in [("no scripts", ""), ("one global test", "test(\"g\", true)")] {
             let start = std::time::Instant::now();
             for _ in 0..runs {
-                std::hint::black_box(run_tests(&Engine, script, &request, &response, None));
+                std::hint::black_box(run_tests_in(&Engine, script, &request, &response, &rustman_core::vars::VariableScope::empty(), None));
             }
             println!("{label}: {:?} per response", start.elapsed() / runs);
         }
@@ -461,6 +654,7 @@ mod response_tests {
             tab_id: state.tabs.active_tab().id.clone(),
             env_id: None,
             request,
+            runtime_vars: Default::default(),
             response: HttpResponse { error: Some("Request timed out: operation timed out".into()), ..Default::default() },
         };
         let _ = handle(&mut state, AppMsg::HttpResponse { generation, result: Box::new(result) });

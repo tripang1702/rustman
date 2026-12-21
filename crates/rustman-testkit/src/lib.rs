@@ -2,7 +2,6 @@
 //! and timestamps (so their serialized form can be compared byte-for-byte
 //! against golden files), JSON comparison helpers and self-cleaning temp dirs.
 
-use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -10,11 +9,12 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use rustman_core::domain::collection::{Collection, SavedRequest};
-use rustman_core::domain::environment::AppEnvironment;
+use rustman_core::domain::environment::{AppEnvironment, EnvVariable};
 use rustman_core::domain::group::{ImportedCollection, ImportedGroup};
 use rustman_core::domain::history::HistoryEntry;
 use rustman_core::domain::request::{
     ApiKeyLocation, AuthType, BodyType, FormField, FormFieldType, HttpMethod, KeyValue,
+    OAuth2Grant, TokenPlacement,
 };
 use serde_json::Value;
 
@@ -160,20 +160,32 @@ fn is_whole_request(raw: &[u8]) -> bool {
 pub fn every_auth_type() -> Vec<AuthType> {
     let all = [
         AuthType::None,
+        AuthType::Inherit,
         AuthType::Basic,
         AuthType::Bearer,
         AuthType::ApiKey,
         AuthType::JwtUser,
         AuthType::Cookie,
+        AuthType::Wsse,
+        AuthType::OAuth2,
+        AuthType::AwsV4,
+        AuthType::Digest,
+        AuthType::Ntlm,
     ];
     for a in &all {
         match a {
             AuthType::None
+            | AuthType::Inherit
             | AuthType::Basic
             | AuthType::Bearer
             | AuthType::ApiKey
             | AuthType::JwtUser
-            | AuthType::Cookie => {}
+            | AuthType::Cookie
+            | AuthType::Wsse
+            | AuthType::OAuth2
+            | AuthType::AwsV4
+            | AuthType::Digest
+            | AuthType::Ntlm => {}
         }
     }
     all.to_vec()
@@ -220,6 +232,7 @@ pub fn blank_request(id: &str, name: &str) -> SavedRequest {
         group_id: None,
         sort_order: 0,
         name: name.into(),
+        description: String::new(),
         method: HttpMethod::Get,
         url: String::new(),
         headers: Vec::new(),
@@ -240,8 +253,49 @@ pub fn blank_request(id: &str, name: &str) -> SavedRequest {
         jwt_secret: String::new(),
         jwt_subject: String::new(),
         jwt_algo: "HS256".into(),
+        wsse_username: String::new(),
+        wsse_password: String::new(),
+        oauth2_grant: OAuth2Grant::ClientCredentials,
+        oauth2_authorization_url: String::new(),
+        oauth2_access_token_url: String::new(),
+        oauth2_refresh_token_url: String::new(),
+        oauth2_client_id: String::new(),
+        oauth2_client_secret: String::new(),
+        oauth2_scope: String::new(),
+        oauth2_username: String::new(),
+        oauth2_password: String::new(),
+        oauth2_redirect_uri: String::new(),
+        oauth2_token_id: String::new(),
+        oauth2_token_placement: TokenPlacement::Header,
+        oauth2_token_prefix: String::new(),
+        oauth2_token_param: String::new(),
+        oauth2_auto_fetch: false,
+        oauth2_auto_refresh: false,
+        oauth2_access_token: String::new(),
+        oauth2_refresh_token: String::new(),
+        oauth2_expires_at: 0,
+        oauth2_extra_params: Vec::new(),
+        aws_access_key_id: String::new(),
+        aws_secret_access_key: String::new(),
+        aws_session_token: String::new(),
+        aws_region: String::new(),
+        aws_service: String::new(),
+        aws_profile_name: String::new(),
+        digest_username: String::new(),
+        digest_password: String::new(),
+        ntlm_username: String::new(),
+        ntlm_password: String::new(),
+        ntlm_domain: String::new(),
         pre_request_script: String::new(),
+        post_response_script: String::new(),
         test_script: String::new(),
+        timeout_ms: None,
+        follow_redirects: None,
+        max_redirects: None,
+        encode_url: None,
+        request_vars: Vec::new(),
+        tags: Vec::new(),
+        examples: Vec::new(),
     }
 }
 
@@ -280,6 +334,7 @@ pub fn full_saved_request() -> SavedRequest {
         group_id: Some("grp-products".into()),
         sort_order: 7,
         name: "Update product (every field)".into(),
+        description: String::new(),
         method: HttpMethod::Patch,
         url: "{{base_url}}/products/42?expand=variants&trace=on".into(),
         headers: vec![
@@ -310,13 +365,54 @@ pub fn full_saved_request() -> SavedRequest {
         jwt_secret: "jwt-signing-secret".into(),
         jwt_subject: "user-42".into(),
         jwt_algo: "HS256".into(),
+        wsse_username: String::new(),
+        wsse_password: String::new(),
+        oauth2_grant: OAuth2Grant::ClientCredentials,
+        oauth2_authorization_url: String::new(),
+        oauth2_access_token_url: String::new(),
+        oauth2_refresh_token_url: String::new(),
+        oauth2_client_id: String::new(),
+        oauth2_client_secret: String::new(),
+        oauth2_scope: String::new(),
+        oauth2_username: String::new(),
+        oauth2_password: String::new(),
+        oauth2_redirect_uri: String::new(),
+        oauth2_token_id: String::new(),
+        oauth2_token_placement: TokenPlacement::Header,
+        oauth2_token_prefix: String::new(),
+        oauth2_token_param: String::new(),
+        oauth2_auto_fetch: false,
+        oauth2_auto_refresh: false,
+        oauth2_access_token: String::new(),
+        oauth2_refresh_token: String::new(),
+        oauth2_expires_at: 0,
+        oauth2_extra_params: Vec::new(),
+        aws_access_key_id: String::new(),
+        aws_secret_access_key: String::new(),
+        aws_session_token: String::new(),
+        aws_region: String::new(),
+        aws_service: String::new(),
+        aws_profile_name: String::new(),
+        digest_username: String::new(),
+        digest_password: String::new(),
+        ntlm_username: String::new(),
+        ntlm_password: String::new(),
+        ntlm_domain: String::new(),
         pre_request_script: "env.set(\"started\", now())\n".into(),
+        post_response_script: "print(\"after\")\n".into(),
         test_script: "test(\"ok\", status == 200)\n".into(),
+        timeout_ms: None,
+        follow_redirects: None,
+        max_redirects: None,
+        encode_url: None,
+        request_vars: Vec::new(),
+        tags: Vec::new(),
+        examples: Vec::new(),
     }
 }
 
-/// Seven requests: one per HTTP method, covering every auth type, every body
-/// type and both API-key locations, each with the fields its kind uses.
+/// Requests covering every HTTP method, auth type, body type and both
+/// API-key locations, each with the fields its kind uses.
 pub fn request_variants() -> Vec<SavedRequest> {
     let mut none = blank_request("req-get", "List products");
     none.url = "{{base_url}}/products?page=1".into();
@@ -360,6 +456,21 @@ pub fn request_variants() -> Vec<SavedRequest> {
     jwt.body = "mutation { deleteProduct(id: 1) }".into();
     jwt.graphql_variables = "{\"dryRun\": true}".into();
 
+    let mut inherit = blank_request("req-inherit", "List with collection auth");
+    inherit.url = "{{base_url}}/me".into();
+    inherit.auth_type = AuthType::Inherit;
+
+    let mut wsse = blank_request("req-wsse", "WSSE login");
+    wsse.url = "{{base_url}}/wsse".into();
+    wsse.auth_type = AuthType::Wsse;
+    wsse.wsse_username = "wsse-user".into();
+    wsse.wsse_password = "wsse-pass".into();
+
+    let oauth2 = oauth2_variant();
+    let aws = aws_variant();
+    let digest = digest_variant();
+    let ntlm = ntlm_variant();
+
     let mut cookie = blank_request("req-head", "Check session");
     cookie.method = HttpMethod::Head;
     cookie.url = "{{base_url}}/session".into();
@@ -385,11 +496,80 @@ pub fn request_variants() -> Vec<SavedRequest> {
         jwt,
         cookie,
         api_key_query,
+        inherit,
+        wsse,
+        oauth2,
+        aws,
+        digest,
+        ntlm,
     ];
     for (i, r) in out.iter_mut().enumerate() {
         r.sort_order = i64::try_from(i).expect("a handful of variants");
     }
     out
+}
+
+fn oauth2_variant() -> SavedRequest {
+    let mut oauth2 = blank_request("req-oauth2", "OAuth 2.0 login");
+    oauth2.method = HttpMethod::Post;
+    oauth2.url = "{{base_url}}/oauth/resource".into();
+    oauth2.auth_type = AuthType::OAuth2;
+    oauth2.oauth2_grant = OAuth2Grant::Password;
+    oauth2.oauth2_authorization_url = "https://auth.example.com/authorize".into();
+    oauth2.oauth2_access_token_url = "https://auth.example.com/token".into();
+    oauth2.oauth2_refresh_token_url = "https://auth.example.com/refresh".into();
+    oauth2.oauth2_client_id = "client-id".into();
+    oauth2.oauth2_client_secret = "client-secret".into();
+    oauth2.oauth2_scope = "read write".into();
+    oauth2.oauth2_username = "oauth-user".into();
+    oauth2.oauth2_password = "oauth-pass".into();
+    oauth2.oauth2_redirect_uri = "http://localhost/callback".into();
+    oauth2.oauth2_token_id = "tok".into();
+    oauth2.oauth2_token_placement = TokenPlacement::Url;
+    oauth2.oauth2_token_prefix = "Token".into();
+    oauth2.oauth2_token_param = "token".into();
+    oauth2.oauth2_auto_fetch = true;
+    oauth2.oauth2_auto_refresh = true;
+    oauth2.oauth2_access_token = "access-token".into();
+    oauth2.oauth2_refresh_token = "refresh-token".into();
+    oauth2.oauth2_expires_at = 1_785_000_000_000;
+    oauth2.oauth2_extra_params = vec![kv("op-audience", "audience", "storefront", true)];
+    oauth2.body_type = BodyType::Json;
+    oauth2.body = "{}".into();
+    oauth2
+}
+
+fn aws_variant() -> SavedRequest {
+    let mut aws = blank_request("req-awsv4", "AWS signed request");
+    aws.method = HttpMethod::Post;
+    aws.url = "{{base_url}}/aws/resource".into();
+    aws.auth_type = AuthType::AwsV4;
+    aws.aws_access_key_id = "AKIAIOSFODNN7EXAMPLE".into();
+    aws.aws_secret_access_key = "aws-secret-key".into();
+    aws.aws_session_token = "aws-session-token".into();
+    aws.aws_region = "us-east-1".into();
+    aws.aws_service = "execute-api".into();
+    aws.aws_profile_name = "dev".into();
+    aws
+}
+
+fn digest_variant() -> SavedRequest {
+    let mut digest = blank_request("req-digest", "Digest login");
+    digest.url = "{{base_url}}/digest".into();
+    digest.auth_type = AuthType::Digest;
+    digest.digest_username = "digest-user".into();
+    digest.digest_password = "digest-pass".into();
+    digest
+}
+
+fn ntlm_variant() -> SavedRequest {
+    let mut ntlm = blank_request("req-ntlm", "NTLM login");
+    ntlm.url = "{{base_url}}/ntlm".into();
+    ntlm.auth_type = AuthType::Ntlm;
+    ntlm.ntlm_username = "ntlm-user".into();
+    ntlm.ntlm_password = "ntlm-pass".into();
+    ntlm.ntlm_domain = "CORP".into();
+    ntlm
 }
 
 fn variant(id: &str) -> SavedRequest {
@@ -423,8 +603,12 @@ pub fn sample_collection() -> ImportedCollection {
         collection: Collection {
             id: COLLECTION_ID.into(),
             name: "Storefront API".into(),
+            description: String::new(),
             created_at: 1_785_000_000_000,
             source: None,
+            variables: Vec::new(),
+            settings: None,
+            tags: Vec::new(),
         },
         requests: vec![root_first, root_second],
         groups: vec![
@@ -433,16 +617,26 @@ pub fn sample_collection() -> ImportedCollection {
                 parent_id: COLLECTION_ID.into(),
                 parent_is_collection: true,
                 name: "Catalog".into(),
+                description: String::new(),
                 sort_order: 0,
                 requests: vec![catalog_req],
+                variables: Vec::new(),
+                auth: None,
+                tags: Vec::new(),
+                scripts: Default::default(),
                 groups: vec![ImportedGroup {
                     id: "grp-products".into(),
                     parent_id: "grp-catalog".into(),
                     parent_is_collection: false,
                     name: "Products".into(),
+                    description: String::new(),
                     sort_order: 0,
                     requests: vec![full, upload],
                     groups: Vec::new(),
+                    variables: Vec::new(),
+                    auth: None,
+                    tags: Vec::new(),
+                    scripts: Default::default(),
                 }],
             },
             ImportedGroup {
@@ -450,9 +644,14 @@ pub fn sample_collection() -> ImportedCollection {
                 parent_id: COLLECTION_ID.into(),
                 parent_is_collection: true,
                 name: "Empty folder".into(),
+                description: String::new(),
                 sort_order: 1,
                 requests: Vec::new(),
                 groups: Vec::new(),
+                variables: Vec::new(),
+                auth: None,
+                tags: Vec::new(),
+                scripts: Default::default(),
             },
         ],
     }
@@ -466,8 +665,12 @@ pub fn second_collection() -> ImportedCollection {
         collection: Collection {
             id: "col-auth".into(),
             name: "Auth service".into(),
+            description: String::new(),
             created_at: 1_785_000_100_000,
             source: None,
+            variables: Vec::new(),
+            settings: None,
+            tags: Vec::new(),
         },
         requests: vec![req],
         groups: Vec::new(),
@@ -478,31 +681,46 @@ pub const GLOBAL_PRE_REQUEST_SCRIPT: &str = "env.set(\"run_id\", uuid())\n";
 pub const GLOBAL_TEST_SCRIPT: &str = "test(\"fast\", duration < 2000)\n";
 
 pub fn environments() -> Vec<AppEnvironment> {
-    let vars = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+    // Fixed ids so the environment golden is stable across runs.
+    let vars = |env: &str, pairs: &[(&str, &str)]| -> Vec<EnvVariable> {
         pairs
             .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .enumerate()
+            .map(|(i, (k, v))| EnvVariable {
+                id: format!("{env}-v{i}"),
+                ..EnvVariable::new((*k).to_owned(), (*v).to_owned())
+            })
             .collect()
     };
     vec![
         AppEnvironment {
             id: "env-dev".into(),
             name: "Development".into(),
-            variables: vars(&[
-                ("base_url", "http://localhost:8080"),
-                ("token", "dev-token"),
-            ]),
+            variables: vars(
+                "env-dev",
+                &[
+                    ("base_url", "http://localhost:8080"),
+                    ("token", "dev-token"),
+                ],
+            ),
             is_active: false,
+            color: None,
+            parent_id: None,
         },
         AppEnvironment {
             id: "env-prod".into(),
             name: "Production".into(),
-            variables: vars(&[
-                ("base_url", "https://api.example.com"),
-                ("token", "{{vault_token}}"),
-                ("empty", ""),
-            ]),
+            variables: vars(
+                "env-prod",
+                &[
+                    ("base_url", "https://api.example.com"),
+                    ("token", "{{vault_token}}"),
+                    ("empty", ""),
+                ],
+            ),
             is_active: true,
+            color: None,
+            parent_id: None,
         },
     ]
 }

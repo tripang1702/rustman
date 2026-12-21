@@ -29,11 +29,12 @@ rustman-store = { path = "crates/rustman-store" }
 rustman-testkit = { path = "crates/rustman-testkit" }
 rustman-update = { path = "crates/rustman-update" }
 # The pre-request/test scripting language: its own repo under rust-man-org.
-# Bump the tag to pick up engine changes. For local engine work, point the
-# override at a checkout instead:
-#   [patch."https://github.com/rust-man-org/rustman-engine"]
-#   rustman-engine = { path = "../rust-man-org/rustman-engine" }
-rustman-engine = { git = "https://github.com/rust-man-org/rustman-engine", tag = "v0.1.1" }
+# Bump the tag to pick up engine changes. This fork pins the fork's v0.2.0
+# tag until those engine changes land upstream. For local engine work, point
+# the override at a checkout instead:
+#   [patch."https://github.com/tripang1702/rustman-engine"]
+#   rustman-engine = { path = "../rustman-engine" }
+rustman-engine = { git = "https://github.com/tripang1702/rustman-engine", tag = "v0.3.0" }
 
 # rustman-http decodes response bodies itself, so the wire headers and size
 # survive and the size cap applies to the decoded body.
@@ -43,8 +44,10 @@ dirs = "6"
 flate2 = "1"
 futures-util = "0.3"
 git2 = { version = "0.21", features = ["vendored-libgit2", "vendored-openssl"] }
+hex = "0.4"
 hmac = "0.13"
 log = "0.4"
+md-5 = "0.10"
 reqwest = { version = "0.13", default-features = false, features = [
     "json",
     "query",
@@ -52,9 +55,11 @@ reqwest = { version = "0.13", default-features = false, features = [
     "cookies",
     "multipart",
     "stream",
+    "socks",
     "rustls",
     "rustls-native-certs",
 ] }
+roxmltree = "0.20"
 # aws-lc is the one crypto provider linked in; reqwest and tungstenite share it.
 rustls = { version = "0.23.43", default-features = false, features = ["aws_lc_rs"] }
 rusqlite = { version = "0.39", features = ["bundled"] }
@@ -62,6 +67,7 @@ self-replace = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml = "0.9"
+sha1 = "0.10"
 sha2 = "0.11"
 tar = "0.4"
 thiserror = "2"
@@ -131,9 +137,9 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # HTTP client
 reqwest.workspace = true
 
-# Async runtime (trimmed: task/select/sync/fs only — net, io, signal and
-# process come transitively only if someone actually needs them)
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "fs"] }
+# Async runtime (trimmed: task/select/sync/fs plus net/io for the OAuth 2.0
+# loopback callback — signal and process come transitively only if needed)
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "fs", "net", "io-util"] }
 # Cooperative cancellation for background jobs (CancellationToken)
 tokio-util.workspace = true
 futures-util.workspace = true

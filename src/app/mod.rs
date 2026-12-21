@@ -1,4 +1,3 @@
-use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -15,6 +14,7 @@ use crate::{
 };
 
 mod boot;
+mod oauth2;
 mod request_ops;
 mod scripting;
 mod session;
@@ -34,8 +34,16 @@ pub struct Chrome {
     pub window: Option<iced::Size>,
     /// The tab strip's horizontal scroll, for its edge fades.
     pub strip: StripScroll,
-    /// Copy as cURL keeps `{{variables}}` instead of filling them in.
-    pub curl_keep_variables: bool,
+    /// The code generator dialog's selected language.
+    pub codegen_target: crate::services::codegen::Target,
+    /// Copying code keeps `{{variables}}` instead of filling them in.
+    pub codegen_keep_variables: bool,
+    /// The unresolved variable whose "create in…" menu is open.
+    pub variable_menu_name: Option<String>,
+    /// Pointer x over the URL bar while hovering a `{{variable}}` there.
+    pub url_hover_x: Option<f32>,
+    /// Secret variable rows whose value the user chose to reveal.
+    pub revealed_variables: std::collections::HashSet<String>,
     /// Why the last update check failed, for a quiet note in Settings.
     #[cfg(feature = "self-update")]
     pub update_check_error: Option<String>,
@@ -87,7 +95,13 @@ pub struct AppState {
     pub requests: HashMap<String, Vec<SavedRequest>>,
     pub history: Vec<HistorySummary>,
     pub environments: Vec<AppEnvironment>,
-    pub http_client: OnceCell<reqwest::Client>,
+    /// Workspace-wide variables, the lowest file scope (below collection).
+    pub global_variables: std::collections::BTreeMap<String, String>,
+    /// One HTTP client per resolved proxy, built lazily and reused.
+    pub http_pool: crate::services::http::ClientPool,
+    /// OAuth 2.0 tokens fetched in this run, shared by the request, collection
+    /// and folder auth forms and by every send's transport.
+    pub token_cache: crate::services::http::TokenCache,
     /// The storage thread; `None` when the database couldn't be opened.
     pub store: Option<store::Store>,
     /// Keeps other Rustman processes from writing `data_dir` while this one
@@ -108,6 +122,12 @@ pub struct AppState {
     pub palette_results: crate::ui::command_palette::Results,
     /// The open Settings page; `None` when Settings is closed.
     pub settings_page: Option<crate::ui::settings::Page>,
+    /// The dedicated collection page shown in the main area, if any.
+    pub collection_page: Option<crate::state::collection_page::CollectionPageState>,
+    /// The read-only response example shown in the main area, if any.
+    pub example_view: Option<crate::state::examples::ExampleView>,
+    pub save_example_dialog: Option<crate::state::examples::SaveExampleDialog>,
+    pub create_example_dialog: Option<crate::state::examples::CreateExampleDialog>,
     /// Footer taps toward the creator easter egg (resets on unlock).
     pub creator_taps: u8,
     /// Triple-tapped footer: show the hidden creator card.
@@ -129,8 +149,8 @@ pub struct AppState {
     pub git_active_repo: String,
     pub git_repo_summaries: Vec<crate::message::RepoSummary>,
     pub git_clone_url: String,
-    pub curl_modal_open: bool,
-    pub curl_modal_command: String,
+    pub codegen_open: bool,
+    pub codegen_snippet: String,
     /// Import-command dialog: clipboard/file import that bypasses text
     /// widgets entirely (pasting megabytes into an input freezes iced's
     /// per-grapheme shaping for minutes — see `URL_GUARD_LEN`).
@@ -140,6 +160,8 @@ pub struct AppState {
     pub url_import: crate::state::source::UrlImport,
     /// The Refresh dialog of a collection imported from a URL.
     pub refresh: Option<crate::state::source::SourceRefresh>,
+    /// The collection runner dialog and the state of its last or running run.
+    pub runner: crate::state::runner::RunnerState,
     pub git_user_name: String,
     pub git_user_email: String,
     pub git_history_search: String,
@@ -176,6 +198,9 @@ pub struct AppState {
     /// (self-signed certs, HTTP/2-hostile servers, TLS-version pinning).
     /// See `services::http::TlsOptions` and issue #40.
     pub tls_options: crate::services::http::TlsOptions,
+    /// App-wide proxy configuration (Settings → Network & TLS). Collections
+    /// can inherit it or override it.
+    pub proxy_settings: crate::domain::proxy::ProxySettings,
 
     /// The session has changes not yet handed to the store.
     pub session_dirty: bool,
@@ -221,11 +246,15 @@ impl AppState {
             || self.git_restore_confirm.is_some()
             || self.export_dialog_collection.is_some()
             || self.save_dialog.is_some()
+            || self.save_example_dialog.is_some()
+            || self.create_example_dialog.is_some()
             || self.sidebar.folder_dialog.is_some()
+            || self.sidebar.variables_dialog.is_some()
             || self.sidebar.confirm_delete.is_some()
             || self.sidebar.import_clash.is_some()
             || self.refresh.is_some()
-            || self.curl_modal_open
+            || self.runner.open
+            || self.codegen_open
             || self.import_dialog_open
             || self.settings_page.is_some()
     }
@@ -247,6 +276,155 @@ impl AppState {
         self.environments.iter().find(|e| e.is_active)
     }
 
+    /// Every variable layer a request resolves against, lowest first:
+    /// process env, the collection's `.env`, global, the request's
+    /// collection, the environment chain from root ancestor to `env` itself,
+    /// the request's folders from outermost to innermost, and the request's
+    /// own variables on top.
+    pub(crate) fn scope_for(
+        &self,
+        request: &rustman_core::domain::model::Request,
+        env: Option<&AppEnvironment>,
+    ) -> rustman_core::vars::VariableScope {
+        self.scope_for_parts(
+            request.collection_id.as_str(),
+            request.group_id.as_ref().map(|g| g.as_str()),
+            &request.request_vars,
+            env,
+        )
+    }
+
+    /// The scope for the request in `tab`, without cloning its body text.
+    pub(crate) fn scope_for_tab(
+        &self,
+        tab: &crate::state::tabs::RequestTabState,
+        env: Option<&AppEnvironment>,
+    ) -> rustman_core::vars::VariableScope {
+        let collection_id = tab
+            .saved_as
+            .as_ref()
+            .map(|(c, _)| c.as_str())
+            .or(tab.scope_collection_id.as_deref())
+            .unwrap_or("");
+        self.scope_for_parts(collection_id, tab.saved_group_id.as_deref(), &tab.request_vars, env)
+    }
+
+    /// Reads the collection's configured `.env` file, resolved against the
+    /// app data directory. Missing or blank settings yield an empty map.
+    pub(crate) fn dotenv_for_collection(
+        &self,
+        collection: &crate::domain::collection::Collection,
+    ) -> std::collections::BTreeMap<String, String> {
+        let setting = collection.settings_or_default().env_file;
+        let Some(path) = rustman_core::dotenv::resolve_path(&self.data_dir, &setting) else {
+            return Default::default();
+        };
+        match std::fs::read_to_string(&path) {
+            Ok(text) => rustman_core::dotenv::parse(&text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Default::default(),
+            Err(error) => {
+                log::warn!("couldn't read {}: {error}", path.display());
+                Default::default()
+            }
+        }
+    }
+
+    fn scope_for_parts(
+        &self,
+        collection_id: &str,
+        group_id: Option<&str>,
+        request_vars: &[crate::domain::environment::EnvVariable],
+        env: Option<&AppEnvironment>,
+    ) -> rustman_core::vars::VariableScope {
+        use rustman_core::vars::{VariableLayer, VariableScope};
+        let mut scope = VariableScope::empty();
+        scope.push(VariableLayer::ProcessEnv);
+        let collection = self.collections.iter().find(|c| c.id == collection_id);
+        if let Some(collection) = collection {
+            let dotenv = self.dotenv_for_collection(collection);
+            if !dotenv.is_empty() {
+                scope.push(VariableLayer::DotEnv(dotenv));
+            }
+        }
+        if !self.global_variables.is_empty() {
+            scope.push(VariableLayer::Global(self.global_variables.clone()));
+        }
+        if let Some(collection) = collection
+            && !collection.variables.is_empty()
+        {
+            scope.push(VariableLayer::Collection(collection.variables.clone()));
+        }
+        if let Some(env) = env {
+            // Parent chain, root ancestor first, the environment itself last.
+            for e in env.chain(&self.environments) {
+                scope.push(VariableLayer::Environment(e.variables.clone()));
+            }
+        }
+        // Folders from outermost to innermost, each its own layer so the
+        // nearest one wins.
+        if let Some(group_id) = group_id {
+            let mut chain: Vec<&crate::domain::group::Group> = Vec::new();
+            let mut current = Some(group_id.to_owned());
+            let mut seen = std::collections::HashSet::new();
+            while let Some(id) = current {
+                if !seen.insert(id.clone()) {
+                    break;
+                }
+                let Some(group) = self.groups.iter().find(|g| g.id == id) else {
+                    break;
+                };
+                chain.push(group);
+                current = (!group.parent_is_collection).then(|| group.parent_id.clone());
+            }
+            for group in chain.into_iter().rev() {
+                if !group.variables.is_empty() {
+                    scope.push(VariableLayer::Folder(group.variables.clone()));
+                }
+            }
+        }
+        if !request_vars.is_empty() {
+            scope.push(VariableLayer::Request(request_vars.to_vec()));
+        }
+        let mut oauth2 = std::collections::BTreeMap::new();
+        let mut add_oauth2 = |id: &str, token: &str| {
+            let (id, token) = (id.trim(), token.trim());
+            if !id.is_empty() && !token.is_empty() {
+                oauth2.insert(id.to_owned(), token.to_owned());
+            }
+        };
+        for collection in &self.collections {
+            if let Some(settings) = &collection.settings
+                && settings.auth.auth_type == rustman_core::domain::request::AuthType::OAuth2
+            {
+                add_oauth2(
+                    &settings.auth.oauth2_token_id,
+                    &settings.auth.oauth2_access_token,
+                );
+            }
+        }
+        for group in &self.groups {
+            if let Some(auth) = &group.auth
+                && auth.auth_type == rustman_core::domain::request::AuthType::OAuth2
+            {
+                add_oauth2(&auth.oauth2_token_id, &auth.oauth2_access_token);
+            }
+        }
+        if let Some(requests) = self.requests.get(collection_id) {
+            for request in requests {
+                if request.auth_type == rustman_core::domain::request::AuthType::OAuth2 {
+                    add_oauth2(&request.oauth2_token_id, &request.oauth2_access_token);
+                }
+            }
+        }
+        drop(add_oauth2);
+        scope.set_oauth2_tokens(oauth2);
+        scope.set_oauth2_tokens(
+            self.token_cache
+                .named_access_tokens(rustman_core::time::now_millis()),
+        );
+        scope
+    }
+
     /// Queues `changes` on the storage thread, as one transaction.
     pub(crate) fn write(&self, changes: Vec<rustman_core::store::Change>) {
         if let Some(store) = &self.store {
@@ -264,27 +442,46 @@ impl AppState {
         crate::services::storage::open(&self.data_dir).expect("the database opens")
     }
 
-    /// Lazily build the HTTP client on first use so that TLS cert loading does
-    /// not block the initial render.
-    ///
-    /// The client is cached because it owns the connection pool. It is built
-    /// from `tls_options`, so any change there must call
-    /// `invalidate_http_client` — otherwise a new setting would silently have
-    /// no effect until restart. Fails when TLS can't be set up at all, as
-    /// with a broken system certificate store.
-    pub(crate) fn http(&self) -> Result<&reqwest::Client, String> {
-        if let Some(client) = self.http_client.get() {
-            return Ok(client);
-        }
-        let client = crate::services::http::build_client_with(self.tls_options)?;
-        Ok(self.http_client.get_or_init(|| client))
+    /// The proxy every request uses unless its collection overrides it.
+    pub(crate) fn global_proxy(&self) -> crate::domain::proxy::ResolvedProxy {
+        self.proxy_settings.resolve()
     }
 
-    /// Drops the cached HTTP client so the next request picks up new
-    /// `tls_options`. Also clears the pool, which is intended: connections
-    /// negotiated under the old TLS settings must not be reused.
+    /// The effective proxy for a request in `collection_id`: the app-wide
+    /// setting, with the collection's Inherit/Custom/Off on top.
+    pub(crate) fn proxy_for_collection(
+        &self,
+        collection_id: Option<&str>,
+    ) -> crate::domain::proxy::ResolvedProxy {
+        let global = self.global_proxy();
+        match collection_id.and_then(|id| self.collections.iter().find(|c| c.id == id)) {
+            Some(collection) => collection.settings_or_default().proxy.resolve(&global),
+            None => global,
+        }
+    }
+
+    /// Lazily build the HTTP client for `proxy` on first use so TLS cert
+    /// loading does not block the initial render.
+    ///
+    /// Clients are cached in the pool because each owns its connection pool.
+    /// They are built from `tls_options` and the proxy mode, so any change
+    /// there must call `invalidate_http_client` — otherwise a new setting
+    /// would silently have no effect until restart. Fails when TLS can't be
+    /// set up at all (as with a broken system certificate store) or the proxy
+    /// configuration is invalid.
+    pub(crate) fn http_for(
+        &self,
+        proxy: &crate::domain::proxy::ResolvedProxy,
+    ) -> Result<reqwest::Client, String> {
+        self.http_pool.client_for(proxy)
+    }
+
+    /// Drops every cached HTTP client so the next request picks up new
+    /// `tls_options` or proxy settings. Also clears the connection pools,
+    /// which is intended: connections negotiated under the old settings must
+    /// not be reused.
     pub(crate) fn invalidate_http_client(&mut self) {
-        self.http_client = OnceCell::new();
+        self.http_pool = crate::services::http::ClientPool::new(self.tls_options);
     }
 
     /// Whether a code editor that's *currently on screen* has keyboard
@@ -319,7 +516,9 @@ impl AppState {
                         && tab.form_viewers.values().any(|v| v.editor().has_keyboard_focus()))
             }
             RequestTab::Scripts => {
-                tab.pre_request_editor.has_keyboard_focus() || tab.test_editor.has_keyboard_focus()
+                tab.pre_request_editor.has_keyboard_focus()
+                    || tab.post_response_editor.has_keyboard_focus()
+                    || tab.test_editor.has_keyboard_focus()
             }
             _ => false,
         };

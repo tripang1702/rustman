@@ -43,13 +43,16 @@ const fn suggested(command: Command) -> Command {
     }
 }
 
-pub static COMMANDS: [Command; 22] = [
+pub static COMMANDS: [Command; 24] = [
     suggested(command("New Tab", Some("T"), icons::plus, || Message::Request(RequestMsg::NewTab))),
     command("Send Request", Some("Enter"), icons::send, || Message::Request(RequestMsg::Send)),
     command("Save Request", Some("S"), icons::check, || Message::Request(RequestMsg::SaveRequest)),
     command("Close Tab", Some("W"), icons::close, || Message::Request(RequestMsg::CloseCurrentTab)),
     command("Focus URL Bar", Some("L"), icons::globe, || Message::App(AppMsg::FocusUrlBar)),
     command("Export Request as cURL", Some("E"), icons::curl, || Message::Request(RequestMsg::ExportCurl)),
+    command("Generate Code Snippet", None, icons::code, || {
+        Message::Request(RequestMsg::OpenCodeGenerator)
+    }),
     command("Import cURL / HTTPie Command", None, icons::import, || {
         Message::Request(RequestMsg::OpenImportDialog)
     }),
@@ -58,6 +61,9 @@ pub static COMMANDS: [Command; 22] = [
     })),
     command("Import Collection From File", None, icons::file_input, || {
         Message::Import(ImportMsg::ImportCollectionFile)
+    }),
+    command("Import Bruno Folder", None, icons::folder, || {
+        Message::Import(ImportMsg::ImportCollectionFolder)
     }),
     command("Export All Collections", None, icons::export, || Message::Import(ImportMsg::ExportAllCollections)),
     command("New Collection", None, icons::folder_plus, || Message::Sidebar(SidebarMsg::NewCollection)),

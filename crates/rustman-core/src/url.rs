@@ -33,6 +33,120 @@ pub(crate) fn encode_query_component(s: &str) -> String {
     out
 }
 
+/// `url` with its path and query percent-encoded so they go out exactly as
+/// typed (Bruno's `encodeUrl`): every byte that isn't allowed raw in a URL
+/// (space, quotes, angle brackets, backslash, caret, braces, pipe, and all
+/// non-ASCII) becomes `%XX`, slashes keep
+/// the path's segments, and the query's `=`/`&` stay separators while their
+/// parts are encoded too. The scheme, authority (`user@host:port`) and
+/// fragment are left as written.
+pub fn encode_url(url: &str) -> String {
+    let (before_fragment, fragment) = split_fragment(url);
+    let (base, query) = match before_fragment.find('?') {
+        Some(at) => before_fragment.split_at(at),
+        None => (before_fragment, ""),
+    };
+    let path_start = authority_end(base);
+    let (authority, path) = base.split_at(path_start);
+    let mut out = String::with_capacity(url.len());
+    out.push_str(authority);
+    push_encoded(&mut out, path, 0);
+    if !query.is_empty() {
+        out.push('?');
+        // `&` separates params and the first `=` each param keeps separates
+        // its name from its value; everything else is encoded.
+        for (i, param) in query[1..].split('&').enumerate() {
+            if i > 0 {
+                out.push('&');
+            }
+            let (name, value) = param
+                .split_once('=')
+                .map_or((param, None), |(name, value)| (name, Some(value)));
+            push_encoded(&mut out, name, 1);
+            if let Some(value) = value {
+                out.push('=');
+                push_encoded(&mut out, value, 2);
+            }
+        }
+    }
+    out.push_str(fragment);
+    out
+}
+
+/// Where the authority ends in `base` and the path starts: after `://`, up
+/// to the first `/` (or the whole string for a schemeless URL). `base` has
+/// no query or fragment.
+fn authority_end(base: &str) -> usize {
+    match base.find("://") {
+        Some(scheme) => {
+            let after = scheme + 3;
+            let authority = base[after..].find('/').unwrap_or(base.len() - after);
+            after + authority
+        }
+        None => base.find('/').unwrap_or(base.len()),
+    }
+}
+
+/// Whether `byte` may appear raw in the part of a URL `place` names: `0` is
+/// a path, `1` a query name or value, `2` a query value. Beyond the
+/// alphanumerics and `-._~`, only the RFC 3986 extras are allowed.
+fn allowed_raw_in_url(b: u8, place: u8) -> bool {
+    if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+        return true;
+    }
+    match place {
+        0 => matches!(
+            b,
+            b'/' | b'!'
+                | b'$'
+                | b'&'
+                | b'\''
+                | b'('
+                | b')'
+                | b'*'
+                | b'+'
+                | b','
+                | b';'
+                | b'='
+                | b':'
+                | b'@'
+        ),
+        1 => matches!(
+            b,
+            b'!' | b'$' | b'\'' | b'(' | b')' | b'*' | b'+' | b',' | b';' | b':' | b'@' | b'/'
+        ),
+        _ => matches!(
+            b,
+            b'!' | b'$'
+                | b'&'
+                | b'\''
+                | b'('
+                | b')'
+                | b'*'
+                | b'+'
+                | b','
+                | b';'
+                | b'='
+                | b':'
+                | b'@'
+                | b'/'
+        ),
+    }
+}
+
+/// `s` with every byte not allowed raw in `place` percent-encoded. A `%`
+/// always goes out as `%25`, so what the server reads back is the literal
+/// `%3A` the URL bar holds rather than a `:` decoded from it.
+fn push_encoded(out: &mut String, s: &str, place: u8) {
+    for b in s.bytes() {
+        if b != b'%' && allowed_raw_in_url(b, place) {
+            out.push(char::from(b));
+        } else {
+            push_escape(out, b);
+        }
+    }
+}
+
 fn push_escape(out: &mut String, b: u8) {
     out.push('%');
     out.push(char::from(HEX[usize::from(b >> 4)]));
@@ -150,6 +264,45 @@ mod tests {
         assert_eq!(decode_query_component("caf%C3%A9%C3"), "café%C3");
         assert_eq!(decode_query_component("%E2%82%AC%e9x"), "€%e9x");
         assert_eq!(decode_query_component("%41%E9%42"), "A%E9B");
+    }
+
+    #[test]
+    fn encode_url_escapes_only_what_cannot_go_raw() {
+        assert_eq!(
+            encode_url("https://example.com/a b/c:1?x=a b&y=1"),
+            "https://example.com/a%20b/c:1?x=a%20b&y=1"
+        );
+        // Non-ASCII is escaped byte by byte; the scheme, host, port and
+        // userinfo are left alone.
+        assert_eq!(
+            encode_url("https://user:p@ss@example.com:8443/café?q=é"),
+            "https://user:p@ss@example.com:8443/caf%C3%A9?q=%C3%A9"
+        );
+        // Braces (`{{variables}}`), brackets and `<` `>` are escaped. `&`
+        // stays: it still separates the query's params.
+        assert_eq!(
+            encode_url("https://x.io/{{id}}/[1]?q=<a&b>"),
+            "https://x.io/%7B%7Bid%7D%7D/%5B1%5D?q=%3Ca&b%3E"
+        );
+    }
+
+    #[test]
+    fn encode_url_escapes_every_percent() {
+        // The URL parser would turn `%3A` back into a raw `:` on the wire, and
+        // decode `%20` before sending; escaping the `%` sends the text as typed.
+        assert_eq!(
+            encode_url("https://x.io/a%20b/c%3Ad?x=%2F&y=100%"),
+            "https://x.io/a%2520b/c%253Ad?x=%252F&y=100%25"
+        );
+        assert_eq!(encode_url("https://x.io/a%zz"), "https://x.io/a%25zz");
+    }
+
+    #[test]
+    fn encode_url_leaves_the_fragment_alone() {
+        assert_eq!(
+            encode_url("https://x.io/a b#frag ment"),
+            "https://x.io/a%20b#frag ment"
+        );
     }
 
     #[test]

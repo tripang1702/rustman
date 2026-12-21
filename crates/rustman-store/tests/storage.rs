@@ -2,6 +2,7 @@
 
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rustman_core::domain::collection::{Collection, SavedRequest};
+use rustman_core::domain::environment::{AppEnvironment, EnvVariable, VariableKind};
 use rustman_core::domain::group::{Group, ImportedCollection};
 use rustman_core::domain::history::{HISTORY_BODY_LIMIT, OmittedContent, OmittedPart};
 use rustman_core::domain::request::FormFieldType;
@@ -62,16 +63,24 @@ fn full_session() -> Session {
 fn collections_round_trip_in_creation_order() {
     let (_dir, conn) = db();
     let newer = Collection {
+        description: String::new(),
         id: "b".into(),
         name: "Newer".into(),
         created_at: 20,
         source: None,
+        variables: Vec::new(),
+        settings: None,
+        tags: Vec::new(),
     };
     let older = Collection {
+        description: String::new(),
         id: "a".into(),
         name: "Older".into(),
         created_at: 10,
         source: None,
+        variables: Vec::new(),
+        settings: None,
+        tags: Vec::new(),
     };
     create_collection(&conn, &newer).unwrap();
     create_collection(&conn, &older).unwrap();
@@ -378,9 +387,9 @@ fn resaving_an_unreadable_environment_keeps_its_variables_text() {
     assert_eq!(stored, "{oops");
     assert_eq!(get_environments(&conn).unwrap()[0].name, "Renamed");
 
-    env.variables.insert("fixed".into(), "1".into());
+    env.set("fixed", "1".into());
     save_environment(&conn, &env).unwrap();
-    assert_eq!(get_environments(&conn).unwrap()[0].variables["fixed"], "1");
+    assert_eq!(get_environments(&conn).unwrap()[0].get("fixed"), Some("1"));
 }
 
 #[test]
@@ -668,10 +677,217 @@ fn everything_survives_reopening_the_database() {
 }
 
 #[test]
+fn environment_parent_and_colour_round_trip() {
+    let (_dir, conn) = db();
+    let root = AppEnvironment {
+        id: "env-root".into(),
+        name: "Root".into(),
+        variables: vec![EnvVariable::new("a".into(), "1".into())],
+        is_active: false,
+        color: Some("#336699".into()),
+        parent_id: None,
+    };
+    let child = AppEnvironment {
+        id: "env-child".into(),
+        name: "Child".into(),
+        variables: vec![EnvVariable::new("b".into(), "2".into())],
+        is_active: true,
+        color: None,
+        parent_id: Some("env-root".into()),
+    };
+    save_environment(&conn, &root).unwrap();
+    save_environment(&conn, &child).unwrap();
+    let loaded = get_environments(&conn).unwrap();
+    let by_id = |id: &str| loaded.iter().find(|e| e.id == id).unwrap();
+    assert_eq!(by_id("env-root").color.as_deref(), Some("#336699"));
+    assert_eq!(by_id("env-root").parent_id, None);
+    assert_eq!(by_id("env-child").color, None);
+    assert_eq!(by_id("env-child").parent_id.as_deref(), Some("env-root"));
+    // Ancestor first, then the child's own row.
+    let map = by_id("env-child").resolved_map(&loaded);
+    assert_eq!(
+        (
+            map.get("a").map(String::as_str),
+            map.get("b").map(String::as_str)
+        ),
+        (Some("1"), Some("2"))
+    );
+}
+
+#[test]
+fn variable_metadata_survives_the_round_trip() {
+    let (_dir, conn) = db();
+    let env = AppEnvironment {
+        id: "env".into(),
+        name: "Env".into(),
+        variables: vec![
+            EnvVariable {
+                id: "v-disabled".into(),
+                key: "off".into(),
+                value: "x".into(),
+                enabled: false,
+                secret: false,
+                kind: VariableKind::String,
+                description: String::new(),
+            },
+            EnvVariable {
+                id: "v-secret".into(),
+                key: "token".into(),
+                value: "s3cret".into(),
+                enabled: true,
+                secret: true,
+                kind: VariableKind::Number,
+                description: "auth token".into(),
+            },
+        ],
+        is_active: true,
+        color: None,
+        parent_id: None,
+    };
+    save_environment(&conn, &env).unwrap();
+    let got = get_environments(&conn).unwrap().remove(0);
+    assert_eq!(got.variables, env.variables, "order and metadata kept");
+    assert_eq!(got.get("off"), None, "a disabled row is not substituted");
+    assert_eq!(got.get("token"), Some("s3cret"));
+}
+
+#[test]
+fn old_map_variables_still_load_as_rows() {
+    let (_dir, conn) = db();
+    conn.execute(
+        "INSERT INTO environments (id, name, variables, is_active) VALUES \
+         ('old', 'Old', '{\"b\":\"2\",\"a\":\"1\"}', 1)",
+        [],
+    )
+    .unwrap();
+    let env = get_environments(&conn).unwrap().remove(0);
+    let pairs: Vec<(&str, &str)> = env.pairs().collect();
+    assert_eq!(pairs, [("a", "1"), ("b", "2")], "sorted by key");
+    assert!(
+        env.variables
+            .iter()
+            .all(|v| v.enabled && !v.secret && v.kind == VariableKind::String)
+    );
+    assert!(
+        !env.variables.iter().any(|v| v.id.is_empty()),
+        "ids were minted"
+    );
+    assert_eq!(
+        take_skipped_rows(),
+        0,
+        "the old shape is not an unreadable row"
+    );
+}
+
+#[test]
+fn collection_variables_round_trip() {
+    let (_dir, conn) = db();
+    let mut c = sample_collection().collection;
+    c.variables = vec![
+        EnvVariable::new("base".into(), "https://x".into()),
+        EnvVariable::new("tenant".into(), "acme".into()),
+    ];
+    create_collection(&conn, &c).unwrap();
+    let got = get_collections(&conn).unwrap().remove(0);
+    assert_eq!(got.variables, c.variables);
+
+    let replaced = vec![EnvVariable::new("only".into(), "one".into())];
+    update_collection_variables(&conn, &c.id, &replaced).unwrap();
+    assert_eq!(get_collections(&conn).unwrap()[0].variables, replaced);
+}
+
+#[test]
+fn folder_variables_round_trip() {
+    let (_dir, conn) = db();
+    let sample = sample_collection();
+    store(&conn, &sample);
+    let vars = vec![EnvVariable::new("folder_var".into(), "f".into())];
+    update_group_variables(&conn, "grp-products", &vars).unwrap();
+    let groups = get_groups(&conn).unwrap();
+    let products = groups.iter().find(|g| g.id == "grp-products").unwrap();
+    assert_eq!(products.variables, vars);
+    let others = groups.iter().find(|g| g.id == "grp-catalog").unwrap();
+    assert!(others.variables.is_empty());
+}
+
+#[test]
+fn global_variables_round_trip_and_replace() {
+    let (_dir, conn) = db();
+    assert!(get_global_variables(&conn).unwrap().is_empty());
+    let map = std::collections::BTreeMap::from([
+        ("b".to_owned(), "2".to_owned()),
+        ("a".to_owned(), "1".to_owned()),
+    ]);
+    set_global_variables(&conn, &map).unwrap();
+    assert_eq!(get_global_variables(&conn).unwrap(), map);
+
+    let next = std::collections::BTreeMap::from([("a".to_owned(), "9".to_owned())]);
+    set_global_variables(&conn, &next).unwrap();
+    assert_eq!(
+        get_global_variables(&conn).unwrap(),
+        next,
+        "removed keys are gone"
+    );
+}
+
+#[test]
+fn requests_keep_their_own_variables() {
+    let (_dir, conn) = db();
+    let sample = sample_collection();
+    store(&conn, &sample);
+    let mut req = full_saved_request();
+    req.id = "req-vars".into();
+    req.request_vars = vec![EnvVariable::new("rid".into(), "42".into())];
+    create_request(&conn, &req).unwrap();
+    let got = get_requests(&conn, COLLECTION_ID).unwrap();
+    let saved = got.iter().find(|r| r.id == "req-vars").unwrap();
+    assert_eq!(saved.request_vars, req.request_vars);
+}
+
+#[test]
 fn opening_fails_when_the_data_dir_cannot_be_created() {
     let dir = TempDir::new("storage-blocked");
     let blocked = dir.path().join("file");
     std::fs::write(&blocked, "").unwrap();
     let err = open(&blocked.join("data")).unwrap_err();
     assert!(err.to_string().contains("cannot create"), "{err}");
+}
+
+#[test]
+fn a_pre_tags_database_gains_the_collection_tags_column_and_keeps_its_rows() {
+    let dir = TempDir::new("tags-migration");
+    let path = dir.path().join("rustman.db");
+    {
+        let conn = open(dir.path()).expect("fresh db");
+        create_collection(
+            &conn,
+            &Collection {
+                description: String::new(),
+                id: "old".into(),
+                name: "Old".into(),
+                created_at: 1,
+                source: None,
+                variables: Vec::new(),
+                settings: None,
+                tags: Vec::new(),
+            },
+        )
+        .unwrap();
+        conn.execute_batch("ALTER TABLE collections DROP COLUMN tags; PRAGMA user_version = 9;")
+            .unwrap();
+    }
+    assert!(path.is_file());
+    let conn = open(dir.path()).expect("migrates");
+    let collections = get_collections(&conn).unwrap();
+    assert_eq!(collections.len(), 1);
+    assert_eq!(collections[0].id, "old");
+    assert!(collections[0].tags.is_empty());
+    let tags_column: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('collections') WHERE name = 'tags'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tags_column, 1);
 }

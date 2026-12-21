@@ -62,10 +62,20 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         dialogs::delete_confirm_dialog(state)
     } else if state.sidebar.folder_dialog.is_some() {
         dialogs::folder_dialog(state)
+    } else if state.sidebar.folder_auth_dialog.is_some() {
+        dialogs::folder_auth_dialog(state)
+    } else if state.sidebar.variables_dialog.is_some() {
+        dialogs::variables_dialog(state)
     } else if state.save_dialog.is_some() {
         dialogs::save_dialog(state)
-    } else if state.curl_modal_open {
-        dialogs::curl_modal(state)
+    } else if state.create_example_dialog.is_some() {
+        dialogs::create_example_dialog(state)
+    } else if state.save_example_dialog.is_some() {
+        dialogs::save_example_dialog(state)
+    } else if state.runner.open {
+        dialogs::runner_dialog(state)
+    } else if state.codegen_open {
+        dialogs::codegen_modal(state)
     } else if state.import_dialog_open {
         dialogs::import_dialog(state)
     } else if state.settings_page.is_some() {
@@ -237,8 +247,10 @@ fn icon_btn(
 
 fn main_area<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
     let active_tab = state.tabs.active_tab();
-    let active_env = state.environments.iter().find(|e| e.is_active);
-    let url_bar = request::url_bar::view(active_tab, active_env, &state.environments, state.chrome.open_menu, t);
+    let collection_open = state.collection_page.is_some();
+    let example_open = state.example_view.is_some();
+    let page_open = collection_open || example_open;
+    let url_bar = request::url_bar::view(active_tab, state, t);
 
     // Any *currently visible* code editor having focus means Cmd+Z/Cmd+Shift+Z
     // should stay scoped to that editor's own undo/redo, not the app-level
@@ -247,38 +259,85 @@ fn main_area<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
     // regardless of which tab is showing — a hidden editor's focus flag goes
     // stale and never clears once you've typed in it.
     let history = |redo: bool, message: RequestMsg| {
-        (!state.code_editor_keeps_history_key(redo)).then_some(Message::Request(message))
+        (!page_open && !state.code_editor_keeps_history_key(redo))
+            .then_some(Message::Request(message))
     };
-    let undo_delete = (state.sidebar.undo.is_some() && !state.any_visible_code_editor_focused())
-        .then_some(Message::Sidebar(SidebarMsg::UndoDelete));
+    let undo_delete = (!page_open
+        && state.sidebar.undo.is_some()
+        && !state.any_visible_code_editor_focused())
+    .then_some(Message::Sidebar(SidebarMsg::UndoDelete));
 
     // App shortcuts belong to the main window, not to whatever modal is on
     // top of it: Ctrl+Tab must not switch tabs behind an open dialog.
     let modal_open = state.modal_open();
+    let completion_open = active_tab.completion.is_some();
+    let loading = active_tab.is_loading;
+    let shortcuts: Option<crate::ui::widgets::key_guard::ShortcutMap<'_, Message>> =
+        (!modal_open && !page_open).then(|| {
+            Box::new(move |key: &iced::keyboard::Key, modifiers| {
+                if completion_open
+                    && let Some(message) = completion_shortcuts(key, modifiers)
+                {
+                    return Some(message);
+                }
+                if loading {
+                    loading_shortcuts(key, modifiers)
+                } else {
+                    app_shortcuts(key, modifiers)
+                }
+            }) as crate::ui::widgets::key_guard::ShortcutMap<'_, Message>
+        });
+
+    let content: Element<'_, Message> = if collection_open {
+        crate::ui::collection::view(state, t)
+    } else if example_open {
+        crate::ui::examples::view(state, t)
+    } else if state.tabs.shows_start() {
+        column![tab_bar::multi_tab_bar(state, !custom_frame(state), t), crate::ui::start::view(t)]
+            .spacing(0)
+            .height(Length::Fill)
+            .into()
+    } else {
+        column![tab_bar::multi_tab_bar(state, !custom_frame(state), t), url_bar, panes(state, t)]
+            .spacing(0)
+            .height(Length::Fill)
+            .into()
+    };
 
     container(crate::ui::widgets::key_guard::key_guard(
-        if state.tabs.shows_start() {
-            column![tab_bar::multi_tab_bar(state, !custom_frame(state), t), crate::ui::start::view(t)]
-        } else {
-            column![tab_bar::multi_tab_bar(state, !custom_frame(state), t), url_bar, panes(state, t)]
-        }
-        .spacing(0)
-        .height(Length::Fill),
+        content,
         history(false, RequestMsg::Undo),
         history(true, RequestMsg::Redo),
         Message::Request(RequestMsg::Send),
     )
     .on_idle_undo(undo_delete)
     .untracked(&UNTRACKED_INPUTS)
-    .enabled(!modal_open)
-    .shortcuts((!modal_open).then_some(if active_tab.is_loading {
-        loading_shortcuts as _
-    } else {
-        app_shortcuts as _
-    })))
+    .enabled(!modal_open && !page_open)
+    .shortcuts(shortcuts))
     .width(Length::Fill)
     .height(Length::Fill)
     .into()
+}
+
+/// While the variable-completion popup is open, Tab / Enter insert the
+/// highlighted entry, arrows move it and Escape dismisses it.
+fn completion_shortcuts(
+    key: &iced::keyboard::Key,
+    modifiers: iced::keyboard::Modifiers,
+) -> Option<Message> {
+    use iced::keyboard::{Key, key::Named};
+    if modifiers.command() || modifiers.alt() {
+        return None;
+    }
+    match key.as_ref() {
+        Key::Named(Named::Tab) | Key::Named(Named::Enter) => {
+            Some(Message::Request(RequestMsg::CompletionAcceptedSelected))
+        }
+        Key::Named(Named::ArrowDown) => Some(Message::Request(RequestMsg::CompletionMoved(1))),
+        Key::Named(Named::ArrowUp) => Some(Message::Request(RequestMsg::CompletionMoved(-1))),
+        Key::Named(Named::Escape) => Some(Message::Request(RequestMsg::CompletionDismissed)),
+        _ => None,
+    }
 }
 
 /// Main-area inputs no undo step records: the find bar, the socket draft and
@@ -295,6 +354,9 @@ static UNTRACKED_INPUTS: [iced::widget::Id; 3] = [
 fn app_shortcuts(key: &iced::keyboard::Key, modifiers: iced::keyboard::Modifiers) -> Option<Message> {
     use iced::keyboard::{Key, key::Named};
     use crate::message::{AppMsg, PaletteMsg};
+    if modifiers.alt() && !modifiers.command() && matches!(key.as_ref(), Key::Named(Named::Space)) {
+        return Some(Message::Request(RequestMsg::CompletionRequested));
+    }
     if !modifiers.command() || modifiers.alt() {
         return None;
     }
@@ -368,10 +430,12 @@ fn panes<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
 fn request_pane<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
     let tab = state.tabs.active_tab();
     let content: Element<Message> = match tab.active_request_tab {
-        RequestTab::Params | RequestTab::Settings => request::params::view(tab, t),
-        RequestTab::Headers => request::headers::view(tab, state.chrome.open_menu, t),
+        RequestTab::Params => request::params::view(tab, state, t),
+        RequestTab::Settings => request::settings::view(tab, t),
+        RequestTab::Headers => request::headers::view(tab, state, t),
         RequestTab::Body => request::body::view(tab),
-        RequestTab::Auth => request::auth::view(tab),
+        RequestTab::Auth => request::auth::view(tab, state),
+        RequestTab::Vars => request::vars::view(tab, state, t),
         RequestTab::Scripts => request::scripts::view(tab),
         RequestTab::WebSocket => request::websocket::view(tab),
     };
@@ -379,10 +443,8 @@ fn request_pane<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> 
     if state.git.changed_upstream.contains(&tab.id) {
         pane = pane.push(request::upstream::view(&tab.id, t));
     }
-    pane.push(request::tabs::view(tab, t, state.chrome.open_menu))
-        .push(content)
-        .height(Length::Fill)
-        .into()
+    pane = pane.push(request::tabs::view(tab, t, state.chrome.open_menu));
+    pane.push(content).height(Length::Fill).into()
 }
 
 /// While a request runs, a bare Escape cancels it.
@@ -588,6 +650,8 @@ mod undo_key_tests {
             name: "dev".into(),
             variables: Default::default(),
             is_active: false,
+            color: None,
+            parent_id: None,
         };
         state.sidebar.undo = Some(Undo { seq: 1, item: Deleted::Environment { env, index: 0 } });
         let restores = |messages: &[Message]| messages.iter().any(|m| matches!(m, Message::Sidebar(SidebarMsg::UndoDelete)));
@@ -598,6 +662,94 @@ mod undo_key_tests {
         assert!(undoes_request(&typing) && !restores(&typing), "{typing:?}");
         state.sidebar.undo = None;
         assert!(undoes_request(&ctrl_z(&state, None)), "without a deletion, undo is the request's");
+    }
+}
+
+#[cfg(test)]
+mod codegen_ui_tests {
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::{Id, Operation};
+    use iced::{Pixels, Rectangle};
+    use iced_runtime::user_interface::{Cache, UserInterface};
+
+    use crate::app::AppState;
+    use crate::services::codegen::Target;
+    use crate::test_support::TempDir;
+
+    #[derive(Default)]
+    struct Texts(Vec<String>);
+
+    impl Operation for Texts {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+
+        fn text(&mut self, _id: Option<&Id>, _bounds: Rectangle, text: &str) {
+            self.0.push(text.to_owned());
+        }
+    }
+
+    fn rendered_texts(state: &AppState) -> Vec<String> {
+        let mut renderer = iced::futures::executor::block_on(
+            <iced::Renderer as Headless>::new(crate::ui::theme::UI_FONT, Pixels(16.0), Some("tiny-skia")),
+        )
+        .expect("software renderer");
+        let mut ui = UserInterface::build(
+            super::view(state),
+            iced::Size::new(1280.0, 800.0),
+            Cache::default(),
+            &mut renderer,
+        );
+        let mut texts = Texts::default();
+        ui.operate(&renderer, &mut texts);
+        texts.0
+    }
+
+    #[test]
+    fn the_code_dialog_renders_its_controls_without_a_url_bar_icon() {
+        let dir = TempDir::new("codegen-ui");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        state.tabs.active_tab_mut().set_url("https://api.example.com/items".into());
+
+        let texts = rendered_texts(&state);
+        assert!(texts.iter().all(|t| t != "</>"), "standalone code icon still rendered: {texts:?}");
+        assert!(texts.iter().all(|t| t != "Generate code"), "menu should start closed: {texts:?}");
+
+        state.codegen_open = true;
+        state.chrome.codegen_target = Target::Python;
+        state.codegen_snippet = "import requests\n\nresponse = requests.get(url)\n".into();
+        let texts = rendered_texts(&state);
+        let joined = texts.join("\n");
+        for expected in [
+            "Code generator",
+            "Language",
+            "Copy",
+            "Keep {{variables}}",
+        ] {
+            assert!(
+                texts.iter().any(|t| t == expected),
+                "missing {expected:?} in {joined:?}"
+            );
+        }
+        assert!(
+            texts.iter().any(|t| t.contains("import requests")),
+            "snippet not rendered: {joined:?}"
+        );
+
+        state.chrome.codegen_target = Target::JavaScript;
+        state.codegen_snippet = "const url = \"https://api.example.com/items\";\n".into();
+        let texts = rendered_texts(&state);
+        assert!(
+            texts.iter().any(|t| t.contains("const url")),
+            "switched snippet not rendered: {:?}",
+            texts.join("\n")
+        );
+
+        state.chrome.codegen_target = Target::Curl;
+        state.codegen_snippet = "curl https://api.example.com/items".into();
+        let texts = rendered_texts(&state);
+        assert!(texts.iter().any(|t| t == "Copy as cURL"));
+        assert!(texts.iter().any(|t| t.contains("curl https://api.example.com/items")));
     }
 }
 

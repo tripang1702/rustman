@@ -1,15 +1,17 @@
 //! What the app and the CLI need from storage, whatever backs it.
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::domain::collection::{Collection, SavedRequest};
-use crate::domain::environment::AppEnvironment;
+use crate::domain::collection::{Collection, CollectionAuth, CollectionSettings, SavedRequest};
+use crate::domain::environment::{AppEnvironment, EnvVariable};
 use crate::domain::group::Group;
 use crate::domain::history::HistoryEntry;
+use crate::domain::model::Scripts;
 
 /// Everything a workspace holds.
 #[derive(Debug, Clone, Default)]
@@ -22,6 +24,8 @@ pub struct Workspace {
     pub requests: Vec<SavedRequest>,
     /// By name.
     pub environments: Vec<AppEnvironment>,
+    /// Workspace-wide variables that apply to every request.
+    pub global_variables: BTreeMap<String, String>,
 }
 
 /// One write to a workspace.
@@ -30,6 +34,21 @@ pub enum Change {
     /// Adds a collection, or renames the one with its id and sets its
     /// source.
     PutCollection(Collection),
+    /// Replaces a collection's variables.
+    SetCollectionVariables {
+        id: String,
+        variables: Vec<EnvVariable>,
+    },
+    /// Replaces a collection's settings, or clears them with `None`.
+    SetCollectionSettings {
+        id: String,
+        settings: Option<Box<CollectionSettings>>,
+    },
+    /// Replaces a collection's runner tags.
+    SetCollectionTags {
+        id: String,
+        tags: Vec<String>,
+    },
     RenameCollection {
         id: String,
         name: String,
@@ -39,7 +58,27 @@ pub enum Change {
         id: String,
     },
     /// Adds a group; its id must be new.
-    AddGroup(Group),
+    AddGroup(Box<Group>),
+    /// Replaces a folder's variables.
+    SetGroupVariables {
+        id: String,
+        variables: Vec<EnvVariable>,
+    },
+    /// Replaces a folder's inherited auth, or clears it with `None`.
+    SetGroupAuth {
+        id: String,
+        auth: Option<Box<CollectionAuth>>,
+    },
+    /// Replaces a folder's inherited runner tags.
+    SetGroupTags {
+        id: String,
+        tags: Vec<String>,
+    },
+    /// Replaces a folder's pre-request, post-response and test scripts.
+    SetGroupScripts {
+        id: String,
+        scripts: Scripts,
+    },
     RenameGroup {
         id: String,
         name: String,
@@ -79,6 +118,8 @@ pub enum Change {
     DeleteEnvironment {
         id: String,
     },
+    /// Replaces the whole set of workspace-wide variables.
+    SetGlobalVariables(BTreeMap<String, String>),
 }
 
 /// Why a read or write failed, worded for the user.

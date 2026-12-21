@@ -10,10 +10,14 @@ fn app() -> (AppState, TempDir) {
     let mut state = crate::app::boot::load(dir.path().to_path_buf());
     for id in ["api", "other"] {
         let collection = Collection {
+            description: String::new(),
             id: id.into(),
             name: id.into(),
             created_at: 0,
             source: None,
+            variables: Vec::new(),
+            settings: None,
+            tags: Vec::new(),
         };
         storage::create_collection(&state.db(), &collection).unwrap();
         state.collections.push(collection);

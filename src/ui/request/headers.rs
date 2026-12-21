@@ -3,13 +3,15 @@
 
 use iced::Element;
 
+use crate::app::AppState;
 use crate::message::{AppMsg, MenuId, Message, RequestMsg};
-use crate::state::tabs::RequestTabState;
+use crate::state::tabs::{CompletionField, RequestTabState};
 use crate::ui::components::icon_button::{IconSize, icon_button_toggled};
 use crate::ui::components::kv_table::{Actions, Row, kv_table};
 use crate::ui::components::menu::{self, Align, Entry, Item};
 use crate::ui::components::scroll;
 use crate::ui::icons;
+use crate::ui::request::completion;
 use crate::ui::theme::{TEXT_SM, Tokens};
 use crate::ui::widgets::kv_table as bulk;
 
@@ -58,7 +60,7 @@ const ACTIONS: Actions<Message> = Actions {
     paste: Message::pasted,
 };
 
-pub fn view<'a>(tab: &'a RequestTabState, open_menu: Option<MenuId>, t: &'a Tokens) -> Element<'a, Message> {
+pub fn view<'a>(tab: &'a RequestTabState, state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
     if let Some(content) = &tab.headers_bulk {
         return bulk::bulk_panel(
             content,
@@ -66,6 +68,17 @@ pub fn view<'a>(tab: &'a RequestTabState, open_menu: Option<MenuId>, t: &'a Toke
             Message::Request(RequestMsg::HeadersBulkToggle),
         );
     }
+    let open_menu = state.chrome.open_menu;
+    let scope = tab
+        .completion
+        .is_some()
+        .then(|| state.scope_for_tab(tab, state.active_env()));
+    let completion = |field: CompletionField| {
+        scope.as_ref().and_then(|scope| {
+            completion::panel_for(tab, scope, &field, t)
+                .map(|panel| (panel, Message::Request(RequestMsg::CompletionDismissed)))
+        })
+    };
     let rows = tab
         .headers
         .iter()
@@ -79,6 +92,8 @@ pub fn view<'a>(tab: &'a RequestTabState, open_menu: Option<MenuId>, t: &'a Toke
                 .key
                 .eq_ignore_ascii_case("content-type")
                 .then(|| suggestions(i, &h.id, open_menu == Some(MenuId::HeaderSuggestions(i)), t)),
+            key_completion: completion(CompletionField::HeaderKey(h.id.clone())),
+            value_completion: completion(CompletionField::HeaderValue(h.id.clone())),
         })
         .collect();
     scroll::vertical(t, kv_table(t, rows, ACTIONS, "Add header", Some(HELP))).into()

@@ -103,6 +103,9 @@ pub(in crate::ui::layout) fn folder_dialog(state: &AppState) -> Element<'_, Mess
         .id(folder_name_input_id())
         .on_input(move |s| send(FolderDialogMsg::NameChanged(s)))
         .on_submit(send(FolderDialogMsg::Confirmed));
+    let tags = name_field(t, "smoke, auth", &dialog.tags)
+        .on_input(move |s| send(FolderDialogMsg::TagsChanged(s)))
+        .on_submit(send(FolderDialogMsg::Confirmed));
     let picker = Picker {
         checked: dialog.new_collection.is_none().then_some(dialog.parent.as_deref()).flatten(),
         new_collection: dialog.new_collection.as_deref(),
@@ -114,7 +117,16 @@ pub(in crate::ui::layout) fn folder_dialog(state: &AppState) -> Element<'_, Mess
     let placed = dialog.new_collection.is_some() || dialog.parent.is_some();
     let body = with_hint(
         t,
-        column![label(t, "Name"), name, Space::new().height(SPACE_XL), label(t, "Location"), locations(state, t, picker)],
+        column![
+            label(t, "Name"),
+            name,
+            Space::new().height(SPACE_MD),
+            label(t, "Tags"),
+            tags,
+            Space::new().height(SPACE_XL),
+            label(t, "Location"),
+            locations(state, t, picker)
+        ],
         (!placed).then_some("Choose where to put the folder"),
     );
     Dialog {

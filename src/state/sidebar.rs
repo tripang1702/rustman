@@ -2,11 +2,10 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use crate::domain::collection::SavedRequest;
-use crate::domain::environment::AppEnvironment;
+use crate::domain::collection::{CollectionAuth, SavedRequest};
+use crate::domain::environment::{AppEnvironment, EnvVariable};
 use crate::domain::group::ImportedCollection;
-use crate::domain::request::KeyValue;
-use crate::message::SidebarPanel;
+use crate::message::{SidebarPanel, VariablesTarget};
 use crate::ui::sidebar::collections::TreeCache;
 use crate::ui::sidebar::history::HistoryCache;
 
@@ -190,6 +189,8 @@ pub struct SaveDialog {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FolderDialog {
     pub name: String,
+    /// Runner tags as typed, comma-separated.
+    pub tags: String,
     /// The picked collection or folder; nothing is guessed.
     pub parent: Option<String>,
     /// The name typed into the inline "New collection" row while it is open.
@@ -207,7 +208,11 @@ pub struct SidebarState {
     /// Last row pressed and when, for double-click-to-rename.
     pub last_press: Option<(String, Instant)>,
     pub env_editing: Option<String>,
-    pub env_edit_rows: Vec<KeyValue>,
+    pub env_edit_rows: Vec<EnvVariable>,
+    /// The open collection/folder/global variables dialog.
+    pub variables_dialog: Option<VariablesDialog>,
+    /// The open folder auth dialog.
+    pub folder_auth_dialog: Option<FolderAuthDialog>,
     pub collapsed: bool,
     /// Collection names for files a pending commit deletes, from the last commit.
     pub git_removed_names: HashMap<String, String>,
@@ -245,24 +250,71 @@ impl SidebarState {
             if key.is_empty() || !seen.insert(key.to_owned()) {
                 return true;
             }
-            env.variables.get(key).inspect(|stored| row.value.clone_from(stored)).is_some()
+            match env.variables.iter().find(|v| v.key.trim() == key) {
+                Some(stored) => {
+                    row.value = stored.value.clone();
+                    true
+                }
+                None => false,
+            }
         });
-        let added = variable_rows(env.variables.iter().filter(|(key, _)| !seen.contains(key.as_str())));
-        self.env_edit_rows.extend(added);
+        let mut present: HashSet<String> = self
+            .env_edit_rows
+            .iter()
+            .map(|r| r.key.trim().to_owned())
+            .filter(|k| !k.is_empty())
+            .collect();
+        for variable in &env.variables {
+            let key = variable.key.trim();
+            if key.is_empty() || !present.insert(key.to_owned()) {
+                continue;
+            }
+            let mut added = variable.clone();
+            if added.id.is_empty() {
+                added.id = uuid::Uuid::new_v4().to_string();
+            }
+            self.env_edit_rows.push(added);
+        }
     }
 }
 
+/// An open auth editor for a folder. `auth.auth_type == Inherit` means the
+/// folder defers to its parent, stored as no auth at all.
+#[derive(Debug, Clone)]
+pub struct FolderAuthDialog {
+    pub id: String,
+    pub auth: CollectionAuth,
+    /// Runner tags as typed, comma-separated.
+    pub tags: String,
+    pub pre_request_editor: iced::widget::text_editor::Content,
+    pub post_response_editor: iced::widget::text_editor::Content,
+    pub tests_editor: iced::widget::text_editor::Content,
+}
+
+/// An open variables editor for a collection, folder or the workspace.
+#[derive(Debug, Clone)]
+pub struct VariablesDialog {
+    pub target: VariablesTarget,
+    pub rows: Vec<EnvVariable>,
+}
+
 /// Editor rows for `variables`, sorted by name.
-pub fn variable_rows<'a>(variables: impl Iterator<Item = (&'a String, &'a String)>) -> Vec<KeyValue> {
-    let mut rows: Vec<KeyValue> = variables
-        .map(|(key, value)| KeyValue { key: key.clone(), value: value.clone(), ..KeyValue::new_empty() })
+pub fn variable_rows<'a>(variables: impl Iterator<Item = &'a EnvVariable>) -> Vec<EnvVariable> {
+    let mut rows: Vec<EnvVariable> = variables
+        .map(|v| {
+            let mut row = v.clone();
+            if row.id.is_empty() {
+                row.id = uuid::Uuid::new_v4().to_string();
+            }
+            row
+        })
         .collect();
     rows.sort_by(|a, b| a.key.cmp(&b.key));
     rows
 }
 
 /// Whether row `index` repeats the key of an earlier row, which wins.
-pub fn shadowed(rows: &[KeyValue], index: usize) -> bool {
+pub fn shadowed(rows: &[EnvVariable], index: usize) -> bool {
     let key = rows[index].key.trim();
     !key.is_empty() && rows[..index].iter().any(|r| r.key.trim() == key)
 }
@@ -278,6 +330,8 @@ impl Default for SidebarState {
             last_press: None,
             env_editing: None,
             env_edit_rows: Vec::new(),
+            variables_dialog: None,
+            folder_auth_dialog: None,
             collapsed: false,
             git_removed_names: HashMap::new(),
             tree_cache: RefCell::default(),

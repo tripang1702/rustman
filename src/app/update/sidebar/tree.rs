@@ -27,7 +27,7 @@ pub(super) fn handle(state: &mut AppState, msg: SidebarMsg) -> Task<Message> {
         SidebarMsg::NewGroupIn {
             parent_id,
             parent_is_collection,
-        } => new_group(state, &parent_id, parent_is_collection, NEW_FOLDER),
+        } => new_group(state, &parent_id, parent_is_collection, NEW_FOLDER, Vec::new()),
         SidebarMsg::CloneRequest { id, collection_id } => return clone_request(state, &id, &collection_id),
         SidebarMsg::RenameStarted(target) => return start_rename(state, target),
         SidebarMsg::RenameEdited(name) => {
@@ -117,6 +117,16 @@ fn finish_gesture(state: &mut AppState) -> Task<Message> {
 /// Opens a request, or toggles a collection or folder. A second click on the
 /// same row within [`DOUBLE_CLICK`] renames it instead.
 fn click(state: &mut AppState, id: String) -> Task<Message> {
+    if let Some((collection_id, request_id)) = find_example(&state.requests, &id) {
+        state.sidebar.last_press = None;
+        state.collection_page = None;
+        state.example_view = Some(crate::state::examples::ExampleView {
+            collection_id,
+            request_id,
+            example_id: id,
+        });
+        return Task::none();
+    }
     let double = state
         .sidebar
         .last_press
@@ -126,6 +136,9 @@ fn click(state: &mut AppState, id: String) -> Task<Message> {
     let kind = workspace::node_kind(&state.collections, &state.groups, &state.requests, &id);
     match kind {
         Some(NodeKind::Collection | NodeKind::Group) => {
+            if kind == Some(NodeKind::Collection) {
+                crate::app::update::collection::open_collection(state, &id, None);
+            }
             toggle_expanded(state, &id);
             if double {
                 let target = if kind == Some(NodeKind::Collection) {
@@ -140,6 +153,8 @@ fn click(state: &mut AppState, id: String) -> Task<Message> {
             let Some(request) = find_request(&state.requests, &id) else {
                 return Task::none();
             };
+            state.collection_page = None;
+            state.example_view = None;
             state.tabs.open_request(request);
             if double {
                 let collection_id = request.collection_id.clone();
@@ -163,10 +178,22 @@ fn find_request<'a>(requests: &'a HashMap<String, Vec<SavedRequest>>, id: &str) 
     requests.values().flatten().find(|r| r.id == id)
 }
 
+fn find_example(requests: &HashMap<String, Vec<SavedRequest>>, id: &str) -> Option<(String, String)> {
+    requests.values().flatten().find_map(|request| {
+        request
+            .examples
+            .iter()
+            .any(|example| example.id == id)
+            .then(|| (request.collection_id.clone(), request.id.clone()))
+    })
+}
+
 fn open_request(state: &mut AppState, id: &str) {
     let Some(request) = find_request(&state.requests, id) else {
         return;
     };
+    state.collection_page = None;
+    state.example_view = None;
     state.tabs.open_request(request);
     let (collection_id, group_id) = (request.collection_id.clone(), request.group_id.clone());
     expand_to_request(state, &collection_id, group_id.as_deref());
@@ -178,10 +205,14 @@ pub(super) const NEW_FOLDER: &str = "New Folder";
 /// Adds a collection and returns its id.
 pub(in crate::app::update) fn new_collection(state: &mut AppState, name: &str) -> String {
     let collection = Collection {
+        description: String::new(),
         id: uuid::Uuid::new_v4().to_string(),
         name: name.to_owned(),
         created_at: chrono::Utc::now().timestamp_millis(),
         source: None,
+        variables: Vec::new(),
+        settings: None,
+        tags: Vec::new(),
     };
     state.write(vec![Change::PutCollection(collection.clone())]);
     let id = collection.id.clone();
@@ -204,14 +235,23 @@ fn new_request(state: &mut AppState, parent_id: &str, parent_is_collection: bool
     let request = SavedRequest::new_in_group(collection_id.clone(), group_id, "New Request".to_owned(), order);
     state.write(vec![Change::PutRequest(Box::new(request.clone()))]);
     expand_to_request(state, &request.collection_id, request.group_id.as_deref());
+    state.collection_page = None;
+    state.example_view = None;
     state.tabs.open_request(&request);
     state.requests.entry(collection_id).or_default().push(request);
 }
 
-pub(super) fn new_group(state: &mut AppState, parent_id: &str, parent_is_collection: bool, name: &str) {
+pub(super) fn new_group(
+    state: &mut AppState,
+    parent_id: &str,
+    parent_is_collection: bool,
+    name: &str,
+    tags: Vec<String>,
+) {
     let order = workspace::next_group_order(&state.groups, parent_id, parent_is_collection);
-    let group = Group::new(parent_id.to_owned(), parent_is_collection, name.to_owned(), order);
-    state.write(vec![Change::AddGroup(group.clone())]);
+    let mut group = Group::new(parent_id.to_owned(), parent_is_collection, name.to_owned(), order);
+    group.tags = tags;
+    state.write(vec![Change::AddGroup(Box::new(group.clone()))]);
     state.groups.push(group);
     expand_to(state, parent_id, parent_is_collection);
 }
@@ -228,6 +268,8 @@ fn clone_request(state: &mut AppState, id: &str, collection_id: &str) -> Task<Me
     let names: Vec<&str> = siblings.iter().map(|r| r.name.as_str()).collect();
     let copy = original.duplicate_in(collection_id.to_owned(), clone_name(&original.name, &names));
     state.write(vec![Change::PutRequest(Box::new(copy.clone()))]);
+    state.collection_page = None;
+    state.example_view = None;
     state.tabs.open_request(&copy);
     expand_to_request(state, &copy.collection_id, copy.group_id.as_deref());
     let target = RenameTarget::Request {

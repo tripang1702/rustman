@@ -14,6 +14,7 @@ pub(super) fn handle(state: &mut AppState, msg: FolderDialogMsg) -> Task<Message
         state.chrome.open_menu = None;
         state.sidebar.folder_dialog = Some(FolderDialog {
             name: String::new(),
+            tags: String::new(),
             parent: active_location(state),
             new_collection: state.collections.is_empty().then(String::new),
         });
@@ -28,6 +29,7 @@ pub(super) fn handle(state: &mut AppState, msg: FolderDialogMsg) -> Task<Message
     };
     match msg {
         FolderDialogMsg::NameChanged(name) => dialog.name = name,
+        FolderDialogMsg::TagsChanged(tags) => dialog.tags = tags,
         FolderDialogMsg::ParentSelected(id) => {
             dialog.parent = Some(id);
             dialog.new_collection = None;
@@ -72,7 +74,14 @@ fn confirm(state: &mut AppState) {
         state.sidebar.folder_dialog = Some(dialog);
         return;
     };
-    new_group(state, &parent, parent_is_collection, or_default(&dialog.name, NEW_FOLDER));
+    let tags = rustman_core::runner::parse_tag_list(&dialog.tags);
+    new_group(
+        state,
+        &parent,
+        parent_is_collection,
+        or_default(&dialog.name, NEW_FOLDER),
+        tags,
+    );
 }
 
 fn or_default<'a>(typed: &'a str, default: &'a str) -> &'a str {
@@ -87,6 +96,7 @@ mod tests {
     use crate::domain::group::Group;
     use crate::message::SidebarMsg;
     use crate::test_support::TempDir;
+    use rustman_core::store::Change;
 
     fn app() -> (AppState, TempDir) {
         let dir = TempDir::new("folder-dialog");
@@ -99,10 +109,14 @@ mod tests {
 
     fn collection(state: &mut AppState, id: &str) {
         state.collections.push(Collection {
+            description: String::new(),
             id: id.into(),
             name: id.into(),
             created_at: 0,
             source: None,
+            variables: Vec::new(),
+            settings: None,
+            tags: Vec::new(),
         });
     }
 
@@ -136,6 +150,7 @@ mod tests {
         let folder_id = folder.id.clone();
         state.groups.push(folder);
         let request = SavedRequest::new_in_group("c".into(), Some(folder_id.clone()), "List".into(), 0);
+        state.collection_page = None;
         state.tabs.open_request(&request);
         state.requests.insert("c".into(), vec![request]);
         send(&mut state, FolderDialogMsg::Opened);
@@ -154,6 +169,26 @@ mod tests {
         send(&mut state, FolderDialogMsg::Confirmed);
         let billing = state.collections.iter().find(|c| c.name == "Billing").expect("collection created");
         assert_eq!(folders_in(&state, &billing.id), ["Invoices"]);
+    }
+
+    #[test]
+    fn new_folders_keep_typed_tags() {
+        let (mut state, dir) = app();
+        let collection = Collection::new("c".into());
+        let collection_id = collection.id.clone();
+        state.write(vec![Change::PutCollection(collection.clone())]);
+        state.collections.push(collection);
+        send(&mut state, FolderDialogMsg::Opened);
+        send(&mut state, FolderDialogMsg::ParentSelected(collection_id));
+        send(&mut state, FolderDialogMsg::NameChanged("Tagged".into()));
+        send(&mut state, FolderDialogMsg::TagsChanged(" smoke , nested ".into()));
+        send(&mut state, FolderDialogMsg::Confirmed);
+        let folder = state.groups.iter().find(|g| g.name == "Tagged").expect("folder created");
+        assert_eq!(folder.tags, ["smoke", "nested"]);
+        drop(state);
+        let reloaded = crate::app::boot::load(dir.path().to_path_buf());
+        let folder = reloaded.groups.iter().find(|g| g.name == "Tagged").expect("folder reloaded");
+        assert_eq!(folder.tags, ["smoke", "nested"]);
     }
 
     #[test]

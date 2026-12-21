@@ -90,13 +90,15 @@
       "jwt_subject": "user-42",
       "jwt_algo": "HS256",
       "pre_request_script": "env.set(\"started\", now())\n",
+      "post_response_script": "print(\"after\")\n",
       "test_script": "test(\"ok\", status == 200)\n",
       "saved_as": [
         "col-storefront",
         "req-full"
       ],
       "active_request_tab": "Scripts",
-      "active_response_tab": "Tests"
+      "active_response_tab": "Tests",
+      "saved_group_id": "grp-products"
     },
     {
       "id": "tab-scratch",

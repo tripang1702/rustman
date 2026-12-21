@@ -8,6 +8,7 @@ pub mod headers;
 pub mod history;
 pub mod ids;
 pub mod model;
+pub mod proxy;
 pub mod request;
 pub mod resolved;
 pub mod response;

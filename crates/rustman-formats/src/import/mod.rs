@@ -1,13 +1,24 @@
-//! Collection files in, collection files out: Postman, OpenAPI/Swagger,
-//! HTTPie exports and Rustman's own format, plus pasted HTTPie commands.
+//! Collection files in, collection files out: Postman, Bruno,
+//! OpenAPI/Swagger, `OpenCollection`, HAR, WSDL, Insomnia, HTTPie exports and
+//! Rustman's own format, plus pasted HTTPie commands.
 
+pub mod bruno;
+mod common;
+pub mod har;
 pub mod httpie;
 pub mod httpie_export;
+pub mod insomnia;
+pub mod opencollection;
 pub mod postman;
 mod registry;
 pub mod swagger;
+pub mod wsdl;
 mod yaml;
 
+pub use bruno::{
+    BrunoFile, bruno_dir_format, find_bruno_projects, import_bruno_dir, import_bruno_files,
+    is_bruno_project,
+};
 pub use registry::{Confidence, FormatRegistry, Importer};
 
 use std::borrow::Cow;
@@ -16,7 +27,9 @@ use std::collections::BTreeMap;
 use rustman_core::domain::collection::{Collection, SavedRequest};
 use rustman_core::domain::environment::AppEnvironment;
 use rustman_core::domain::group::{ImportedCollection, ImportedGroup};
-use rustman_core::secrets::strip_collection_secrets;
+use rustman_core::secrets::{
+    strip_collection_local_source, strip_collection_secrets, strip_secret_variables,
+};
 use serde::{Deserialize, Serialize};
 
 /// The collections an import produced, the environments holding the
@@ -25,7 +38,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default)]
 pub struct ImportOutcome {
     pub collections: Vec<ImportedCollection>,
-    /// New and inactive, e.g. a Postman collection's own variables.
+    /// New and inactive, e.g. an `OpenCollection` or Insomnia export's
+    /// environments.
     pub environments: Vec<AppEnvironment>,
     pub warnings: Vec<String>,
     /// The OpenAPI `operationId` each request was made from, by request id.
@@ -55,8 +69,10 @@ impl From<Vec<ImportedCollection>> for ImportOutcome {
 pub struct ExportOptions {
     /// Whether credentials go in the file. Off by default, so a file made to
     /// be shared holds none: each bearer token, Basic password, API key
-    /// value, JWT secret, Cookie auth string and cookie row value is written
-    /// empty, as is the value of every credential header row
+    /// value, JWT secret, Cookie auth string, OAuth 2.0 client secret,
+    /// password and cached tokens, AWS secret access key and session token,
+    /// WSSE, Digest and NTLM passwords and cookie row value is written empty, as is the value
+    /// of every credential header row
     /// ([`is_credential_name`](rustman_core::secrets::is_credential_name))
     /// and of every source header naming no `{{variable}}`, and a URL's
     /// `user:password@` loses its password.
@@ -68,14 +84,18 @@ pub struct ExportOptions {
 }
 
 impl ExportOptions {
-    /// `collection` as an export with these options writes it.
+    /// `collection` as an export with these options writes it. Secret
+    /// variables are always blanked, even when `include_secrets` is on, and
+    /// the source's local folder path is always left out.
     pub(crate) fn apply(self, collection: &ImportedCollection) -> Cow<'_, ImportedCollection> {
+        let mut out = collection.clone();
         if self.include_secrets {
-            return Cow::Borrowed(collection);
+            strip_secret_variables(&mut out);
+        } else {
+            strip_collection_secrets(&mut out);
         }
-        let mut shared = collection.clone();
-        strip_collection_secrets(&mut shared);
-        Cow::Owned(shared)
+        strip_collection_local_source(&mut out);
+        Cow::Owned(out)
     }
 }
 
@@ -179,6 +199,116 @@ mod native_tests {
         let back = native_import(json).expect("single-object form must import");
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].collection.id, "c1");
+    }
+
+    #[test]
+    fn tags_round_trip_through_native_export_and_import() {
+        use rustman_core::domain::group::Group;
+
+        let mut collection = Collection::new("Tagged".into());
+        collection.tags = vec!["collection".into()];
+        let group = Group {
+            description: String::new(),
+            id: "g1".into(),
+            parent_id: collection.id.clone(),
+            parent_is_collection: true,
+            name: "Folder".into(),
+            sort_order: 0,
+            variables: Vec::new(),
+            auth: None,
+            tags: vec!["folder".into()],
+            scripts: Default::default(),
+        };
+        let mut request = SavedRequest::new_in(collection.id.clone(), "One".into());
+        request.group_id = Some("g1".into());
+        request.tags = vec!["request".into(), "fast".into()];
+        let file = ImportedCollection::from_parts(collection, &[group], &[request]);
+        let json = native_export(&file, ExportOptions::default());
+        let back = native_import(&json).expect("native import");
+        assert_eq!(back[0].collection.tags, ["collection"]);
+        assert_eq!(back[0].groups[0].tags, ["folder"]);
+        assert_eq!(back[0].groups[0].requests[0].tags, ["request", "fast"]);
+    }
+
+    #[test]
+    fn exports_leave_out_the_local_folder_path() {
+        let mut collection = Collection::new("Local".into());
+        collection.source = Some(rustman_core::domain::collection::CollectionSource {
+            url: String::new(),
+            format: "Bruno collection".into(),
+            fetched_at: 0,
+            etag: None,
+            last_modified: None,
+            headers: Vec::new(),
+            operations: Default::default(),
+            local_folder: Some("/Users/someone/bruno/Shop".into()),
+        });
+        let file = ImportedCollection::from_parts(collection, &[], &[]);
+        for include_secrets in [false, true] {
+            let json = native_export(&file, ExportOptions { include_secrets });
+            assert!(!json.contains("/Users/someone/bruno/Shop"), "{json}");
+        }
+    }
+
+    #[test]
+    fn native_export_never_writes_secret_variable_values() {
+        use rustman_core::domain::environment::EnvVariable;
+        use rustman_core::domain::group::Group;
+
+        let mut collection = Collection::new("Secrets".into());
+        collection.settings = Some(Box::new(
+            rustman_core::domain::collection::CollectionSettings {
+                response_vars: vec![EnvVariable {
+                    secret: true,
+                    ..EnvVariable::new("response_token".into(), "response-secret".into())
+                }],
+                ..Default::default()
+            },
+        ));
+        collection.variables = vec![EnvVariable {
+            secret: true,
+            ..EnvVariable::new("token".into(), "collection-secret".into())
+        }];
+        let group = Group {
+            description: String::new(),
+            id: "g1".into(),
+            parent_id: collection.id.clone(),
+            parent_is_collection: true,
+            name: "Folder".into(),
+            sort_order: 0,
+            variables: vec![EnvVariable {
+                secret: true,
+                ..EnvVariable::new("folder_token".into(), "folder-secret".into())
+            }],
+            auth: None,
+            tags: Vec::new(),
+            scripts: Default::default(),
+        };
+        let mut request = SavedRequest::new_in(collection.id.clone(), "One".into());
+        request.group_id = Some("g1".into());
+        request.request_vars = vec![EnvVariable {
+            secret: true,
+            ..EnvVariable::new("request_token".into(), "request-secret".into())
+        }];
+        let file = ImportedCollection::from_parts(collection, &[group], &[request]);
+
+        for options in [
+            ExportOptions {
+                include_secrets: true,
+            },
+            ExportOptions::default(),
+        ] {
+            let json = native_export(&file, options);
+            for secret in [
+                "collection-secret",
+                "folder-secret",
+                "request-secret",
+                "response-secret",
+            ] {
+                assert!(!json.contains(secret), "{secret} leaked: {json}");
+            }
+            assert!(json.contains("\"secret\": true"), "{json}");
+        }
     }
 }
 

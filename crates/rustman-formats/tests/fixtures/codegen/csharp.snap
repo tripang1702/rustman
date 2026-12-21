@@ -1,0 +1,51 @@
+--- json ---
+using System;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text;
+
+using var client = new HttpClient();
+using var request = new HttpRequestMessage(new HttpMethod("POST"), "https://api.example.com/v1/items?tag=a%20b");
+request.Headers.TryAddWithoutValidation("Authorization", "Bearer secret-token");
+request.Headers.TryAddWithoutValidation("X-Trace", "abc123");
+request.Content = new StringContent("{\"name\":\"Rustman\"}", Encoding.UTF8);
+request.Content.Headers.ContentType = MediaTypeHeaderValue.Parse("application/json");
+
+using var response = await client.SendAsync(request);
+Console.WriteLine((int)response.StatusCode);
+Console.WriteLine(await response.Content.ReadAsStringAsync());
+--- urlencoded ---
+using System;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text;
+
+using var client = new HttpClient();
+using var request = new HttpRequestMessage(new HttpMethod("POST"), "https://api.example.com/login");
+request.Headers.TryAddWithoutValidation("X-Trace", "abc123");
+request.Content = new StringContent("user=rustman&note=a+b%26c", Encoding.UTF8);
+request.Content.Headers.ContentType = MediaTypeHeaderValue.Parse("application/x-www-form-urlencoded");
+
+using var response = await client.SendAsync(request);
+Console.WriteLine((int)response.StatusCode);
+Console.WriteLine(await response.Content.ReadAsStringAsync());
+--- multipart ---
+using System;
+using System.IO;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text;
+
+using var client = new HttpClient();
+using var request = new HttpRequestMessage(new HttpMethod("POST"), "https://api.example.com/upload");
+request.Headers.TryAddWithoutValidation("X-Trace", "abc123");
+var content = new MultipartFormDataContent();
+content.Add(new StringContent("rustman", Encoding.UTF8), "name");
+var file = new ByteArrayContent(File.ReadAllBytes("avatar.png"));
+file.Headers.ContentType = MediaTypeHeaderValue.Parse("image/png");
+content.Add(file, "avatar", "avatar.png");
+request.Content = content;
+
+using var response = await client.SendAsync(request);
+Console.WriteLine((int)response.StatusCode);
+Console.WriteLine(await response.Content.ReadAsStringAsync());

@@ -1,6 +1,9 @@
 use iced::Element;
 
-use crate::message::{FolderDialogMsg, ImportMsg, Message, RefreshMsg, RequestMsg, SidebarMsg};
+use crate::message::{
+    ExampleMsg, FolderDialogMsg, ImportMsg, Message, RefreshMsg, RequestMsg, RunnerMsg,
+    SidebarMsg,
+};
 use crate::state::sidebar::{DeleteTarget, RenameTarget};
 use crate::ui::components::menu::{self, Entry, Item};
 use crate::ui::components::tooltip::shortcut;
@@ -28,6 +31,16 @@ pub fn row_menu(t: &'static Tokens, row: &Row) -> Element<'static, Message> {
             let parent_is_collection = matches!(row.kind, RowKind::Collection { .. });
             entries.push(new_request(id.clone(), parent_is_collection));
             entries.push(new_folder(id.clone(), parent_is_collection));
+            if parent_is_collection {
+                entries.push(
+                    Item::new(
+                        "Run collection",
+                        Message::Runner(RunnerMsg::OpenCollection(id.clone())),
+                    )
+                    .icon(icons::play())
+                    .into(),
+                );
+            }
             entries.push(Entry::Separator);
             let target = if parent_is_collection {
                 RenameTarget::Collection { id: id.clone() }
@@ -35,6 +48,23 @@ pub fn row_menu(t: &'static Tokens, row: &Row) -> Element<'static, Message> {
                 RenameTarget::Group { id: id.clone() }
             };
             entries.push(rename(target));
+            let variables_target = if parent_is_collection {
+                crate::message::VariablesTarget::Collection(id.clone())
+            } else {
+                crate::message::VariablesTarget::Folder(id.clone())
+            };
+            entries.push(
+                Item::new("Variables…", side(SidebarMsg::VariablesOpened(variables_target)))
+                    .icon(icons::braces())
+                    .into(),
+            );
+            if !parent_is_collection {
+                entries.push(
+                    Item::new("Folder settings…", side(SidebarMsg::FolderAuthOpened(id.clone())))
+                        .icon(icons::lock())
+                        .into(),
+                );
+            }
             if let RowKind::Collection { refreshable: true, .. } = row.kind {
                 entries.push(refresh(id.clone()));
             }
@@ -42,6 +72,11 @@ pub fn row_menu(t: &'static Tokens, row: &Row) -> Element<'static, Message> {
                 entries.push(
                     Item::new("Export…", Message::Import(ImportMsg::OpenExportDialog(id.clone())))
                         .icon(icons::export())
+                        .into(),
+                );
+                entries.push(
+                    Item::new("Export docs", Message::Import(ImportMsg::ExportDocs(id.clone())))
+                        .icon(icons::globe())
                         .into(),
                 );
             }
@@ -53,6 +88,17 @@ pub fn row_menu(t: &'static Tokens, row: &Row) -> Element<'static, Message> {
             })));
         }
         RowKind::Request { collection_id, .. } => {
+            entries.push(
+                Item::new(
+                    "Create example",
+                    Message::Example(ExampleMsg::CreateOpened {
+                        collection_id: collection_id.clone(),
+                        request_id: id.clone(),
+                    }),
+                )
+                .icon(icons::file_plus())
+                .into(),
+            );
             entries.push(
                 Item::new(
                     "Duplicate",
@@ -73,6 +119,50 @@ pub fn row_menu(t: &'static Tokens, row: &Row) -> Element<'static, Message> {
                 id,
                 collection_id: collection_id.clone(),
             }));
+        }
+        RowKind::Example {
+            collection_id,
+            request_id,
+            ..
+        } => {
+            entries.push(
+                Item::new(
+                    "Open",
+                    Message::Example(ExampleMsg::Opened {
+                        collection_id: collection_id.clone(),
+                        request_id: request_id.clone(),
+                        example_id: id.clone(),
+                    }),
+                )
+                .icon(icons::eye())
+                .into(),
+            );
+            entries.push(
+                Item::new(
+                    "Try",
+                    Message::Example(ExampleMsg::TryRequested {
+                        collection_id: collection_id.clone(),
+                        request_id: request_id.clone(),
+                        example_id: id.clone(),
+                    }),
+                )
+                .icon(icons::play())
+                .into(),
+            );
+            entries.push(Entry::Separator);
+            entries.push(
+                Item::new(
+                    "Delete",
+                    Message::Example(ExampleMsg::Delete {
+                        collection_id: collection_id.clone(),
+                        request_id: request_id.clone(),
+                        example_id: id,
+                    }),
+                )
+                .icon(icons::trash())
+                .styled(t.on_raised.status.error, UI_FONT)
+                .into(),
+            );
         }
         RowKind::Empty { .. } => {}
     }
@@ -99,6 +189,12 @@ pub fn new_menu(t: &'static Tokens) -> Element<'static, Message> {
         )
         .icon(icons::import())
         .shortcut(shortcut("I"))
+        .into(),
+        Item::new(
+            "Import Bruno folder or projects…",
+            Message::Import(ImportMsg::ImportCollectionFolder),
+        )
+        .icon(icons::folder())
         .into(),
         Item::new("Export…", Message::Import(ImportMsg::ExportAllCollections))
             .icon(icons::export())
@@ -132,7 +228,7 @@ fn new_folder(parent_id: String, parent_is_collection: bool) -> Entry<'static, M
 }
 
 /// Fetches the collection's source again; for collections imported from a
-/// URL.
+/// URL or local folder.
 pub fn refresh_message(collection_id: String) -> Message {
     Message::Import(ImportMsg::Refresh(RefreshMsg::Asked(collection_id)))
 }

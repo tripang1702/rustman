@@ -6,7 +6,7 @@ use iced::widget::{Space, button, container, mouse_area, row, svg, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::app::AppState;
-use crate::message::{Message, PaletteMsg, SettingsMsg, SidebarMsg, WindowMsg};
+use crate::message::{Message, PaletteMsg, RunnerMsg, SettingsMsg, SidebarMsg, WindowMsg};
 use crate::ui::components::icon_button::{IconSize, icon_button};
 use crate::ui::components::Surface;
 use crate::ui::components::kbd::{KeyCap, kbd};
@@ -109,6 +109,13 @@ pub fn search_style(t: &Tokens, status: iced::widget::button::Status) -> iced::w
 fn controls<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
     let layout_icon = if state.horizontal_layout { icons::columns() } else { icons::rows() };
     let toggles = row![
+        tooltip(
+            t,
+            icon_button(t, icons::play(), IconSize::Medium)
+                .on_press(Message::Runner(RunnerMsg::Open)),
+            "Collection runner",
+            None,
+        ),
         tooltip(
             t,
             icon_button(t, icons::panel_left(), IconSize::Medium)

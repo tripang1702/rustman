@@ -7,6 +7,7 @@ use iced::{Alignment, Background, Border, Element, Font, Length, Padding};
 
 use crate::message::KvField;
 use crate::ui::components::hover_box::hover_box;
+use crate::ui::components::menu::{self, Align};
 use crate::ui::components::icon_button::IconSize;
 use crate::ui::components::{field, hairline, icon_button, tooltip, vhairline};
 use crate::ui::icons;
@@ -29,6 +30,11 @@ pub struct Row<'a, M> {
     pub value: &'a str,
     /// Shown after the value input (a header's value suggestions).
     pub suffix: Option<Element<'a, M>>,
+    /// Variable-completion panel floating under the key cell, and its
+    /// dismissal message.
+    pub key_completion: Option<(Element<'a, M>, M)>,
+    /// Variable-completion panel floating under the value cell.
+    pub value_completion: Option<(Element<'a, M>, M)>,
 }
 
 /// The id of a data row's input, shared by the table and whatever moves the
@@ -84,7 +90,9 @@ pub fn kv_table<'a, M: Clone + 'a>(
 fn data_row<'a, M: Clone + 'a>(t: &'a Tokens, r: Row<'a, M>, a: Actions<M>) -> Element<'a, M> {
     let id = r.id;
     let key = cell(t, "Key", r.key, MONO, Some(input_id(id, KvField::Key)), move |s| (a.key)(id.to_owned(), s), a.paste);
+    let key = wrap_completion(key, r.key_completion);
     let value = cell(t, "Value", r.value, MONO, Some(input_id(id, KvField::Value)), move |s| (a.value)(id.to_owned(), s), a.paste);
+    let value = wrap_completion(value, r.value_completion);
     let mut value_cell = row![value].align_y(Alignment::Center);
     if let Some(suffix) = r.suffix {
         value_cell = value_cell.push(suffix);
@@ -106,6 +114,16 @@ fn data_row<'a, M: Clone + 'a>(t: &'a Tokens, r: Row<'a, M>, a: Actions<M>) -> E
         ..Default::default()
     });
     hover(tinted, row![Space::new().width(Length::Fill), container(remove).center(EDGE_CELL)])
+}
+
+fn wrap_completion<'a, M: Clone + 'a>(
+    anchor: Element<'a, M>,
+    completion: Option<(Element<'a, M>, M)>,
+) -> Element<'a, M> {
+    match completion {
+        Some((panel, dismiss)) => menu::popover(anchor, Some(panel), Align::Start, dismiss),
+        None => anchor,
+    }
 }
 
 fn placeholder_row<'a, M: Clone + 'a>(t: &'a Tokens, a: Actions<M>, placeholder: &'a str) -> Element<'a, M> {

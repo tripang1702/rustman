@@ -83,6 +83,10 @@ pub fn globe<'a>() -> Text<'a> {
 pub fn braces<'a>() -> Text<'a> {
     glyph('\u{e36a}')
 } // braces
+/// The code generator trigger: `</>` in the monospace face.
+pub fn code<'a>() -> Text<'a> {
+    text("</>").font(crate::ui::theme::MONO).size(DEFAULT_SIZE)
+}
 pub fn check<'a>() -> Text<'a> {
     glyph('\u{e06c}')
 } // check

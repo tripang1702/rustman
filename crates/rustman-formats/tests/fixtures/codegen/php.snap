@@ -1,0 +1,51 @@
+--- json ---
+<?php
+$ch = curl_init("https://api.example.com/v1/items?tag=a%20b");
+curl_setopt_array($ch, [
+    CURLOPT_CUSTOMREQUEST => "POST",
+    CURLOPT_HTTPHEADER => [
+        "Authorization: Bearer secret-token",
+        "Content-Type: application/json",
+        "X-Trace: abc123",
+    ],
+    CURLOPT_POSTFIELDS => "{\"name\":\"Rustman\"}",
+    CURLOPT_RETURNTRANSFER => true,
+]);
+$response = curl_exec($ch);
+curl_close($ch);
+echo $response;
+--- urlencoded ---
+<?php
+$ch = curl_init("https://api.example.com/login");
+curl_setopt_array($ch, [
+    CURLOPT_CUSTOMREQUEST => "POST",
+    CURLOPT_HTTPHEADER => [
+        "X-Trace: abc123",
+        "Content-Type: application/x-www-form-urlencoded",
+    ],
+    CURLOPT_POSTFIELDS => http_build_query([
+        "user" => "rustman",
+        "note" => "a b&c",
+    ]),
+    CURLOPT_RETURNTRANSFER => true,
+]);
+$response = curl_exec($ch);
+curl_close($ch);
+echo $response;
+--- multipart ---
+<?php
+$ch = curl_init("https://api.example.com/upload");
+curl_setopt_array($ch, [
+    CURLOPT_CUSTOMREQUEST => "POST",
+    CURLOPT_HTTPHEADER => [
+        "X-Trace: abc123",
+    ],
+    CURLOPT_POSTFIELDS => [
+        "name" => "rustman",
+        "avatar" => new CURLFile("avatar.png", "image/png", "avatar.png"),
+    ],
+    CURLOPT_RETURNTRANSFER => true,
+]);
+$response = curl_exec($ch);
+curl_close($ch);
+echo $response;

@@ -1,0 +1,22 @@
+--- json ---
+curl \
+  --request POST \
+  --url 'https://api.example.com/v1/items?tag=a%20b' \
+  --header 'Authorization: Bearer secret-token' \
+  --header 'Content-Type: application/json' \
+  --header 'X-Trace: abc123' \
+  --data-raw '{"name":"Rustman"}'
+--- urlencoded ---
+curl \
+  --request POST \
+  --url https://api.example.com/login \
+  --header 'X-Trace: abc123' \
+  --data-urlencode user=rustman \
+  --data-urlencode 'note=a b&c'
+--- multipart ---
+curl \
+  --request POST \
+  --url https://api.example.com/upload \
+  --header 'X-Trace: abc123' \
+  --form-string name=rustman \
+  --form avatar=@avatar.png

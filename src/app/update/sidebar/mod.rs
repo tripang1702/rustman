@@ -1,8 +1,10 @@
 mod delete;
 mod environments;
+pub(super) mod folder_auth;
 mod folder_dialog;
 mod history;
 mod tree;
+mod variables;
 
 use iced::Task;
 use rustman_core::store::HistoryStore;
@@ -40,7 +42,17 @@ pub(super) fn handle(state: &mut AppState, msg: SidebarMsg) -> Task<Message> {
         | SidebarMsg::EnvironmentVarAdded(_)
         | SidebarMsg::EnvironmentVarKeyChanged(..)
         | SidebarMsg::EnvironmentVarValueChanged(..)
-        | SidebarMsg::EnvironmentVarRemoved(..) => environments::handle(state, msg),
+        | SidebarMsg::EnvironmentVarToggled(..)
+        | SidebarMsg::EnvironmentVarKindChanged(..)
+        | SidebarMsg::EnvironmentVarSecretToggled(..)
+        | SidebarMsg::EnvironmentVarDescriptionChanged(..)
+        | SidebarMsg::EnvironmentVarRemoved(..)
+        | SidebarMsg::EnvironmentColorChanged(..)
+        | SidebarMsg::EnvironmentParentChanged(..) => environments::handle(state, msg),
+        SidebarMsg::VariablesOpened(_) | SidebarMsg::VariablesDialog(_) => variables::handle(state, msg),
+        SidebarMsg::FolderAuthOpened(_) | SidebarMsg::FolderAuthDialog(_) => {
+            return folder_auth::handle(state, msg)
+        }
         tree_msg => return tree::handle(state, tree_msg),
     }
     Task::none()

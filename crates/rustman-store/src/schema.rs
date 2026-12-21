@@ -15,6 +15,13 @@ const MIGRATIONS: &[Migration] = &[
     request_placement,
     history_by_time,
     collection_source,
+    environments_meta,
+    collections_data,
+    groups_data,
+    global_variables,
+    collection_settings,
+    collection_tags,
+    collection_description,
 ];
 
 /// Opens (creating if needed) `rustman.db` in `data_dir` and brings its
@@ -129,6 +136,48 @@ fn history_by_time(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 /// Where a collection was imported from, as JSON; `NULL` for the rest.
 fn collection_source(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     add_column(tx, "collections", "source", "TEXT")
+}
+
+/// An environment's parent (variables merge ancestor first) and accent
+/// colour, as JSON text.
+fn environments_meta(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    add_column(tx, "environments", "parent_id", "TEXT")?;
+    add_column(tx, "environments", "color", "TEXT")
+}
+
+/// A collection's own variables, as a JSON array of rows.
+fn collections_data(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    add_column(tx, "collections", "variables", "TEXT")
+}
+
+/// A folder's extra data (its variables), as JSON.
+fn groups_data(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    add_column(tx, "groups", "data", "TEXT")
+}
+
+/// Workspace-wide global variables, ordered by key.
+fn global_variables(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS global_variables (
+             key TEXT PRIMARY KEY,
+             value TEXT NOT NULL
+         );",
+    )
+}
+
+/// A collection's settings (headers, auth, scripts, presets, …), as JSON.
+fn collection_settings(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    add_column(tx, "collections", "settings", "TEXT")
+}
+
+/// A collection's runner tags, as a JSON array of strings.
+fn collection_tags(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    add_column(tx, "collections", "tags", "TEXT")
+}
+
+/// A collection's description, shown in generated docs.
+fn collection_description(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    add_column(tx, "collections", "description", "TEXT")
 }
 
 /// Adds a column unless it is already there, which it is in databases that

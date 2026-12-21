@@ -1,7 +1,7 @@
 //! Sending a resolved request through a transport, and what comes back.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::fmt;
 use std::string::FromUtf8Error;
@@ -10,12 +10,20 @@ use std::time::{Duration, Instant};
 use crate::domain::environment::AppEnvironment;
 use crate::domain::headers::Headers;
 use crate::domain::model::{Request, Scripts};
+use crate::domain::proxy::ResolvedProxy;
 use crate::domain::resolved::ResolvedRequest;
 use crate::domain::response::{HttpResponse, Redirect};
-use crate::script::{ScriptHost, ScriptsOutcome, prepare, run_tests};
+use crate::script::{
+    ScopedScripts, ScriptChain, ScriptHost, ScriptsOutcome, prepare_chain, run_response_chain,
+    with_env,
+};
+use crate::vars::VariableScope;
+
+/// Redirects followed before giving up, when a request doesn't set a limit.
+pub const DEFAULT_MAX_REDIRECTS: usize = 10;
 
 /// How a request is sent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendOptions {
     /// For the whole exchange, from connecting to the body's last byte.
     pub timeout: Duration,
@@ -23,6 +31,16 @@ pub struct SendOptions {
     /// rather than buffering a body of any size: a small gzip bomb
     /// decompresses to gigabytes.
     pub body_limit: usize,
+    /// Whether redirects are followed at all; a 3xx is returned as-is when
+    /// not.
+    pub follow_redirects: bool,
+    /// Redirects followed before giving up.
+    pub max_redirects: usize,
+    /// Percent-encode the URL before sending (Bruno's `encodeUrl`).
+    pub encode_url: bool,
+    /// Which proxy this request goes through, after collection and global
+    /// settings have been resolved.
+    pub proxy: ResolvedProxy,
 }
 
 impl Default for SendOptions {
@@ -30,7 +48,26 @@ impl Default for SendOptions {
         Self {
             timeout: Duration::from_secs(30),
             body_limit: 10_000_000,
+            follow_redirects: true,
+            max_redirects: DEFAULT_MAX_REDIRECTS,
+            encode_url: false,
+            proxy: ResolvedProxy::System,
         }
+    }
+}
+
+/// The settings a request is sent with: `base`'s defaults, with the request's
+/// own timeout, redirect and encoding settings on top. The one rule the app
+/// and the CLI both send through.
+pub fn request_options(base: SendOptions, request: &Request) -> SendOptions {
+    SendOptions {
+        timeout: request
+            .timeout_ms
+            .map_or(base.timeout, Duration::from_millis),
+        follow_redirects: request.follow_redirects.unwrap_or(base.follow_redirects),
+        max_redirects: request.max_redirects.unwrap_or(base.max_redirects),
+        encode_url: request.encode_url.unwrap_or(base.encode_url),
+        ..base
     }
 }
 
@@ -85,6 +122,12 @@ pub trait HttpTransport {
         request: ResolvedRequest<'_>,
         options: &SendOptions,
     ) -> impl Future<Output = Result<Response, TransportError>> + Send;
+
+    /// Fresh OAuth 2.0 access tokens this transport has cached, keyed by
+    /// their configured `token_id`, for `{{$oauth2.<id>.access_token}}`.
+    fn oauth2_tokens(&self) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
 }
 
 /// A monotonic clock.
@@ -144,13 +187,36 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
         }
     }
 
+    /// Sends `request` with this runner's options.
     pub async fn execute(&self, request: ResolvedRequest<'_>) -> Execution {
+        self.execute_with(request, self.options.clone()).await
+    }
+
+    /// Sends `request` with `options` instead of this runner's own: the
+    /// per-request timeout, redirects and URL encoding of a runner shared
+    /// across many requests.
+    pub async fn execute_with(
+        &self,
+        request: ResolvedRequest<'_>,
+        options: SendOptions,
+    ) -> Execution {
         let start = self.clock.now();
-        let outcome = self.transport.send(request, &self.options).await;
+        let outcome = self.transport.send(request, &options).await;
         Execution {
             duration: self.clock.now().saturating_sub(start),
             outcome,
         }
+    }
+
+    /// The options `request` is sent with: this runner's defaults, with the
+    /// request's own timeout, redirect and encoding settings on top.
+    pub fn options_for(&self, request: &Request) -> SendOptions {
+        request_options(self.options.clone(), request)
+    }
+
+    /// The OAuth 2.0 tokens cached by the transport, keyed by `token_id`.
+    pub fn oauth2_tokens(&self) -> BTreeMap<String, String> {
+        self.transport.oauth2_tokens()
     }
 
     /// Runs `request` the whole way: the pre-request scripts (`global`'s,
@@ -161,12 +227,65 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
         &self,
         host: &impl ScriptHost,
         global: &Scripts,
+        request: Request,
+        env: Option<&mut AppEnvironment>,
+    ) -> Run {
+        self.run_in(host, global, request, &VariableScope::empty(), env)
+            .await
+    }
+
+    /// [`Runner::run`] with every variable scope the request resolves
+    /// against: `scope` carries the layers in precedence order (see
+    /// [`VariableScope::for_request`]), environment layers included, and
+    /// `env` is the environment `set_env` writes to and whose rows replace
+    /// the top environment layer of `scope`.
+    pub async fn run_in(
+        &self,
+        host: &impl ScriptHost,
+        global: &Scripts,
+        request: Request,
+        scope: &VariableScope,
+        env: Option<&mut AppEnvironment>,
+    ) -> Run {
+        self.run_with_collection_in(
+            host,
+            global,
+            CollectionScripts::default(),
+            request,
+            scope,
+            env,
+        )
+        .await
+    }
+
+    /// [`Runner::run_in`] with the collection's scripts: its pre-request
+    /// script runs after the global pre-request script and before the
+    /// request's own, and its post-response script and tests run after the
+    /// global test script, ordered by the chain's flow and folders.
+    pub async fn run_with_collection_in(
+        &self,
+        host: &impl ScriptHost,
+        global: &Scripts,
+        collection: CollectionScripts<'_>,
         mut request: Request,
+        scope: &VariableScope,
         mut env: Option<&mut AppEnvironment>,
     ) -> Run {
-        let pre_request = prepare(host, &global.pre_request, &mut request, env.as_deref_mut());
-        let sent = request.resolve(env.as_deref());
-        let url = sent.full_url();
+        let ScopedScripts {
+            outcome: pre_request,
+            scope,
+        } = prepare_chain(
+            host,
+            &global.pre_request,
+            &collection.chain,
+            &mut request,
+            scope,
+            env.as_deref_mut(),
+        );
+        let (url, accepts_events) = {
+            let sent = request.resolve_in(&with_env(&scope, env.as_deref()));
+            (sent.full_url(), sent.headers.accepts_event_stream())
+        };
         if pre_request.error.is_some() {
             return Run {
                 request,
@@ -174,16 +293,79 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
                 pre_request,
                 response: None,
                 tests: ScriptsOutcome::default(),
+                skipped: None,
             };
         }
-        let response = HttpResponse::from(self.execute(sent).await);
-        let tests = run_tests(host, &global.test, &request, &response, env);
+        if pre_request.skip_request {
+            return Run {
+                request,
+                url,
+                pre_request,
+                response: None,
+                tests: ScriptsOutcome::default(),
+                skipped: Some(SkipReason::Script),
+            };
+        }
+        if accepts_events {
+            return Run {
+                request,
+                url,
+                pre_request,
+                response: None,
+                tests: ScriptsOutcome::default(),
+                skipped: Some(SkipReason::EventStream),
+            };
+        }
+        let mut options = self.options_for(&request);
+        if let Some(proxy) = collection.proxy {
+            options.proxy = proxy.clone();
+        }
+        let sent = request.resolve_in(&with_env(&scope, env.as_deref()));
+        let response = HttpResponse::from(self.execute_with(sent, options).await);
+        let tests = run_response_chain(
+            host,
+            &global.test,
+            &collection.chain,
+            &request,
+            &response,
+            &scope,
+            env,
+        )
+        .outcome;
         Run {
             request,
             url,
             pre_request,
             response: Some(response),
             tests,
+            skipped: None,
+        }
+    }
+}
+
+/// The collection-level scripts a request runs around it, and the proxy it
+/// resolves to when the collection overrides the app-wide setting.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CollectionScripts<'a> {
+    pub chain: ScriptChain<'a>,
+    pub proxy: Option<&'a ResolvedProxy>,
+}
+
+/// Why a collection run didn't send a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkipReason {
+    /// The request accepts `text/event-stream`, so it was skipped instead of
+    /// sent: an SSE response stays open and has no end to wait for.
+    EventStream,
+    /// A pre-request script called `skip_request()`.
+    Script,
+}
+
+impl SkipReason {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::EventStream => "SSE",
+            Self::Script => "script",
         }
     }
 }
@@ -200,6 +382,8 @@ pub struct Run {
     /// `None` when a pre-request script failed, so nothing was sent.
     pub response: Option<HttpResponse>,
     pub tests: ScriptsOutcome,
+    /// Why the request was skipped instead of sent, if it was.
+    pub skipped: Option<SkipReason>,
 }
 
 impl From<Execution> for HttpResponse {
@@ -279,9 +463,104 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use super::*;
+    use std::sync::Mutex;
+
     use crate::domain::collection::SavedRequest;
+    use crate::domain::headers::Headers;
     use crate::script::tests::{FakeHost, env, set_env, set_header};
     use crate::script::{Effect, TestResult};
+
+    /// Answers every request with `reply`, remembering the options it was sent with.
+    struct OptionsSpy {
+        seen: Mutex<Vec<SendOptions>>,
+    }
+
+    impl HttpTransport for OptionsSpy {
+        fn send(
+            &self,
+            _: ResolvedRequest<'_>,
+            options: &SendOptions,
+        ) -> impl Future<Output = Result<Response, TransportError>> + Send {
+            self.seen.lock().unwrap().push(options.clone());
+            ready(Ok(Response {
+                status: 200,
+                reason: "OK".to_owned(),
+                headers: Headers::default(),
+                body: Vec::new(),
+                truncated: false,
+                size: BodySize::default(),
+                redirects: Vec::new(),
+            }))
+        }
+    }
+
+    #[test]
+    fn a_run_sends_with_the_request_s_own_timeout_redirects_and_encoding() {
+        let spy = OptionsSpy {
+            seen: Mutex::new(Vec::new()),
+        };
+        let runner = Runner::new(spy, SendOptions::default());
+        let mut request: Request = SavedRequest::new_in("c".into(), "r".into()).into();
+        request.url = "x.io/a".into();
+        request.timeout_ms = Some(7_000);
+        request.follow_redirects = Some(false);
+        request.max_redirects = Some(3);
+        request.encode_url = Some(true);
+
+        let run = block_on(runner.run(&FakeHost::default(), &Scripts::default(), request, None));
+
+        assert!(run.response.is_some());
+        let seen = runner.transport.seen.lock().unwrap();
+        assert_eq!(
+            *seen,
+            [SendOptions {
+                timeout: Duration::from_millis(7_000),
+                follow_redirects: false,
+                max_redirects: 3,
+                encode_url: true,
+                ..SendOptions::default()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_collection_proxy_overrides_the_runner_s_proxy() {
+        let spy = OptionsSpy {
+            seen: Mutex::new(Vec::new()),
+        };
+        let runner = Runner::new(spy, SendOptions::default());
+        let proxy = ResolvedProxy::Off;
+        let mut request: Request = SavedRequest::new_in("c".into(), "r".into()).into();
+        request.url = "x.io/a".into();
+        block_on(runner.run_with_collection_in(
+            &FakeHost::default(),
+            &Scripts::default(),
+            CollectionScripts {
+                proxy: Some(&proxy),
+                ..CollectionScripts::default()
+            },
+            request,
+            &VariableScope::empty(),
+            None,
+        ));
+        assert_eq!(runner.transport.seen.lock().unwrap()[0].proxy, proxy);
+    }
+
+    #[test]
+    fn a_run_without_request_settings_uses_the_runner_s() {
+        let spy = OptionsSpy {
+            seen: Mutex::new(Vec::new()),
+        };
+        let base = SendOptions {
+            timeout: Duration::from_secs(45),
+            ..SendOptions::default()
+        };
+        let runner = Runner::new(spy, base.clone());
+        let mut request: Request = SavedRequest::new_in("c".into(), "r".into()).into();
+        request.url = "x.io/a".into();
+        block_on(runner.run(&FakeHost::default(), &Scripts::default(), request, None));
+        assert_eq!(*runner.transport.seen.lock().unwrap(), [base]);
+    }
 
     /// Drives a future that never waits on I/O.
     fn block_on<F: Future>(future: F) -> F::Output {
@@ -455,6 +734,7 @@ mod tests {
         let global = Scripts {
             pre_request: "global".into(),
             test: String::new(),
+            ..Scripts::default()
         };
         let mut env = env();
 
@@ -471,7 +751,7 @@ mod tests {
             }]
         );
         assert!(run.pre_request.env_changed);
-        assert_eq!(env.variables["token"], "new");
+        assert_eq!(env.get("token"), Some("new"));
     }
 
     #[test]
@@ -488,8 +768,73 @@ mod tests {
 
         let run = block_on(runner.run(&host, &Scripts::default(), request, Some(&mut env)));
 
-        assert_eq!(env.variables["token"], "after");
+        assert_eq!(env.get("token"), Some("after"));
         assert_eq!(*runner.transport.sent.borrow(), [run.url.as_str()]);
+    }
+
+    #[test]
+    fn request_settings_override_the_runner_defaults() {
+        let base = SendOptions::default();
+        let mut request = Request::from(SavedRequest::new_in("c".into(), "r".into()));
+        assert_eq!(
+            request_options(base.clone(), &request),
+            base,
+            "nothing set: defaults"
+        );
+
+        request.timeout_ms = Some(5_000);
+        request.follow_redirects = Some(false);
+        request.max_redirects = Some(2);
+        request.encode_url = Some(true);
+        assert_eq!(
+            request_options(base.clone(), &request),
+            SendOptions {
+                timeout: Duration::from_millis(5_000),
+                follow_redirects: false,
+                max_redirects: 2,
+                encode_url: true,
+                ..base
+            }
+        );
+    }
+
+    #[test]
+    fn a_request_timeout_wins_over_the_runner_default() {
+        let base = SendOptions {
+            timeout: Duration::from_secs(45),
+            ..SendOptions::default()
+        };
+        let mut request = Request::from(SavedRequest::new_in("c".into(), "r".into()));
+        assert_eq!(
+            request_options(base.clone(), &request).timeout,
+            Duration::from_secs(45)
+        );
+        request.timeout_ms = Some(1_500);
+        assert_eq!(
+            request_options(base.clone(), &request).timeout,
+            Duration::from_millis(1_500)
+        );
+    }
+
+    #[test]
+    fn a_run_sends_with_the_request_s_own_options() {
+        let runner = scripted_runner();
+        let mut request: Request = SavedRequest::new_in("c".into(), "r".into()).into();
+        request.url = "x.io/a".into();
+        request.timeout_ms = Some(7_000);
+        request.follow_redirects = Some(false);
+        request.max_redirects = Some(3);
+        request.encode_url = Some(true);
+        assert_eq!(
+            runner.options_for(&request),
+            SendOptions {
+                timeout: Duration::from_millis(7_000),
+                follow_redirects: false,
+                max_redirects: 3,
+                encode_url: true,
+                ..SendOptions::default()
+            }
+        );
     }
 
     #[test]
@@ -503,10 +848,86 @@ mod tests {
 
         assert!(runner.transport.sent.borrow().is_empty());
         assert!(run.response.is_none());
+        assert_eq!(run.skipped, None);
         assert_eq!(
             run.pre_request.error.as_deref(),
             Some("Pre-request script error: line 1: boom")
         );
         assert_eq!(run.tests, ScriptsOutcome::default());
+    }
+
+    #[test]
+    fn event_stream_requests_are_skipped_without_sending() {
+        let runner = scripted_runner();
+        let host = FakeHost {
+            effects: vec![(
+                "own test",
+                vec![Effect::Test {
+                    name: "never".into(),
+                    passed: false,
+                }],
+            )],
+            ..FakeHost::default()
+        };
+        let mut request: Request = SavedRequest::new_in("c".into(), "r".into()).into();
+        request.url = "x.io/events".into();
+        request.headers = vec![crate::domain::request::KeyValue {
+            id: "h".into(),
+            key: "Accept".into(),
+            value: "application/json, text/event-stream".into(),
+            enabled: true,
+        }];
+        request.scripts.test = "own test".into();
+
+        let run = block_on(runner.run(&host, &Scripts::default(), request, None));
+
+        assert_eq!(run.skipped, Some(SkipReason::EventStream));
+        assert!(run.response.is_none());
+        assert!(
+            run.tests.tests.is_empty(),
+            "tests don't run without a response"
+        );
+        assert!(runner.transport.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_pre_request_script_that_asks_for_an_event_stream_is_skipped_too() {
+        let runner = scripted_runner();
+        let host = FakeHost {
+            effects: vec![("pre", vec![set_header("Accept", "text/event-stream")])],
+            ..FakeHost::default()
+        };
+        let mut request: Request = SavedRequest::new_in("c".into(), "r".into()).into();
+        request.url = "x.io/events".into();
+        request.scripts.pre_request = "pre".into();
+
+        let run = block_on(runner.run(&host, &Scripts::default(), request, None));
+
+        assert_eq!(run.skipped, Some(SkipReason::EventStream));
+        assert!(runner.transport.sent.borrow().is_empty());
+        assert!(run.pre_request.header_edits.iter().any(|edit| matches!(
+            edit,
+            crate::script::HeaderEdit::Set { name, value }
+                if name == "Accept" && value == "text/event-stream"
+        )));
+    }
+
+    #[test]
+    fn an_accept_header_without_event_stream_still_sends() {
+        let runner = scripted_runner();
+        let mut request: Request = SavedRequest::new_in("c".into(), "r".into()).into();
+        request.url = "x.io/a".into();
+        request.headers = vec![crate::domain::request::KeyValue {
+            id: "h".into(),
+            key: "Accept".into(),
+            value: "text/event-stream; q=0, application/json".into(),
+            enabled: true,
+        }];
+
+        let run = block_on(runner.run(&FakeHost::default(), &Scripts::default(), request, None));
+
+        assert_eq!(run.skipped, None);
+        assert!(run.response.is_some());
+        assert_eq!(*runner.transport.sent.borrow(), ["https://x.io/a"]);
     }
 }

@@ -8,8 +8,10 @@ use rustman_core::domain::request::{HttpMethod, graphql_body};
 use rustman_core::domain::resolved::{
     FieldValue, ResolvedBody, ResolvedField, ResolvedRequest, is_multipart_form,
 };
+use rustman_core::url::encode_url;
 
 use crate::auth::auth_header;
+use crate::aws_v4;
 use crate::error::SendError;
 use crate::response::ACCEPTED_ENCODINGS;
 
@@ -21,8 +23,16 @@ pub(crate) struct Built {
     pub(crate) has_payload: bool,
 }
 
-pub(crate) fn build(client: &Client, request: ResolvedRequest<'_>) -> Result<Built, SendError> {
+/// Builds `request` for sending. With `encode` the URL is percent-encoded
+/// first (Bruno's `encodeUrl`), before reqwest parses it.
+pub(crate) fn build(
+    client: &Client,
+    request: ResolvedRequest<'_>,
+    encode: bool,
+    signing_time: Option<u64>,
+) -> Result<Built, SendError> {
     let url = request.full_url();
+    let url = if encode { encode_url(&url) } else { url };
     let ResolvedRequest {
         method,
         mut headers,
@@ -31,14 +41,18 @@ pub(crate) fn build(client: &Client, request: ResolvedRequest<'_>) -> Result<Bui
         ..
     } = request;
     let has_payload =
-        !headers.is_empty() || !matches!(auth, Auth::None) || !matches!(body, ResolvedBody::None);
+        !headers.is_empty() || !matches!(&auth, Auth::None) || !matches!(body, ResolvedBody::None);
     if matches!(&body, ResolvedBody::Form(fields) if is_multipart_form(fields)) {
         headers.retain(|name, value| !is_multipart_type(name, value));
     }
     let builder = client.request(reqwest_method(&method), url);
-    let request = with_body(builder.headers(header_map(headers, &auth)?), body)?
+    let mut request = with_body(builder.headers(header_map(headers, &auth)?), body)?
         .build()
         .map_err(SendError::Transport)?;
+    if let Auth::AwsV4(aws) = &auth {
+        let now = signing_time.unwrap_or_else(current_unix_secs);
+        aws_v4::sign(&mut request, aws, now).map_err(SendError::AwsV4)?;
+    }
     Ok(Built {
         request,
         has_payload,
@@ -53,6 +67,12 @@ fn is_multipart_type(name: &str, value: &str) -> bool {
             .trim_start()
             .get(..10)
             .is_some_and(|kind| kind.eq_ignore_ascii_case("multipart/"))
+}
+
+fn current_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 fn reqwest_method(method: &HttpMethod) -> Method {

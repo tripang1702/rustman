@@ -36,8 +36,11 @@ pub(super) fn loaded(state: &mut AppState, result: Result<Option<Box<HistoryEntr
 /// A history entry opens as a new unsaved tab holding the request as it was
 /// sent, in no collection.
 fn open_as_draft(state: &mut AppState, entry: &HistoryEntry) {
+    state.collection_page = None;
+    state.example_view = None;
     let mut tab = RequestTabState::from_saved(&entry.request);
     tab.saved_as = None;
+    tab.scope_collection_id = None;
     state.tabs.tabs.push(tab);
     state.tabs.active = state.tabs.tabs.len() - 1;
     state.tabs.reveal_active();

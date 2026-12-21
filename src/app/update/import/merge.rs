@@ -5,9 +5,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::domain::collection::{Collection, SavedRequest};
+use crate::domain::environment::EnvVariable;
 use crate::domain::group::{ImportedCollection, ImportedGroup};
 use crate::domain::request::{AuthType, FormField, KeyValue};
-use crate::services::vcs::keep_local_secrets;
+use crate::services::vcs::{keep_local_collection_secrets, keep_local_group_secrets, keep_local_secrets};
 use crate::state::source::RefreshSummary;
 
 /// `upstream` as the new contents of `local`, which keeps its id, name and
@@ -42,6 +43,13 @@ pub(super) fn merge(local: &ImportedCollection, mut upstream: ImportedCollection
 
     let local_requests: Vec<SavedRequest> = mine.iter().map(|r| (*r).clone()).collect();
     keep_local_secrets(&mut upstream, &local_requests);
+    keep_local_collection_secrets(&mut upstream, &local.collection);
+    let local_groups: Vec<crate::domain::group::Group> = local
+        .all_groups()
+        .into_iter()
+        .map(crate::domain::group::Group::from)
+        .collect();
+    keep_local_group_secrets(&mut upstream, &local_groups);
     let before: HashMap<&str, &SavedRequest> = mine.iter().map(|r| (r.id.as_str(), *r)).collect();
     summary.changed = upstream
         .all_requests()
@@ -54,11 +62,42 @@ pub(super) fn merge(local: &ImportedCollection, mut upstream: ImportedCollection
     if let Some(source) = &mut source {
         source.rekey_operations(&renamed);
     }
+    let variables = merge_collection_variables(
+        std::mem::take(&mut upstream.collection.variables),
+        &local.collection.variables,
+    );
+    summary.collection_vars_changed = variables != local.collection.variables;
     upstream.collection = Collection {
         source,
+        variables,
         ..local.collection.clone()
     };
     (upstream, summary)
+}
+
+/// Source collection variables update rows by key while rows added or
+/// marked secret locally stay. Matching rows keep their local id, and a
+/// locally secret value is never replaced by the source.
+fn merge_collection_variables(mut theirs: Vec<EnvVariable>, mine: &[EnvVariable]) -> Vec<EnvVariable> {
+    for row in &mut theirs {
+        let key = row.key.trim();
+        let Some(local) = mine.iter().find(|m| m.key.trim() == key) else {
+            continue;
+        };
+        if !local.id.is_empty() {
+            local.id.clone_into(&mut row.id);
+        }
+        if local.secret {
+            row.secret = true;
+            row.value.clone_from(&local.value);
+        }
+    }
+    for local in mine {
+        if !theirs.iter().any(|row| row.key.trim() == local.key.trim()) {
+            theirs.push(local.clone());
+        }
+    }
+    theirs
 }
 
 /// Gives each folder of `theirs` the id of the folder of `mine` it matches
@@ -74,6 +113,9 @@ fn place_groups(theirs: &mut [ImportedGroup], mine: &[ImportedGroup], parent_id:
             Some(i) => {
                 taken[i] = true;
                 group.id.clone_from(&mine[i].id);
+                if group.description.is_empty() {
+                    group.description.clone_from(&mine[i].description);
+                }
                 &mine[i].groups
             }
             None => &[],
@@ -151,11 +193,18 @@ fn route(request: &SavedRequest) -> String {
 /// rows they match, so [`keep_local_secrets`] can find them.
 fn adopt(theirs: &mut SavedRequest, mine: &SavedRequest) {
     theirs.id.clone_from(&mine.id);
+    if theirs.description.is_empty() {
+        theirs.description.clone_from(&mine.description);
+    }
+    if theirs.examples.is_empty() {
+        theirs.examples.clone_from(&mine.examples);
+    }
     if theirs.auth_type == AuthType::None {
         adopt_auth(theirs, mine);
     }
     for (their_script, my_script) in [
         (&mut theirs.pre_request_script, &mine.pre_request_script),
+        (&mut theirs.post_response_script, &mine.post_response_script),
         (&mut theirs.test_script, &mine.test_script),
     ] {
         if their_script.trim().is_empty() {
@@ -191,6 +240,57 @@ fn adopt_auth(theirs: &mut SavedRequest, mine: &SavedRequest) {
     theirs.jwt_secret.clone_from(&mine.jwt_secret);
     theirs.jwt_subject.clone_from(&mine.jwt_subject);
     theirs.jwt_algo.clone_from(&mine.jwt_algo);
+    theirs.wsse_username.clone_from(&mine.wsse_username);
+    theirs.wsse_password.clone_from(&mine.wsse_password);
+    theirs.digest_username.clone_from(&mine.digest_username);
+    theirs.digest_password.clone_from(&mine.digest_password);
+    theirs.ntlm_username.clone_from(&mine.ntlm_username);
+    theirs.ntlm_password.clone_from(&mine.ntlm_password);
+    theirs.ntlm_domain.clone_from(&mine.ntlm_domain);
+    theirs.oauth2_grant = mine.oauth2_grant;
+    theirs
+        .oauth2_authorization_url
+        .clone_from(&mine.oauth2_authorization_url);
+    theirs
+        .oauth2_access_token_url
+        .clone_from(&mine.oauth2_access_token_url);
+    theirs
+        .oauth2_refresh_token_url
+        .clone_from(&mine.oauth2_refresh_token_url);
+    theirs.oauth2_client_id.clone_from(&mine.oauth2_client_id);
+    theirs
+        .oauth2_client_secret
+        .clone_from(&mine.oauth2_client_secret);
+    theirs.oauth2_scope.clone_from(&mine.oauth2_scope);
+    theirs.oauth2_username.clone_from(&mine.oauth2_username);
+    theirs.oauth2_password.clone_from(&mine.oauth2_password);
+    theirs.oauth2_redirect_uri.clone_from(&mine.oauth2_redirect_uri);
+    theirs.oauth2_token_id.clone_from(&mine.oauth2_token_id);
+    theirs.oauth2_token_placement = mine.oauth2_token_placement;
+    theirs.oauth2_token_prefix.clone_from(&mine.oauth2_token_prefix);
+    theirs.oauth2_token_param.clone_from(&mine.oauth2_token_param);
+    theirs.oauth2_auto_fetch = mine.oauth2_auto_fetch;
+    theirs.oauth2_auto_refresh = mine.oauth2_auto_refresh;
+    theirs
+        .oauth2_access_token
+        .clone_from(&mine.oauth2_access_token);
+    theirs
+        .oauth2_refresh_token
+        .clone_from(&mine.oauth2_refresh_token);
+    theirs.oauth2_expires_at = mine.oauth2_expires_at;
+    theirs
+        .oauth2_extra_params
+        .clone_from(&mine.oauth2_extra_params);
+    theirs
+        .aws_access_key_id
+        .clone_from(&mine.aws_access_key_id);
+    theirs
+        .aws_secret_access_key
+        .clone_from(&mine.aws_secret_access_key);
+    theirs.aws_session_token.clone_from(&mine.aws_session_token);
+    theirs.aws_region.clone_from(&mine.aws_region);
+    theirs.aws_service.clone_from(&mine.aws_service);
+    theirs.aws_profile_name.clone_from(&mine.aws_profile_name);
 }
 
 /// A table row, matched across versions by its name.
@@ -256,6 +356,7 @@ mod tests {
 
     fn folder(id: &str, name: &str, requests: Vec<SavedRequest>) -> ImportedGroup {
         ImportedGroup {
+            description: String::new(),
             id: id.into(),
             parent_id: "c".into(),
             parent_is_collection: true,
@@ -263,6 +364,10 @@ mod tests {
             sort_order: 0,
             requests,
             groups: Vec::new(),
+            variables: Vec::new(),
+            auth: None,
+            tags: Vec::new(),
+            scripts: Default::default(),
         }
     }
 
@@ -275,6 +380,7 @@ mod tests {
             last_modified: None,
             headers: Vec::new(),
             operations: operations.iter().map(|(id, op)| ((*id).to_owned(), (*op).to_owned())).collect(),
+            local_folder: None,
         }
     }
 
@@ -366,12 +472,40 @@ mod tests {
     }
 
     #[test]
+    fn collection_variables_refresh_from_the_source_while_local_ones_stay() {
+        let mut local = collection("c", Vec::new(), Vec::new(), &[]);
+        let mut base = EnvVariable::new("base".into(), "https://old.test".into());
+        base.id = "local-base".into();
+        let mut local_only = EnvVariable::new("local".into(), "keep".into());
+        local_only.secret = true;
+        local.collection.variables = vec![base, local_only];
+        let mut upstream = collection("fresh", Vec::new(), Vec::new(), &[]);
+        upstream.collection.variables = vec![
+            EnvVariable::new("base".into(), "https://new.test".into()),
+            EnvVariable::new("added".into(), "new".into()),
+        ];
+
+        let (merged, summary) = merge(&local, upstream);
+
+        let vars = &merged.collection.variables;
+        assert_eq!(vars.len(), 3);
+        assert_eq!(vars[0].id, "local-base", "matching rows keep their id");
+        assert_eq!((vars[0].key.as_str(), vars[0].value.as_str()), ("base", "https://new.test"));
+        assert_eq!((vars[1].key.as_str(), vars[1].value.as_str()), ("added", "new"));
+        assert_eq!((vars[2].key.as_str(), vars[2].value.as_str()), ("local", "keep"));
+        assert!(vars[2].secret, "locally secret metadata stays");
+        assert!(summary.collection_vars_changed);
+        assert!(!summary.is_empty());
+    }
+
+    #[test]
     fn secrets_set_here_are_never_overwritten() {
         let mut mine = request("a", "Me", HttpMethod::Get, "https://x.io/me", None);
         mine.auth_type = AuthType::Bearer;
         mine.bearer_token = "s3cret".into();
         mine.headers = vec![rustman_testkit::kv("h1", "Authorization", "Bearer abc", true), rustman_testkit::kv("h2", "X-Api-Key", "k3y", true)];
         mine.pre_request_script = "set_env(\"a\", \"b\")".into();
+        mine.post_response_script = "print(\"after\")".into();
         let mut also_mine = request("b", "Keys", HttpMethod::Get, "https://x.io/keys", None);
         also_mine.auth_type = AuthType::Bearer;
         also_mine.bearer_token = "real-token".into();
@@ -389,9 +523,138 @@ mod tests {
         let me = by_name(&merged, "Me");
         assert_eq!((&me.auth_type, me.bearer_token.as_str()), (&AuthType::Bearer, "s3cret"), "auth the document lacks stays");
         assert_eq!(me.pre_request_script, "set_env(\"a\", \"b\")");
+        assert_eq!(me.post_response_script, "print(\"after\")");
         let headers: Vec<(&str, &str, &str)> = me.headers.iter().map(|h| (h.id.as_str(), h.key.as_str(), h.value.as_str())).collect();
         assert_eq!(headers, [("h2", "x-api-key", "k3y"), ("t2", "X-Trace", "1"), ("h1", "Authorization", "Bearer abc")]);
         assert_eq!(by_name(&merged, "Keys").bearer_token, "real-token");
+    }
+
+    #[test]
+    fn imported_auth_never_overwrites_oauth2_and_aws_fields() {
+        use crate::domain::request::{OAuth2Grant, TokenPlacement};
+        let mut mine = request("a", "OAuth", HttpMethod::Get, "https://x.io/oauth", None);
+        mine.auth_type = AuthType::OAuth2;
+        mine.oauth2_grant = OAuth2Grant::Password;
+        mine.oauth2_authorization_url = "https://auth.test/authorize".into();
+        mine.oauth2_access_token_url = "https://auth.test/token".into();
+        mine.oauth2_refresh_token_url = "https://auth.test/refresh".into();
+        mine.oauth2_client_id = "local-id".into();
+        mine.oauth2_client_secret = "local-secret".into();
+        mine.oauth2_scope = "read".into();
+        mine.oauth2_username = "alice".into();
+        mine.oauth2_password = "password".into();
+        mine.oauth2_redirect_uri = "https://app.test/cb".into();
+        mine.oauth2_token_id = "storefront".into();
+        mine.oauth2_token_placement = TokenPlacement::Url;
+        mine.oauth2_token_prefix = "Token".into();
+        mine.oauth2_token_param = "token".into();
+        mine.oauth2_auto_fetch = true;
+        mine.oauth2_auto_refresh = true;
+        mine.oauth2_access_token = "access".into();
+        mine.oauth2_refresh_token = "refresh".into();
+        mine.oauth2_expires_at = 42;
+        mine.oauth2_extra_params =
+            vec![rustman_testkit::kv("e1", "audience", "storefront", true)];
+        mine.aws_access_key_id = "AKIAEXAMPLE".into();
+        mine.aws_secret_access_key = "aws-secret".into();
+        mine.aws_session_token = "aws-session".into();
+        mine.aws_region = "us-east-1".into();
+        mine.aws_service = "execute-api".into();
+        mine.aws_profile_name = "dev".into();
+        let local = collection("c", vec![mine], Vec::new(), &[]);
+        let upstream = collection(
+            "fresh",
+            vec![request("a2", "OAuth", HttpMethod::Get, "https://x.io/oauth", None)],
+            Vec::new(),
+            &[],
+        );
+
+        let (merged, _) = merge(&local, upstream);
+        let merged = by_name(&merged, "OAuth");
+        assert_eq!(merged.auth_type, AuthType::OAuth2);
+        assert_eq!(merged.oauth2_grant, OAuth2Grant::Password);
+        assert_eq!(merged.oauth2_authorization_url, "https://auth.test/authorize");
+        assert_eq!(merged.oauth2_access_token_url, "https://auth.test/token");
+        assert_eq!(merged.oauth2_refresh_token_url, "https://auth.test/refresh");
+        assert_eq!(merged.oauth2_client_id, "local-id");
+        assert_eq!(merged.oauth2_client_secret, "local-secret");
+        assert_eq!(merged.oauth2_scope, "read");
+        assert_eq!(merged.oauth2_username, "alice");
+        assert_eq!(merged.oauth2_password, "password");
+        assert_eq!(merged.oauth2_redirect_uri, "https://app.test/cb");
+        assert_eq!(merged.oauth2_token_id, "storefront");
+        assert_eq!(merged.oauth2_token_placement, TokenPlacement::Url);
+        assert_eq!(merged.oauth2_token_prefix, "Token");
+        assert_eq!(merged.oauth2_token_param, "token");
+        assert!(merged.oauth2_auto_fetch && merged.oauth2_auto_refresh);
+        assert_eq!(merged.oauth2_access_token, "access");
+        assert_eq!(merged.oauth2_refresh_token, "refresh");
+        assert_eq!(merged.oauth2_expires_at, 42);
+        assert_eq!(merged.oauth2_extra_params.len(), 1);
+        assert_eq!(merged.oauth2_extra_params[0].value, "storefront");
+        assert_eq!(merged.aws_access_key_id, "AKIAEXAMPLE");
+        assert_eq!(merged.aws_secret_access_key, "aws-secret");
+        assert_eq!(merged.aws_session_token, "aws-session");
+        assert_eq!(merged.aws_region, "us-east-1");
+        assert_eq!(merged.aws_service, "execute-api");
+        assert_eq!(merged.aws_profile_name, "dev");
+    }
+
+    #[test]
+    fn a_refresh_keeps_local_descriptions_and_examples_the_document_lacks() {
+        use crate::domain::collection::{ExampleResponse, ResponseExample, SavedRequestSnapshot};
+
+        let mut mine = request("a", "List pets", HttpMethod::Get, "https://x.io/pets", None);
+        mine.description = "Local description".into();
+        mine.examples.push(ResponseExample::new(
+            "Happy path".into(),
+            SavedRequestSnapshot::from(&mine),
+            ExampleResponse {
+                status: 200,
+                status_text: "OK".into(),
+                body: "[]".into(),
+                size: 2,
+                ..ExampleResponse::default()
+            },
+        ));
+        let mut also_mine = request("b", "Add pet", HttpMethod::Post, "https://x.io/pets", None);
+        also_mine.description = "Old description".into();
+        let mut local_folder = folder("admin", "Admin", Vec::new());
+        local_folder.description = "Local folder description".into();
+        let mut described_folder = folder("billing", "Billing", Vec::new());
+        described_folder.description = "Old folder description".into();
+        let local = collection("c", vec![mine, also_mine], vec![local_folder, described_folder], &[]);
+
+        let mut also_theirs = request("b2", "Add pet", HttpMethod::Post, "https://x.io/pets", None);
+        also_theirs.description = "New description".into();
+        let mut described_theirs = folder("billing2", "Billing", Vec::new());
+        described_theirs.description = "New folder description".into();
+        let upstream = collection(
+            "fresh",
+            vec![
+                request("a2", "List pets", HttpMethod::Get, "https://x.io/pets", None),
+                also_theirs,
+            ],
+            vec![folder("admin2", "Admin", Vec::new()), described_theirs],
+            &[],
+        );
+
+        let (merged, _) = merge(&local, upstream);
+
+        let list = by_name(&merged, "List pets");
+        assert_eq!(list.description, "Local description");
+        assert_eq!(list.examples.len(), 1);
+        assert_eq!(list.examples[0].name, "Happy path");
+        assert_eq!(by_name(&merged, "Add pet").description, "New description");
+        let description = |name: &str| {
+            merged
+                .groups
+                .iter()
+                .find(|g| g.name == name)
+                .map(|g| g.description.as_str())
+        };
+        assert_eq!(description("Admin"), Some("Local folder description"));
+        assert_eq!(description("Billing"), Some("New folder description"));
     }
 
     #[test]

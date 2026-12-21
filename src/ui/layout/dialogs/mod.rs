@@ -1,11 +1,13 @@
 //! The app's dialogs on one raised shell: title row, body, right-aligned
 //! footer. Esc and a click on the scrim dismiss them.
 
-use iced::widget::{Space, Text, column, container, row, text};
+use iced::widget::{Space, Text, column, container, pick_list, row, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::app::AppState;
 use crate::message::{ClashChoice, GitMsg, ImportMsg, Message, RequestMsg, SidebarMsg, UrlMsg};
+use crate::services::codegen::Target;
+use crate::ui::styles;
 use crate::state::sidebar::Clash;
 use crate::ui::components::Surface;
 use crate::ui::components::button::{Size, Variant, button_on, button_with_icon};
@@ -19,11 +21,19 @@ use crate::ui::theme::{
     SPACE_MD, SPACE_XL, SPACE_XS, TEXT_MD, TEXT_SM, TEXT_XL, Tokens, UI_FONT_MEDIUM, line,
 };
 
+mod examples;
+mod folder_auth;
 mod locations;
+mod runner;
 mod source;
+mod variables;
 
+pub(super) use examples::{create_example_dialog, save_example_dialog};
+pub(super) use folder_auth::folder_auth_dialog;
 pub(super) use locations::{folder_dialog, save_dialog};
+pub(super) use runner::runner_dialog;
 pub(super) use source::refresh_dialog;
+pub(super) use variables::variables_dialog;
 
 const NARROW: f32 = 420.0;
 const MEDIUM: f32 = 480.0;
@@ -50,10 +60,10 @@ impl<'a> Dialog<'a> {
         let close = icon_button(t, icons::close(), IconSize::Medium).on_press(self.dismiss.clone());
         let mut head = column![
             row![
-                self.title,
-                Space::new().width(Length::Fill),
+                container(self.title).width(Length::Fill),
                 tooltip::tooltip(t, close, "Close", Some("Esc".to_owned()))
             ]
+            .spacing(SPACE_MD)
             .align_y(Alignment::Center)
         ];
         if let Some(subtitle) = self.subtitle {
@@ -95,11 +105,22 @@ impl<'a> Dialog<'a> {
 }
 
 fn title<'a>(t: &'a Tokens, s: impl text::IntoFragment<'a>) -> Element<'a, Message> {
-    text(s).size(TEXT_XL).line_height(line(LINE_LG)).font(UI_FONT_MEDIUM).color(t.text).into()
+    text(s)
+        .size(TEXT_XL)
+        .line_height(line(LINE_LG))
+        .font(UI_FONT_MEDIUM)
+        .color(t.text)
+        .wrapping(iced_core::text::Wrapping::WordOrGlyph)
+        .into()
 }
 
 fn paragraph<'a>(t: &'a Tokens, s: impl text::IntoFragment<'a>) -> Element<'a, Message> {
-    text(s).size(TEXT_MD).line_height(line(LINE_MD)).color(t.on_raised.text_muted).into()
+    text(s)
+        .size(TEXT_MD)
+        .line_height(line(LINE_MD))
+        .color(t.on_raised.text_muted)
+        .wrapping(iced_core::text::Wrapping::WordOrGlyph)
+        .into()
 }
 
 fn label<'a>(t: &'a Tokens, s: &'static str) -> Element<'a, Message> {
@@ -113,12 +134,18 @@ fn label<'a>(t: &'a Tokens, s: &'static str) -> Element<'a, Message> {
 
 /// A line of small text under a field: a hint, or what went wrong.
 fn note<'a>(s: impl text::IntoFragment<'a>, color: Color) -> Element<'a, Message> {
-    container(text(s).size(TEXT_SM).line_height(line(LINE_SM)).color(color))
-        .padding(Padding {
-            top: SPACE_XS + 2.0,
-            ..Padding::ZERO
-        })
-        .into()
+    container(
+        text(s)
+            .size(TEXT_SM)
+            .line_height(line(LINE_SM))
+            .color(color)
+            .wrapping(iced_core::text::Wrapping::WordOrGlyph),
+    )
+    .padding(Padding {
+        top: SPACE_XS + 2.0,
+        ..Padding::ZERO
+    })
+    .into()
 }
 
 fn cancel<'a>(t: &'a Tokens, label: &'static str, message: Message) -> Element<'a, Message> {
@@ -166,11 +193,43 @@ pub(super) fn export_dialog(state: &AppState) -> Element<'_, Message> {
         ),
         option(
             t,
+            icons::globe(),
+            "OpenAPI 3.0",
+            "Lossy; paths, bodies and auth schemes",
+            None,
+            Message::Import(ImportMsg::ExportCollectionOpenApi(id.clone())),
+        ),
+        option(
+            t,
+            icons::collections(),
+            "OpenCollection YAML",
+            "For Bruno and compatible tools",
+            None,
+            Message::Import(ImportMsg::ExportCollectionOpenCollection(id.clone())),
+        ),
+        option(
+            t,
+            icons::arrow_down(),
+            "HAR 1.2",
+            "Lossy; requests as HTTP Archive entries",
+            None,
+            Message::Import(ImportMsg::ExportCollectionHar(id.clone())),
+        ),
+        option(
+            t,
             icons::braces(),
             "Rustman JSON",
             "Lossless; imports back into Rustman",
             None,
-            Message::Import(ImportMsg::ExportCollectionJson(id)),
+            Message::Import(ImportMsg::ExportCollectionJson(id.clone())),
+        ),
+        option(
+            t,
+            icons::globe(),
+            "HTML docs",
+            "Standalone page; values are never included",
+            None,
+            Message::Import(ImportMsg::ExportDocs(id)),
         ),
         Space::new().height(SPACE_XL),
         crate::ui::settings::setting_row(
@@ -355,17 +414,28 @@ pub(super) fn restore_confirm_dialog(state: &AppState) -> Element<'_, Message> {
     .view(t)
 }
 
-pub(super) fn curl_modal(state: &AppState) -> Element<'_, Message> {
+pub(super) fn codegen_modal(state: &AppState) -> Element<'_, Message> {
     let t = state.tokens();
-    let command = state.curl_modal_command.as_str();
+    let target = state.chrome.codegen_target;
+    let command = state.codegen_snippet.as_str();
+    let language = column![
+        label(t, "Language"),
+        pick_list(Target::ALL, Some(target), move |target| {
+            Message::Request(RequestMsg::CodegenTargetChanged(target))
+        })
+        .text_size(TEXT_SM)
+        .padding([5, 10])
+        .style(styles::pick_list)
+        .width(260),
+    ];
     // A plain text view shapes everything it shows: a huge export gets a
-    // capped preview, while Copy still takes the whole command.
+    // capped preview, while Copy still takes the whole snippet.
     let head = crate::services::format::head_capped(command, crate::consts::EXPORT_PREVIEW_BYTES);
-    let mut body = column![];
+    let mut body = column![language, Space::new().height(SPACE_MD)];
     if head.len() < command.len() {
         body = body.push(
             text(format!(
-                "Showing {} of {}; Copy takes the full command.",
+                "Showing {} of {}; Copy takes the full snippet.",
                 rustman_core::text::human_size(head.len()),
                 rustman_core::text::human_size(command.len()),
             ))
@@ -383,20 +453,28 @@ pub(super) fn curl_modal(state: &AppState) -> Element<'_, Message> {
         "Share the template without your environment's values.",
         crate::ui::settings::switch(
             t,
-            state.chrome.curl_keep_variables,
-            Message::Request(RequestMsg::CurlKeepVariablesToggled),
+            state.chrome.codegen_keep_variables,
+            Message::Request(RequestMsg::CodegenKeepVariablesToggled),
         ),
     );
     body = body.push(panel(t, shown)).push(Space::new().height(SPACE_XL)).push(keep);
     let copy = button_with_icon(t, icons::copy(), "Copy", Variant::Primary, Size::Large)
-        .on_press(Message::Request(RequestMsg::CopyCurlToClipboard));
+        .on_press(Message::Request(RequestMsg::CopyCodegenToClipboard));
+    let dialog_title = if target == Target::Curl {
+        "Copy as cURL"
+    } else {
+        "Code generator"
+    };
     Dialog {
         width: WIDE,
-        title: title(t, "Copy as cURL"),
+        title: title(t, dialog_title),
         subtitle: None,
         body: body.into(),
-        footer: vec![cancel(t, "Close", Message::Request(RequestMsg::CloseCurlModal)), copy.into()],
-        dismiss: Message::Request(RequestMsg::CloseCurlModal),
+        footer: vec![
+            cancel(t, "Close", Message::Request(RequestMsg::CloseCodegenModal)),
+            copy.into(),
+        ],
+        dismiss: Message::Request(RequestMsg::CloseCodegenModal),
     }
     .view(t)
 }
@@ -432,9 +510,17 @@ pub(super) fn import_dialog(state: &AppState) -> Element<'_, Message> {
                 t,
                 icons::file_input(),
                 "Import a collection…",
-                "Postman, OpenAPI, HTTPie or a Rustman export",
+                "Postman, Bruno, OpenAPI, OpenCollection, HAR, Insomnia, WSDL, HTTPie or Rustman",
                 None,
                 Message::Import(ImportMsg::ImportCollectionFile),
+            ),
+            option(
+                t,
+                icons::folder(),
+                "Import Bruno folder…",
+                "A Bruno project directory, or a parent folder of projects (.bru or OpenCollection YAML)",
+                None,
+                Message::Import(ImportMsg::ImportCollectionFolder),
             ),
             Space::new().height(SPACE_XL),
             source::url_form(state, t),
@@ -444,7 +530,7 @@ pub(super) fn import_dialog(state: &AppState) -> Element<'_, Message> {
     Dialog {
         width: MEDIUM,
         title: title(t, "Import"),
-        subtitle: Some(paragraph(t, "Bring in a request from the command line, or a whole collection from a file or a URL.")),
+        subtitle: Some(paragraph(t, "Bring in a request from the command line, or a whole collection from a file, folder or URL.")),
         body,
         footer,
         dismiss: close,

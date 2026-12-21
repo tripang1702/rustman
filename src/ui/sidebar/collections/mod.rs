@@ -95,6 +95,11 @@ fn blocks<'a>(state: &'a AppState, t: &'static Tokens, viewport: f32) -> Element
     let cx = Context {
         t,
         selected: selected_request(state),
+        selected_collection: state
+            .collection_page
+            .as_ref()
+            .map(|page| page.collection_id.as_str()),
+        selected_example: state.example_view.as_ref().map(|view| view.example_id.as_str()),
         renaming: state.sidebar.renaming.as_ref(),
         menu: state.sidebar.context_menu.as_deref(),
         drag: state.sidebar.drag.as_ref().and_then(|d| Drag::find(d, lines)),
@@ -150,7 +155,7 @@ fn empty_state(t: &'static Tokens) -> Element<'static, Message> {
     container(
         column![
             text("No collections yet").size(TEXT_MD).line_height(line(LINE_MD)).font(UI_FONT_MEDIUM).color(t.text),
-            text("Collections group related requests. Save a request into one, or import from Postman or OpenAPI.")
+            text("Collections group related requests. Save a request into one, or import from Postman, Bruno or OpenAPI.")
                 .size(TEXT_SM)
                 .line_height(line(LINE_SM))
                 .color(t.text_muted),
@@ -227,7 +232,7 @@ mod tests {
 
     fn big_tree(dir: &TempDir) -> AppState {
         let mut state = crate::app::scratch_state(dir.path().to_path_buf());
-        state.collections = vec![Collection { id: "c".into(), name: "C".into(), created_at: 0, source: None }];
+        state.collections = vec![Collection { description: String::new(), id: "c".into(), name: "C".into(), created_at: 0, source: None, variables: Vec::new(), settings: None , tags: Vec::new()}];
         let requests = (0..REQUESTS).map(|i| SavedRequest::new_in_group("c".into(), None, format!("Request {i}"), i as i64));
         state.requests.insert("c".into(), requests.collect());
         state.sidebar.expanded.insert("c".into());
@@ -267,6 +272,75 @@ mod tests {
             original: format!("Request {}", REQUESTS - 1),
         });
         assert!(frame(&state).inputs.contains(&rename_input_id()));
+    }
+
+    #[test]
+    fn example_rows_sit_under_their_request_and_are_not_draggable() {
+        use crate::app::tree::plan_drop;
+        use crate::domain::collection::{ExampleResponse, ResponseExample, SavedRequestSnapshot};
+        use crate::state::sidebar::DropPosition;
+
+        let dir = TempDir::new("tree-examples");
+        let mut state = big_tree(&dir);
+        let request_id = state.requests["c"][0].id.clone();
+        let request = &state.requests["c"][0];
+        let example = ResponseExample::new(
+            "Happy path".into(),
+            SavedRequestSnapshot::from(request),
+            ExampleResponse {
+                status: 200,
+                status_text: "OK".into(),
+                body: "[]".into(),
+                size: 2,
+                ..ExampleResponse::default()
+            },
+        );
+        let example_id = example.id.clone();
+        state.requests.get_mut("c").unwrap()[0].examples.push(example);
+
+        let lines = model::rows(&state);
+        let at = lines.iter().position(|r| r.id == example_id).expect("the example row shows");
+        assert_eq!(lines[at].name, "Happy path");
+        assert_eq!(lines[at].depth, lines[at - 1].depth + 1);
+        assert_eq!(lines[at - 1].id, request_id);
+        assert!(matches!(
+            lines[at].kind,
+            model::RowKind::Example {
+                ref collection_id,
+                request_id: ref row_request_id,
+                status: 200,
+            } if collection_id == "c" && row_request_id == &request_id
+        ));
+        assert_eq!(lines[at].node_kind(), None, "examples are not tree nodes");
+
+        assert!(
+            plan_drop(
+                &state.collections,
+                &state.groups,
+                &state.requests,
+                &example_id,
+                &request_id,
+                DropPosition::Before,
+            )
+            .is_none(),
+            "an example cannot be dragged"
+        );
+        assert!(
+            plan_drop(
+                &state.collections,
+                &state.groups,
+                &state.requests,
+                &request_id,
+                &example_id,
+                DropPosition::Before,
+            )
+            .is_none(),
+            "nothing drops onto an example"
+        );
+
+        let rendered = frame(&state);
+        assert!(rendered.texts.iter().any(|t| t == "Happy path"));
+        assert!(rendered.texts.iter().any(|t| t == "200"));
     }
 
     #[test]

@@ -27,6 +27,34 @@
       "not_null": false,
       "default": null,
       "primary_key": false
+    },
+    {
+      "name": "variables",
+      "type": "TEXT",
+      "not_null": false,
+      "default": null,
+      "primary_key": false
+    },
+    {
+      "name": "settings",
+      "type": "TEXT",
+      "not_null": false,
+      "default": null,
+      "primary_key": false
+    },
+    {
+      "name": "tags",
+      "type": "TEXT",
+      "not_null": false,
+      "default": null,
+      "primary_key": false
+    },
+    {
+      "name": "description",
+      "type": "TEXT",
+      "not_null": false,
+      "default": null,
+      "primary_key": false
     }
   ],
   "environments": [
@@ -56,6 +84,36 @@
       "type": "INTEGER",
       "not_null": true,
       "default": "0",
+      "primary_key": false
+    },
+    {
+      "name": "parent_id",
+      "type": "TEXT",
+      "not_null": false,
+      "default": null,
+      "primary_key": false
+    },
+    {
+      "name": "color",
+      "type": "TEXT",
+      "not_null": false,
+      "default": null,
+      "primary_key": false
+    }
+  ],
+  "global_variables": [
+    {
+      "name": "key",
+      "type": "TEXT",
+      "not_null": false,
+      "default": null,
+      "primary_key": true
+    },
+    {
+      "name": "value",
+      "type": "TEXT",
+      "not_null": true,
+      "default": null,
       "primary_key": false
     }
   ],
@@ -93,6 +151,13 @@
       "type": "INTEGER",
       "not_null": true,
       "default": "0",
+      "primary_key": false
+    },
+    {
+      "name": "data",
+      "type": "TEXT",
+      "not_null": false,
+      "default": null,
       "primary_key": false
     }
   ],

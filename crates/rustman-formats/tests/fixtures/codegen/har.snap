@@ -1,0 +1,206 @@
+--- json ---
+{
+  "log": {
+    "version": "1.2",
+    "creator": {
+      "name": "Rustman",
+      "version": "0.4.1"
+    },
+    "entries": [
+      {
+        "startedDateTime": "1970-01-01T00:00:00.000Z",
+        "time": 0,
+        "request": {
+          "method": "POST",
+          "url": "https://api.example.com/v1/items?tag=a%20b",
+          "httpVersion": "HTTP/1.1",
+          "cookies": [],
+          "headers": [
+            {
+              "name": "Authorization",
+              "value": "Bearer secret-token"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Trace",
+              "value": "abc123"
+            }
+          ],
+          "queryString": [
+            {
+              "name": "tag",
+              "value": "a b"
+            }
+          ],
+          "headersSize": -1,
+          "bodySize": 18,
+          "postData": {
+            "mimeType": "application/json",
+            "text": "{\"name\":\"Rustman\"}"
+          }
+        },
+        "response": {
+          "status": 0,
+          "statusText": "",
+          "httpVersion": "HTTP/1.1",
+          "cookies": [],
+          "headers": [],
+          "content": {
+            "size": 0,
+            "mimeType": "x-unknown"
+          },
+          "redirectURL": "",
+          "headersSize": -1,
+          "bodySize": -1
+        },
+        "cache": {},
+        "timings": {
+          "send": 0,
+          "wait": 0,
+          "receive": 0
+        }
+      }
+    ]
+  }
+}
+--- urlencoded ---
+{
+  "log": {
+    "version": "1.2",
+    "creator": {
+      "name": "Rustman",
+      "version": "0.4.1"
+    },
+    "entries": [
+      {
+        "startedDateTime": "1970-01-01T00:00:00.000Z",
+        "time": 0,
+        "request": {
+          "method": "POST",
+          "url": "https://api.example.com/login",
+          "httpVersion": "HTTP/1.1",
+          "cookies": [],
+          "headers": [
+            {
+              "name": "X-Trace",
+              "value": "abc123"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/x-www-form-urlencoded"
+            }
+          ],
+          "queryString": [],
+          "headersSize": -1,
+          "bodySize": 25,
+          "postData": {
+            "mimeType": "application/x-www-form-urlencoded",
+            "text": "user=rustman&note=a+b%26c",
+            "params": [
+              {
+                "name": "user",
+                "value": "rustman"
+              },
+              {
+                "name": "note",
+                "value": "a b&c"
+              }
+            ]
+          }
+        },
+        "response": {
+          "status": 0,
+          "statusText": "",
+          "httpVersion": "HTTP/1.1",
+          "cookies": [],
+          "headers": [],
+          "content": {
+            "size": 0,
+            "mimeType": "x-unknown"
+          },
+          "redirectURL": "",
+          "headersSize": -1,
+          "bodySize": -1
+        },
+        "cache": {},
+        "timings": {
+          "send": 0,
+          "wait": 0,
+          "receive": 0
+        }
+      }
+    ]
+  }
+}
+--- multipart ---
+{
+  "log": {
+    "version": "1.2",
+    "creator": {
+      "name": "Rustman",
+      "version": "0.4.1"
+    },
+    "entries": [
+      {
+        "startedDateTime": "1970-01-01T00:00:00.000Z",
+        "time": 0,
+        "request": {
+          "method": "POST",
+          "url": "https://api.example.com/upload",
+          "httpVersion": "HTTP/1.1",
+          "cookies": [],
+          "headers": [
+            {
+              "name": "X-Trace",
+              "value": "abc123"
+            },
+            {
+              "name": "Content-Type",
+              "value": "multipart/form-data"
+            }
+          ],
+          "queryString": [],
+          "headersSize": -1,
+          "bodySize": -1,
+          "postData": {
+            "mimeType": "multipart/form-data",
+            "params": [
+              {
+                "name": "name",
+                "value": "rustman"
+              },
+              {
+                "name": "avatar",
+                "fileName": "avatar.png",
+                "contentType": "image/png"
+              }
+            ]
+          }
+        },
+        "response": {
+          "status": 0,
+          "statusText": "",
+          "httpVersion": "HTTP/1.1",
+          "cookies": [],
+          "headers": [],
+          "content": {
+            "size": 0,
+            "mimeType": "x-unknown"
+          },
+          "redirectURL": "",
+          "headersSize": -1,
+          "bodySize": -1
+        },
+        "cache": {},
+        "timings": {
+          "send": 0,
+          "wait": 0,
+          "receive": 0
+        }
+      }
+    ]
+  }
+}

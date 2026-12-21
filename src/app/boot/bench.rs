@@ -257,21 +257,30 @@ fn snapshot_of(req: &SavedRequest) -> TabSnapshot {
 fn make_synthetic(dir: &Path) -> String {
     let conn = storage::open(dir).unwrap();
     let col = Collection {
+        description: String::new(),
         id: "synthetic".to_owned(),
         name: "Synthetic".to_owned(),
         created_at: 1,
         source: None,
+        variables: Vec::new(),
+        settings: None,
+        tags: Vec::new(),
     };
     conn.execute_batch("BEGIN").unwrap();
     storage::create_collection(&conn, &col).unwrap();
     let mut requests = Vec::with_capacity(SYNTH_REQUESTS);
     for f in 0..SYNTH_FOLDERS {
         let group = Group {
+            description: String::new(),
             id: format!("folder-{f}"),
             parent_id: col.id.clone(),
             parent_is_collection: true,
             name: format!("Folder {f}"),
             sort_order: f as i64,
+            variables: Vec::new(),
+            auth: None,
+            tags: Vec::new(),
+            scripts: Default::default(),
         };
         storage::create_group(&conn, &group).unwrap();
         for i in (f..SYNTH_REQUESTS).step_by(SYNTH_FOLDERS) {
@@ -299,7 +308,11 @@ fn wal_bytes(dir: &Path) -> u64 {
 }
 
 fn body_bytes(snap: &TabSnapshot) -> usize {
-    snap.body.len() + snap.graphql_variables.len() + snap.pre_request_script.len() + snap.test_script.len()
+    snap.body.len()
+        + snap.graphql_variables.len()
+        + snap.pre_request_script.len()
+        + snap.post_response_script.len()
+        + snap.test_script.len()
 }
 
 // ── Startup ───────────────────────────────────────────────────────────────────
@@ -532,6 +545,7 @@ fn bench_everyday() {
         tab_id,
         env_id: None,
         request,
+        runtime_vars: Default::default(),
         response,
     };
     round_trip(s, "HttpResponse", &mut state, Message::App(AppMsg::HttpResponse { generation, result: Box::new(result) }));

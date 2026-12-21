@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::error::{DbError, atomically};
-use crate::{collections, environments, groups, history, requests, schema, session};
+use crate::{collections, environments, globals, groups, history, requests, schema, session};
 
 /// The SQLite database that holds a workspace, its history and the session.
 #[derive(Debug)]
@@ -56,6 +56,7 @@ impl WorkspaceStore for SqliteStore {
                 groups: groups::all(conn)?,
                 requests: requests::all(conn)?,
                 environments: environments::all(conn)?,
+                global_variables: globals::all(conn)?,
             })
         })?)
     }
@@ -71,9 +72,20 @@ impl WorkspaceStore for SqliteStore {
 fn apply(conn: &Connection, change: &Change) -> Result<(), DbError> {
     match change {
         Change::PutCollection(collection) => collections::upsert(conn, collection),
+        Change::SetCollectionVariables { id, variables } => {
+            collections::set_variables(conn, id, variables)
+        }
+        Change::SetCollectionSettings { id, settings } => {
+            collections::set_settings(conn, id, settings.as_deref())
+        }
+        Change::SetCollectionTags { id, tags } => collections::set_tags(conn, id, tags),
         Change::RenameCollection { id, name } => collections::rename(conn, id, name),
         Change::DeleteCollection { id } => collections::delete(conn, id),
         Change::AddGroup(group) => groups::insert(conn, group),
+        Change::SetGroupVariables { id, variables } => groups::set_variables(conn, id, variables),
+        Change::SetGroupAuth { id, auth } => groups::set_auth(conn, id, auth.as_deref()),
+        Change::SetGroupTags { id, tags } => groups::set_tags(conn, id, tags),
+        Change::SetGroupScripts { id, scripts } => groups::set_scripts(conn, id, scripts),
         Change::RenameGroup { id, name } => groups::rename(conn, id, name),
         Change::PlaceGroup {
             id,
@@ -91,6 +103,7 @@ fn apply(conn: &Connection, change: &Change) -> Result<(), DbError> {
         Change::PutEnvironment(env) => environments::save(conn, env),
         Change::ActivateEnvironment { id } => environments::set_active(conn, id.as_deref()),
         Change::DeleteEnvironment { id } => environments::delete(conn, id),
+        Change::SetGlobalVariables(map) => globals::replace(conn, map),
     }
 }
 

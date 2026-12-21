@@ -22,7 +22,7 @@ use rusqlite::types::ValueRef;
 use serde_json::Value;
 
 use crate::domain::collection::SavedRequest;
-use crate::domain::group::{Group, ImportedCollection};
+use crate::domain::group::{Group, ImportedCollection, ImportedGroup};
 use crate::domain::model::Request;
 use crate::domain::request::{ApiKeyLocation, AuthType, BodyType, FormFieldType, HttpMethod};
 use crate::message::{RequestTab, ResponseTab};
@@ -64,6 +64,15 @@ fn flat_groups(ic: &ImportedCollection) -> Vec<Group> {
 /// Check an imported copy of `sample_collection()` kept its whole tree.
 fn assert_is_sample_collection(ic: &ImportedCollection) {
     assert_matches_sample(ic, &sample_collection());
+}
+
+fn clear_post_response_scripts(groups: &mut [ImportedGroup], requests: &mut [SavedRequest]) {
+    for request in requests {
+        request.post_response_script.clear();
+    }
+    for group in groups {
+        clear_post_response_scripts(&mut group.groups, &mut group.requests);
+    }
 }
 
 /// `sample_collection()` as git holds it, by the one rule for what's secret.
@@ -318,7 +327,9 @@ fn saved_request_variants_golden_reads_back() {
     let name = "saved_request_variants.json";
     let reqs: Vec<SavedRequest> = decode(name);
     let methods: Vec<&HttpMethod> = reqs.iter().map(|r| &r.method).collect();
-    assert_eq!(methods, HttpMethod::all().iter().collect::<Vec<_>>());
+    for method in HttpMethod::all() {
+        assert!(methods.contains(&method), "{method:?} missing");
+    }
     for auth in every_auth_type() {
         assert!(reqs.iter().any(|r| r.auth_type == auth), "{auth:?} missing");
     }
@@ -356,6 +367,59 @@ fn saved_request_variants_golden_reads_back() {
         .find(|r| r.auth_type == AuthType::JwtUser)
         .unwrap();
     assert_eq!(jwt.graphql_variables, "{\"dryRun\": true}");
+    let oauth2 = reqs
+        .iter()
+        .find(|r| r.auth_type == AuthType::OAuth2)
+        .unwrap();
+    assert_eq!(oauth2.oauth2_grant, crate::domain::request::OAuth2Grant::Password);
+    assert_eq!(oauth2.oauth2_client_id, "client-id");
+    assert_eq!(oauth2.oauth2_client_secret, "client-secret");
+    assert_eq!(
+        oauth2.oauth2_token_placement,
+        crate::domain::request::TokenPlacement::Url
+    );
+    assert_eq!(oauth2.oauth2_token_param, "token");
+    assert_eq!(oauth2.oauth2_access_token, "access-token");
+    assert_eq!(oauth2.oauth2_refresh_token, "refresh-token");
+    assert_eq!(oauth2.oauth2_expires_at, 1_785_000_000_000);
+    assert_eq!(oauth2.oauth2_extra_params.len(), 1);
+    assert_eq!(
+        (
+            oauth2.oauth2_extra_params[0].key.as_str(),
+            oauth2.oauth2_extra_params[0].value.as_str(),
+        ),
+        ("audience", "storefront")
+    );
+    let aws = reqs
+        .iter()
+        .find(|r| r.auth_type == AuthType::AwsV4)
+        .unwrap();
+    assert_eq!(aws.aws_access_key_id, "AKIAIOSFODNN7EXAMPLE");
+    assert_eq!(aws.aws_secret_access_key, "aws-secret-key");
+    assert_eq!(aws.aws_session_token, "aws-session-token");
+    assert_eq!(aws.aws_region, "us-east-1");
+    assert_eq!(aws.aws_service, "execute-api");
+    assert_eq!(aws.aws_profile_name, "dev");
+    let digest = reqs
+        .iter()
+        .find(|r| r.auth_type == AuthType::Digest)
+        .unwrap();
+    assert_eq!(
+        (digest.digest_username.as_str(), digest.digest_password.as_str()),
+        ("digest-user", "digest-pass")
+    );
+    let ntlm = reqs
+        .iter()
+        .find(|r| r.auth_type == AuthType::Ntlm)
+        .unwrap();
+    assert_eq!(
+        (
+            ntlm.ntlm_username.as_str(),
+            ntlm.ntlm_password.as_str(),
+            ntlm.ntlm_domain.as_str(),
+        ),
+        ("ntlm-user", "ntlm-pass", "CORP")
+    );
     assert_resaves_unchanged(name, &reqs);
 }
 
@@ -715,7 +779,10 @@ fn legacy_git_collection_with_secrets_keeps_them() {
     let mut loaded = vcs::load_collections_from(repo.path()).unwrap().collections;
     assert_eq!(loaded.len(), 1);
     vcs::keep_local_secrets(&mut loaded[0], &[]);
-    assert_is_sample_collection(&loaded[0]);
+    // The commit predates request post-response scripts.
+    let mut expected = sample_collection();
+    clear_post_response_scripts(&mut expected.groups, &mut expected.requests);
+    assert_matches_sample(&loaded[0], &expected);
 }
 
 #[test]
@@ -758,8 +825,33 @@ fn environments_golden_rows_load() {
         assert_eq!(got.id, want.id);
         assert_eq!(got.variables, want.variables);
     }
-    assert_eq!(envs[1].variables["token"], "{{vault_token}}");
-    assert_eq!(envs[1].variables["empty"], "");
+    assert_eq!(envs[1].get("token"), Some("{{vault_token}}"));
+    assert_eq!(envs[1].get("empty"), Some(""));
+}
+
+/// An environment saved before variables became rows (`{"key": "value"}`)
+/// still loads, its variables as enabled string rows in key order.
+#[test]
+fn legacy_environment_rows_load_and_keep_their_variables() {
+    let dir = TempDir::new("env-legacy-read");
+    let conn = storage::open(dir.path()).unwrap();
+    load_tables(&conn, &read_json("legacy/environments_2026_12.json"));
+    let envs = storage::get_environments(&conn).unwrap();
+    assert_eq!(envs.len(), 2);
+    let dev: Vec<(&str, &str)> = envs[0].pairs().collect();
+    assert_eq!(dev, [("base_url", "http://localhost:8080"), ("token", "dev-token")]);
+    let prod: Vec<(&str, &str)> = envs[1].pairs().collect();
+    assert_eq!(
+        prod,
+        [
+            ("base_url", "https://api.example.com"),
+            ("empty", ""),
+            ("token", "{{vault_token}}"),
+        ]
+    );
+    assert!(envs.iter().flat_map(|e| e.variables.iter()).all(|v| v.enabled
+        && !v.secret
+        && v.kind == rustman_core::domain::environment::VariableKind::String));
 }
 
 #[test]
@@ -896,7 +988,7 @@ fn aug_2026_database_upgrades_to_golden_schema_and_loads() {
     assert_eq!(history[0].duration_ms, 42);
     assert_eq!(history[0].request.name, "Get profile");
     let envs = storage::get_environments(&conn).unwrap();
-    assert_eq!(envs[0].variables["base_url"], "https://staging.example.com");
+    assert_eq!(envs[0].get("base_url"), Some("https://staging.example.com"));
     assert!(envs[0].is_active);
     let session = storage::load_session(&conn)
         .unwrap()
