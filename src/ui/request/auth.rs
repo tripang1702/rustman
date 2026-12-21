@@ -70,6 +70,14 @@ const AUTH_TYPES: &[Choice] = &[
         label: "WSSE",
     },
     Choice {
+        id: "digest",
+        label: "Digest Auth",
+    },
+    Choice {
+        id: "ntlm",
+        label: "NTLM",
+    },
+    Choice {
         id: "oauth2",
         label: "OAuth 2.0",
     },
@@ -232,6 +240,33 @@ pub fn view<'a>(tab: &'a RequestTabState, state: &'a crate::app::AppState) -> El
         .spacing(6)
         .into(),
 
+        AuthType::Digest => column![
+            labeled_input("Username", "Username", &tab.digest_username, |s| {
+                Message::Request(RequestMsg::DigestUsernameChanged(s))
+            }),
+            labeled_input_secure("Password", "Password", &tab.digest_password, true, |s| {
+                Message::Request(RequestMsg::DigestPasswordChanged(s))
+            }),
+            hint("Answers the server's 401 Digest challenge (MD5 or SHA-256)"),
+        ]
+        .spacing(6)
+        .into(),
+
+        AuthType::Ntlm => column![
+            labeled_input("Username", "Username", &tab.ntlm_username, |s| {
+                Message::Request(RequestMsg::NtlmUsernameChanged(s))
+            }),
+            labeled_input_secure("Password", "Password", &tab.ntlm_password, true, |s| {
+                Message::Request(RequestMsg::NtlmPasswordChanged(s))
+            }),
+            labeled_input("Domain", "Domain (optional)", &tab.ntlm_domain, |s| {
+                Message::Request(RequestMsg::NtlmDomainChanged(s))
+            }),
+            hint("Runs the NTLMv2 challenge handshake with the server"),
+        ]
+        .spacing(6)
+        .into(),
+
         AuthType::OAuth2 => auth_forms::oauth2_form(
             FormStyle {
                 tokens: state.tokens(),
@@ -337,6 +372,8 @@ fn inherit_banner<'a>(tab: &'a RequestTabState, state: &'a crate::app::AppState)
         AuthKind::Wsse => "WSSE",
         AuthKind::OAuth2 => "OAuth 2.0",
         AuthKind::AwsV4 => "AWS SigV4",
+        AuthKind::Digest => "Digest Auth",
+        AuthKind::Ntlm => "NTLM",
         AuthKind::Inherit => "Inherit",
     };
     let banner_text = match &source {

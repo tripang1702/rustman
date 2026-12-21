@@ -87,6 +87,8 @@ pub enum AuthType {
     Wsse,
     OAuth2,
     AwsV4,
+    Digest,
+    Ntlm,
 }
 
 impl AuthType {
@@ -103,6 +105,8 @@ impl AuthType {
             Self::Wsse => "wsse",
             Self::OAuth2 => "oauth2",
             Self::AwsV4 => "awsv4",
+            Self::Digest => "digest",
+            Self::Ntlm => "ntlm",
         }
     }
 }
@@ -122,6 +126,8 @@ impl FromStr for AuthType {
             "wsse" => Self::Wsse,
             "oauth2" => Self::OAuth2,
             "awsv4" => Self::AwsV4,
+            "digest" => Self::Digest,
+            "ntlm" => Self::Ntlm,
             _ => Self::None,
         })
     }

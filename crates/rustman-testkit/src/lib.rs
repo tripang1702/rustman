@@ -169,6 +169,8 @@ pub fn every_auth_type() -> Vec<AuthType> {
         AuthType::Wsse,
         AuthType::OAuth2,
         AuthType::AwsV4,
+        AuthType::Digest,
+        AuthType::Ntlm,
     ];
     for a in &all {
         match a {
@@ -181,7 +183,9 @@ pub fn every_auth_type() -> Vec<AuthType> {
             | AuthType::Cookie
             | AuthType::Wsse
             | AuthType::OAuth2
-            | AuthType::AwsV4 => {}
+            | AuthType::AwsV4
+            | AuthType::Digest
+            | AuthType::Ntlm => {}
         }
     }
     all.to_vec()
@@ -277,6 +281,11 @@ pub fn blank_request(id: &str, name: &str) -> SavedRequest {
         aws_region: String::new(),
         aws_service: String::new(),
         aws_profile_name: String::new(),
+        digest_username: String::new(),
+        digest_password: String::new(),
+        ntlm_username: String::new(),
+        ntlm_password: String::new(),
+        ntlm_domain: String::new(),
         pre_request_script: String::new(),
         post_response_script: String::new(),
         test_script: String::new(),
@@ -384,6 +393,11 @@ pub fn full_saved_request() -> SavedRequest {
         aws_region: String::new(),
         aws_service: String::new(),
         aws_profile_name: String::new(),
+        digest_username: String::new(),
+        digest_password: String::new(),
+        ntlm_username: String::new(),
+        ntlm_password: String::new(),
+        ntlm_domain: String::new(),
         pre_request_script: "env.set(\"started\", now())\n".into(),
         post_response_script: "print(\"after\")\n".into(),
         test_script: "test(\"ok\", status == 200)\n".into(),
@@ -454,6 +468,8 @@ pub fn request_variants() -> Vec<SavedRequest> {
 
     let oauth2 = oauth2_variant();
     let aws = aws_variant();
+    let digest = digest_variant();
+    let ntlm = ntlm_variant();
 
     let mut cookie = blank_request("req-head", "Check session");
     cookie.method = HttpMethod::Head;
@@ -484,6 +500,8 @@ pub fn request_variants() -> Vec<SavedRequest> {
         wsse,
         oauth2,
         aws,
+        digest,
+        ntlm,
     ];
     for (i, r) in out.iter_mut().enumerate() {
         r.sort_order = i64::try_from(i).expect("a handful of variants");
@@ -533,6 +551,25 @@ fn aws_variant() -> SavedRequest {
     aws.aws_service = "execute-api".into();
     aws.aws_profile_name = "dev".into();
     aws
+}
+
+fn digest_variant() -> SavedRequest {
+    let mut digest = blank_request("req-digest", "Digest login");
+    digest.url = "{{base_url}}/digest".into();
+    digest.auth_type = AuthType::Digest;
+    digest.digest_username = "digest-user".into();
+    digest.digest_password = "digest-pass".into();
+    digest
+}
+
+fn ntlm_variant() -> SavedRequest {
+    let mut ntlm = blank_request("req-ntlm", "NTLM login");
+    ntlm.url = "{{base_url}}/ntlm".into();
+    ntlm.auth_type = AuthType::Ntlm;
+    ntlm.ntlm_username = "ntlm-user".into();
+    ntlm.ntlm_password = "ntlm-pass".into();
+    ntlm.ntlm_domain = "CORP".into();
+    ntlm
 }
 
 fn variant(id: &str) -> SavedRequest {

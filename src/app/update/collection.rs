@@ -205,6 +205,11 @@ pub(super) fn handle(state: &mut AppState, msg: CollectionMsg) -> Task<Message> 
         CollectionMsg::JwtSubjectChanged(v) => edit_auth(state, |a| a.jwt_subject = v),
         CollectionMsg::WsseUsernameChanged(v) => edit_auth(state, |a| a.wsse_username = v),
         CollectionMsg::WssePasswordChanged(v) => edit_auth(state, |a| a.wsse_password = v),
+        CollectionMsg::DigestUsernameChanged(v) => edit_auth(state, |a| a.digest_username = v),
+        CollectionMsg::DigestPasswordChanged(v) => edit_auth(state, |a| a.digest_password = v),
+        CollectionMsg::NtlmUsernameChanged(v) => edit_auth(state, |a| a.ntlm_username = v),
+        CollectionMsg::NtlmPasswordChanged(v) => edit_auth(state, |a| a.ntlm_password = v),
+        CollectionMsg::NtlmDomainChanged(v) => edit_auth(state, |a| a.ntlm_domain = v),
         CollectionMsg::OAuth2GrantChanged(v) => {
             let grant: OAuth2Grant = v.parse().unwrap_or_default();
             edit_auth(state, move |a| a.oauth2_grant = grant);

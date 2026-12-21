@@ -62,6 +62,8 @@ pub fn keep_local_collection_secrets(incoming: &mut ImportedCollection, local: &
     keep(&mut theirs.auth.jwt_secret, &mine.auth.jwt_secret);
     keep(&mut theirs.auth.cookie_string, &mine.auth.cookie_string);
     keep(&mut theirs.auth.wsse_password, &mine.auth.wsse_password);
+    keep(&mut theirs.auth.digest_password, &mine.auth.digest_password);
+    keep(&mut theirs.auth.ntlm_password, &mine.auth.ntlm_password);
     keep(
         &mut theirs.auth.oauth2_client_secret,
         &mine.auth.oauth2_client_secret,
@@ -128,6 +130,8 @@ fn keep_auth(theirs: &mut CollectionAuth, mine: &CollectionAuth) {
     keep(&mut theirs.jwt_secret, &mine.jwt_secret);
     keep(&mut theirs.cookie_string, &mine.cookie_string);
     keep(&mut theirs.wsse_password, &mine.wsse_password);
+    keep(&mut theirs.digest_password, &mine.digest_password);
+    keep(&mut theirs.ntlm_password, &mine.ntlm_password);
     keep_oauth2_aws(
         &mut theirs.oauth2_client_secret,
         &mut theirs.oauth2_password,
@@ -165,6 +169,8 @@ fn merge(theirs: &mut SavedRequest, mine: &SavedRequest) {
     keep(&mut theirs.jwt_secret, &mine.jwt_secret);
     keep(&mut theirs.cookie_string, &mine.cookie_string);
     keep(&mut theirs.wsse_password, &mine.wsse_password);
+    keep(&mut theirs.digest_password, &mine.digest_password);
+    keep(&mut theirs.ntlm_password, &mine.ntlm_password);
     keep(&mut theirs.oauth2_client_secret, &mine.oauth2_client_secret);
     keep(&mut theirs.oauth2_password, &mine.oauth2_password);
     keep(&mut theirs.oauth2_access_token, &mine.oauth2_access_token);
@@ -229,6 +235,8 @@ fn keep_snapshot_secrets(
     keep(&mut theirs.jwt_secret, &mine.jwt_secret);
     keep(&mut theirs.cookie_string, &mine.cookie_string);
     keep(&mut theirs.wsse_password, &mine.wsse_password);
+    keep(&mut theirs.digest_password, &mine.digest_password);
+    keep(&mut theirs.ntlm_password, &mine.ntlm_password);
     keep(&mut theirs.oauth2_client_secret, &mine.oauth2_client_secret);
     keep(&mut theirs.oauth2_password, &mine.oauth2_password);
     keep(&mut theirs.oauth2_access_token, &mine.oauth2_access_token);

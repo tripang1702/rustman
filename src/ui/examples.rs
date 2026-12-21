@@ -288,6 +288,8 @@ fn auth_label(snapshot: &SavedRequestSnapshot) -> &'static str {
         AuthType::Wsse => "WSSE UsernameToken",
         AuthType::OAuth2 => "OAuth 2.0",
         AuthType::AwsV4 => "AWS Signature Version 4",
+        AuthType::Digest => "Digest",
+        AuthType::Ntlm => "NTLM",
     }
 }
 

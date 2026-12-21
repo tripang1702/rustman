@@ -511,6 +511,17 @@ fn export_request_auth(req: &SavedRequest, inherited_auth: bool) -> Option<Value
             req.oauth2_auto_refresh,
             &req.oauth2_extra_params,
         )),
+        AuthType::Digest => Some(json!({
+            "type": "digest",
+            "username": req.digest_username,
+            "password": req.digest_password,
+        })),
+        AuthType::Ntlm => Some(json!({
+            "type": "ntlm",
+            "username": req.ntlm_username,
+            "password": req.ntlm_password,
+            "domain": req.ntlm_domain,
+        })),
         // Cookie auth travels as a header; JWT user auth has no
         // OpenCollection equivalent.
         AuthType::Cookie | AuthType::JwtUser => None,
@@ -542,6 +553,17 @@ fn export_collection_auth(auth: &CollectionAuth) -> Option<Value> {
             "type": "wsse",
             "username": auth.wsse_username,
             "password": auth.wsse_password,
+        })),
+        AuthType::Digest => Some(json!({
+            "type": "digest",
+            "username": auth.digest_username,
+            "password": auth.digest_password,
+        })),
+        AuthType::Ntlm => Some(json!({
+            "type": "ntlm",
+            "username": auth.ntlm_username,
+            "password": auth.ntlm_password,
+            "domain": auth.ntlm_domain,
         })),
         AuthType::AwsV4 => Some(export_aws_v4(
             &auth.aws_access_key_id,
@@ -809,6 +831,64 @@ mod tests {
         assert_eq!(
             upload.form_data_fields[1].mime_type.as_deref(),
             Some("image/png")
+        );
+    }
+
+    #[test]
+    fn digest_and_ntlm_auth_survive_export_and_import() {
+        let mut imported = fixture();
+        let auth = &mut imported.collection.settings.as_mut().unwrap().auth;
+        auth.auth_type = AuthType::Digest;
+        auth.digest_username = "digest-user".into();
+        auth.digest_password = "digest-pass".into();
+        let folder_auth = imported.groups[0].auth.as_mut().unwrap();
+        folder_auth.auth_type = AuthType::Ntlm;
+        folder_auth.ntlm_username = "ntlm-user".into();
+        folder_auth.ntlm_password = "ntlm-pass".into();
+        folder_auth.ntlm_domain = "CORP".into();
+        let request = &mut imported.groups[0].requests[0];
+        request.auth_type = AuthType::Ntlm;
+        request.ntlm_username = "req-user".into();
+        request.ntlm_password = "req-pass".into();
+        request.ntlm_domain = "DOM".into();
+
+        let text = export(&imported, WITH_SECRETS);
+        let outcome = crate::import::opencollection::import(&text).unwrap();
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        let back = &outcome.collections[0];
+        let auth = &back.collection.settings.as_deref().unwrap().auth;
+        assert_eq!(
+            (
+                auth.auth_type.clone(),
+                auth.digest_username.as_str(),
+                auth.digest_password.as_str(),
+            ),
+            (AuthType::Digest, "digest-user", "digest-pass")
+        );
+        let folder_auth = back.groups[0].auth.as_ref().unwrap();
+        assert_eq!(
+            (
+                folder_auth.auth_type.clone(),
+                folder_auth.ntlm_username.as_str(),
+                folder_auth.ntlm_password.as_str(),
+                folder_auth.ntlm_domain.as_str(),
+            ),
+            (AuthType::Ntlm, "ntlm-user", "ntlm-pass", "CORP")
+        );
+        let request = back
+            .groups
+            .iter()
+            .flat_map(|g| g.requests.iter())
+            .find(|r| r.name == "List products")
+            .unwrap();
+        assert_eq!(
+            (
+                request.auth_type.clone(),
+                request.ntlm_username.as_str(),
+                request.ntlm_password.as_str(),
+                request.ntlm_domain.as_str(),
+            ),
+            (AuthType::Ntlm, "req-user", "req-pass", "DOM")
         );
     }
 

@@ -47,6 +47,7 @@ git2 = { version = "0.21", features = ["vendored-libgit2", "vendored-openssl"] }
 hex = "0.4"
 hmac = "0.13"
 log = "0.4"
+md-5 = "0.10"
 reqwest = { version = "0.13", default-features = false, features = [
     "json",
     "query",

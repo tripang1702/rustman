@@ -545,9 +545,11 @@ timeout takes the request's value or falls back to the base; the app's
 ## 6. Milestone 3 — Inherit auth, OAuth 2.0, AWS SigV4, Digest, NTLM, WSSE
 
 > **Status (Dec 2026):** §6.1 (Inherit auth through folders and the collection),
-> the WSSE part of §6.2, and M3(b) AWS SigV4 + OAuth 2.0 Client
-> Credentials/Password landed, split into branches as planned.
-> `AuthKind`/`AuthType::Inherit`, `Wsse`, `OAuth2` and `AwsV4` exist;
+> the WSSE part of §6.2, M3(b) AWS SigV4 + OAuth 2.0 Client
+> Credentials/Password, and M3(c) Digest/NTLM landed, split into branches as
+> planned.
+> `AuthKind`/`AuthType::Inherit`, `Wsse`, `OAuth2`, `AwsV4`, `Digest` and
+> `Ntlm` exist;
 > `Collection` and `Group` carry auth; `resolve_auth`/`resolve_auth_settings`
 > walk request → nearest folder → collection, with the Auth tab naming the
 > source and folder dialogs editing folder auth. WSSE sends a fresh `X-WSSE`
@@ -562,8 +564,13 @@ timeout takes the request's value or falls back to the base; the app's
 > and cached tokens are stripped from git and shared exports. The request
 > model carries `token_id` for `{{$oauth2.<id>.access_token}}`, which resolves
 > tokens saved on OAuth 2.0 auth configs in the workspace/collection and fresh
-> tokens from the transport's shared `TokenCache` (cached tokens win). Still
-> to do: Digest/NTLM 401-challenge auth and OAuth 2.0 Authorization Code.
+> tokens from the transport's shared `TokenCache` (cached tokens win). Digest
+> answers a 401 `WWW-Authenticate: Digest` challenge (MD5/MD5-sess/SHA-256/SHA-256-sess,
+> qop `auth` or `auth-int` when the body can be resent) and retries once. NTLM
+> runs the NTLMv2 Type 1 → Type 2 → Type 3 handshake over the same connection,
+> returns the final 401 when Type 3 is rejected, and reports streamed/multipart
+> bodies that can't be resent as errors. Still to do: OAuth 2.0 Authorization
+> Code.
 
 **Bruno reference:** `auth/overview.md`, `auth/oauth2-2.0/*.md`,
 `auth/aws-signature.md`, `auth/digest.md`, `auth/ntlm.md`, `auth/wsse.md`.

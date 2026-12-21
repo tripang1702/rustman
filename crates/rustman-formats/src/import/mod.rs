@@ -66,7 +66,7 @@ pub struct ExportOptions {
     /// be shared holds none: each bearer token, Basic password, API key
     /// value, JWT secret, Cookie auth string, OAuth 2.0 client secret,
     /// password and cached tokens, AWS secret access key and session token,
-    /// WSSE password and cookie row value is written empty, as is the value
+    /// WSSE, Digest and NTLM passwords and cookie row value is written empty, as is the value
     /// of every credential header row
     /// ([`is_credential_name`](rustman_core::secrets::is_credential_name))
     /// and of every source header naming no `{{variable}}`, and a URL's

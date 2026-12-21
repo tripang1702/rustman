@@ -5,7 +5,10 @@
 mod auth;
 mod aws_v4;
 mod client;
+mod digest;
 mod error;
+mod hash;
+mod ntlm;
 mod oauth2;
 mod redirect;
 mod request;

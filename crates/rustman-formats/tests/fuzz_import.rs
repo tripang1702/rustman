@@ -127,7 +127,7 @@ fn key_values(rng: &mut Rng) -> Value {
 
 fn postman_auth(rng: &mut Rng) -> Value {
     let kind = *rng.pick(&[
-        "bearer", "basic", "apikey", "jwt", "noauth", "inherit", "oauth2", "digest", "",
+        "bearer", "basic", "apikey", "jwt", "noauth", "inherit", "oauth2", "digest", "ntlm", "",
     ]);
     let settings = |rng: &mut Rng| {
         if rng.chance(50) {
@@ -1871,12 +1871,15 @@ fn set_credentials(collection: &mut ImportedCollection, value: &str) {
             &mut request.api_key_value,
             &mut request.jwt_secret,
             &mut request.cookie_string,
+            &mut request.wsse_password,
             &mut request.oauth2_client_secret,
             &mut request.oauth2_password,
             &mut request.oauth2_access_token,
             &mut request.oauth2_refresh_token,
             &mut request.aws_secret_access_key,
             &mut request.aws_session_token,
+            &mut request.digest_password,
+            &mut request.ntlm_password,
         ] {
             value.clone_into(field);
         }

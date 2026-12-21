@@ -210,6 +210,11 @@ fn adopt_auth(theirs: &mut SavedRequest, mine: &SavedRequest) {
     theirs.jwt_algo.clone_from(&mine.jwt_algo);
     theirs.wsse_username.clone_from(&mine.wsse_username);
     theirs.wsse_password.clone_from(&mine.wsse_password);
+    theirs.digest_username.clone_from(&mine.digest_username);
+    theirs.digest_password.clone_from(&mine.digest_password);
+    theirs.ntlm_username.clone_from(&mine.ntlm_username);
+    theirs.ntlm_password.clone_from(&mine.ntlm_password);
+    theirs.ntlm_domain.clone_from(&mine.ntlm_domain);
     theirs.oauth2_grant = mine.oauth2_grant;
     theirs
         .oauth2_authorization_url

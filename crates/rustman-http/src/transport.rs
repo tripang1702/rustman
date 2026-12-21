@@ -1,8 +1,11 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use reqwest::Client;
+use base64::{Engine as _, engine::general_purpose};
+use reqwest::header::{AUTHORIZATION, HeaderValue};
+use reqwest::{Client, StatusCode};
 use rustman_core::domain::headers::Headers;
+use rustman_core::domain::model::Auth;
 use rustman_core::domain::resolved::ResolvedRequest;
 use rustman_core::domain::response::Redirect;
 use rustman_core::run::{HttpTransport, Response, SendOptions, TransportError};
@@ -13,7 +16,186 @@ use crate::error::SendError;
 use crate::oauth2::{TokenCache, ensure_oauth2_token};
 use crate::request::Built;
 use crate::sse::SseEvent;
-use crate::{redirect, request, response, sse};
+use crate::{digest, ntlm, redirect, request, response, sse};
+
+/// How many 401-challenge exchanges one send may make. Digest needs one
+/// retry and NTLM two, so this bounds loops a server could otherwise force.
+const MAX_AUTH_ROUNDS: u8 = 8;
+
+/// The 401-challenge auth state for one send.
+enum ChallengeAuth {
+    None,
+    Digest {
+        username: String,
+        password: String,
+        answered: bool,
+    },
+    Ntlm {
+        username: String,
+        password: String,
+        domain: String,
+        stage: NtlmStage,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NtlmStage {
+    Probe,
+    Type1Sent,
+    Type3Sent,
+}
+
+/// What a 401 response leads to.
+enum AuthStep {
+    /// No retry: the caller keeps the cloned request for redirect handling.
+    Pass(Option<reqwest::Request>),
+    /// A retry carrying the challenge's `Authorization` header.
+    Retry(reqwest::Request),
+}
+
+impl ChallengeAuth {
+    fn from_auth(auth: &Auth<String>) -> Self {
+        match auth {
+            Auth::Digest { username, password } => Self::Digest {
+                username: username.clone(),
+                password: password.clone(),
+                answered: false,
+            },
+            Auth::Ntlm {
+                username,
+                password,
+                domain,
+            } => Self::Ntlm {
+                username: username.clone(),
+                password: password.clone(),
+                domain: domain.clone(),
+                stage: NtlmStage::Probe,
+            },
+            _ => Self::None,
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    /// A redirect starts a new resource, whose server may challenge again.
+    fn reset(&mut self) {
+        match self {
+            Self::Digest { answered, .. } => *answered = false,
+            Self::Ntlm { stage, .. } => *stage = NtlmStage::Probe,
+            Self::None => {}
+        }
+    }
+
+    /// Answers a 401 response, advancing the handshake. `AuthStep::Pass`
+    /// means the 401 is the final answer (no challenge for this scheme, or
+    /// every challenge step was already tried).
+    fn respond(
+        &mut self,
+        response: &reqwest::Response,
+        again: Option<reqwest::Request>,
+    ) -> Result<AuthStep, SendError> {
+        match self {
+            Self::None => Ok(AuthStep::Pass(again)),
+            Self::Digest {
+                username,
+                password,
+                answered,
+            } => {
+                if *answered {
+                    return Ok(AuthStep::Pass(again));
+                }
+                let Some(challenge) =
+                    digest::challenge(response.headers()).map_err(SendError::Digest)?
+                else {
+                    return Ok(AuthStep::Pass(again));
+                };
+                let Some(mut retry) = again else {
+                    return Err(SendError::Digest(
+                        "the server asked for Digest auth, but the request body is a stream that can't be resent"
+                            .to_owned(),
+                    ));
+                };
+                let url = retry.url();
+                let mut uri = url.path().to_owned();
+                if let Some(query) = url.query() {
+                    uri.push('?');
+                    uri.push_str(query);
+                }
+                // A reusable body's bytes are available when the challenge
+                // picks `auth-int`.
+                let body: Option<&[u8]> = retry.body().map_or(Some(&[]), |body| body.as_bytes());
+                let cnonce = digest::new_cnonce();
+                let header = digest::authorization(
+                    &challenge,
+                    username,
+                    password,
+                    retry.method().as_str(),
+                    &uri,
+                    body,
+                    &cnonce,
+                )
+                .map_err(SendError::Digest)?;
+                let value = HeaderValue::try_from(header)
+                    .map_err(|_| SendError::HeaderValue("authorization".to_owned()))?;
+                retry.headers_mut().insert(AUTHORIZATION, value);
+                *answered = true;
+                Ok(AuthStep::Retry(retry))
+            }
+            Self::Ntlm {
+                username,
+                password,
+                domain,
+                stage,
+            } => {
+                if *stage == NtlmStage::Type3Sent {
+                    return Ok(AuthStep::Pass(again));
+                }
+                let offered = ntlm::challenge(response.headers()).map_err(SendError::Ntlm)?;
+                let Some(offered) = offered else {
+                    if *stage == NtlmStage::Probe {
+                        return Ok(AuthStep::Pass(again));
+                    }
+                    return Err(SendError::Ntlm(
+                        "the server didn't answer the NTLM Type 1 message with a Type 2 challenge"
+                            .to_owned(),
+                    ));
+                };
+                let Some(mut retry) = again else {
+                    return Err(SendError::Ntlm(
+                        "the server asked for NTLM auth, but the request body is a stream that can't be resent"
+                            .to_owned(),
+                    ));
+                };
+                let message = match (offered, *stage) {
+                    (ntlm::Challenge::Negotiate, NtlmStage::Probe) => {
+                        *stage = NtlmStage::Type1Sent;
+                        ntlm::type1_message()
+                    }
+                    (ntlm::Challenge::Type2(bytes), NtlmStage::Probe | NtlmStage::Type1Sent) => {
+                        let message = ntlm::type3_message(&bytes, username, password, domain)
+                            .map_err(SendError::Ntlm)?;
+                        *stage = NtlmStage::Type3Sent;
+                        message
+                    }
+                    (ntlm::Challenge::Negotiate, NtlmStage::Type1Sent) => {
+                        return Err(SendError::Ntlm(
+                            "the server sent another NTLM negotiate challenge instead of a Type 2 challenge"
+                                .to_owned(),
+                        ));
+                    }
+                    (_, NtlmStage::Type3Sent) => return Ok(AuthStep::Pass(Some(retry))),
+                };
+                let header = format!("NTLM {}", general_purpose::STANDARD.encode(message));
+                let value = HeaderValue::try_from(header)
+                    .map_err(|_| SendError::HeaderValue("authorization".to_owned()))?;
+                retry.headers_mut().insert(AUTHORIZATION, value);
+                Ok(AuthStep::Retry(retry))
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 enum Clients {
@@ -176,20 +358,42 @@ async fn exchange(
     )
     .await
     .map_err(SendError::OAuth2)?;
+    let mut challenge = ChallengeAuth::from_auth(&request.auth);
     let Built {
         request: mut next,
         has_payload,
     } = request::build(client, request, options.encode_url, signing_time)?;
     let mut redirects = Vec::new();
+    let mut auth_rounds = 0u8;
     loop {
         // A streamed body (a multipart upload) can't be sent twice, so its
-        // redirect is returned rather than followed.
+        // redirect is returned rather than followed, and a 401 challenge that
+        // needs a retry is reported as an error.
         let again = next.try_clone();
         let remaining = deadline.saturating_duration_since(Instant::now());
         let response = tokio::time::timeout(remaining, client.execute(next))
             .await
             .map_err(|_| SendError::Timeout)?
             .map_err(SendError::Transport)?;
+        let again = if challenge.is_active()
+            && response.status() == StatusCode::UNAUTHORIZED
+            && auth_rounds < MAX_AUTH_ROUNDS
+        {
+            match challenge.respond(&response, again)? {
+                AuthStep::Retry(retry) => {
+                    // Drain the 401 body so NTLM's next step can reuse the
+                    // same connection, which the handshake's server-side
+                    // state needs.
+                    drain(response, deadline).await;
+                    next = retry;
+                    auth_rounds += 1;
+                    continue;
+                }
+                AuthStep::Pass(again) => again,
+            }
+        } else {
+            again
+        };
         let followed = again
             .zip(redirect::target(&response))
             .filter(|_| options.follow_redirects);
@@ -222,5 +426,17 @@ async fn exchange(
             to: to.to_string(),
         });
         next = redirect::follow(again, response.status(), to, has_payload)?;
+        challenge.reset();
     }
+}
+
+/// Reads a challenge response's body to the end, ignoring what it says, so
+/// reqwest returns the connection to its pool for the retry.
+async fn drain(response: reqwest::Response, deadline: Instant) {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let _ = tokio::time::timeout(remaining, async move {
+        let mut response = response;
+        while let Ok(Some(_)) = response.chunk().await {}
+    })
+    .await;
 }

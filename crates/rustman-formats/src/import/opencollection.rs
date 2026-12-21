@@ -946,6 +946,15 @@ enum AuthSpec {
         username: String,
         password: String,
     },
+    Digest {
+        username: String,
+        password: String,
+    },
+    Ntlm {
+        username: String,
+        password: String,
+        domain: String,
+    },
     AwsV4 {
         access_key_id: String,
         secret_access_key: String,
@@ -1071,6 +1080,15 @@ fn parse_auth(value: &Value, owner: &str, warnings: &mut Vec<String>) -> Option<
         "wsse" => AuthSpec::Wsse {
             username: field_str(&details, &["username"]),
             password: field_str(&details, &["password"]),
+        },
+        "digest" => AuthSpec::Digest {
+            username: field_str(&details, &["username", "user"]),
+            password: field_str(&details, &["password", "pass"]),
+        },
+        "ntlm" => AuthSpec::Ntlm {
+            username: field_str(&details, &["username", "user"]),
+            password: field_str(&details, &["password", "pass"]),
+            domain: field_str(&details, &["domain"]),
         },
         "awsv4" | "aws_v4" => AuthSpec::AwsV4 {
             access_key_id: field_str(&details, &["accessKeyId", "access_key_id"]),
@@ -1226,6 +1244,21 @@ fn apply_auth(req: &mut SavedRequest, spec: &AuthSpec) {
             req.wsse_username.clone_from(username);
             req.wsse_password.clone_from(password);
         }
+        AuthSpec::Digest { username, password } => {
+            req.auth_type = AuthType::Digest;
+            req.digest_username.clone_from(username);
+            req.digest_password.clone_from(password);
+        }
+        AuthSpec::Ntlm {
+            username,
+            password,
+            domain,
+        } => {
+            req.auth_type = AuthType::Ntlm;
+            req.ntlm_username.clone_from(username);
+            req.ntlm_password.clone_from(password);
+            req.ntlm_domain.clone_from(domain);
+        }
         AuthSpec::AwsV4 {
             access_key_id,
             secret_access_key,
@@ -1309,6 +1342,21 @@ fn apply_collection_auth(auth: &mut CollectionAuth, spec: &AuthSpec) {
             auth.auth_type = AuthType::Wsse;
             auth.wsse_username.clone_from(username);
             auth.wsse_password.clone_from(password);
+        }
+        AuthSpec::Digest { username, password } => {
+            auth.auth_type = AuthType::Digest;
+            auth.digest_username.clone_from(username);
+            auth.digest_password.clone_from(password);
+        }
+        AuthSpec::Ntlm {
+            username,
+            password,
+            domain,
+        } => {
+            auth.auth_type = AuthType::Ntlm;
+            auth.ntlm_username.clone_from(username);
+            auth.ntlm_password.clone_from(password);
+            auth.ntlm_domain.clone_from(domain);
         }
         AuthSpec::AwsV4 {
             access_key_id,
@@ -1601,7 +1649,9 @@ mod tests {
         .unwrap();
         let ic = &outcome.collections[0];
         assert_eq!(ic.requests.len(), 2);
-        assert_eq!(ic.requests[0].auth_type, AuthType::None);
+        assert_eq!(ic.requests[0].auth_type, AuthType::Digest);
+        assert_eq!(ic.requests[0].digest_username, "u");
+        assert_eq!(ic.requests[0].digest_password, "p");
         assert_eq!(ic.requests[1].auth_type, AuthType::OAuth2);
         assert_eq!(ic.requests[1].oauth2_grant, OAuth2Grant::AuthorizationCode);
         assert_eq!(
@@ -1609,7 +1659,7 @@ mod tests {
             "https://auth.example/authorize"
         );
         assert!(
-            outcome.warnings.iter().any(|w| w.contains("digest auth")),
+            !outcome.warnings.iter().any(|w| w.contains("digest auth")),
             "{:?}",
             outcome.warnings
         );
@@ -1628,6 +1678,80 @@ mod tests {
                 .any(|w| w.contains("websocket item")),
             "{:?}",
             outcome.warnings
+        );
+    }
+
+    #[test]
+    fn digest_and_ntlm_auth_import_on_requests_and_collections() {
+        let outcome = import(
+            r#"{
+              "opencollection": "1.0.0",
+              "info": {"name": "C"},
+              "request": {"auth": {"type": "ntlm", "username": "coll-user",
+                                   "password": "coll-pass", "domain": "CORP"}},
+              "items": [
+                {"info": {"name": "Digest", "type": "http"},
+                 "http": {"method": "GET", "url": "https://x.io/digest",
+                          "auth": {"type": "digest", "username": "du", "password": "dp"}}},
+                {"info": {"name": "NTLM", "type": "http"},
+                 "http": {"method": "GET", "url": "https://x.io/ntlm",
+                          "auth": {"type": "ntlm", "username": "nu",
+                                   "password": "np", "domain": "DOM"}}},
+                {"info": {"name": "Folder", "type": "folder"},
+                 "request": {"auth": {"type": "digest", "username": "fu", "password": "fp"}},
+                 "items": [{"info": {"name": "Inner", "type": "http"},
+                            "http": {"method": "GET", "url": "https://x.io/inner"}}]}
+              ]
+            }"#,
+        )
+        .unwrap();
+        assert!(
+            !outcome
+                .warnings
+                .iter()
+                .any(|w| w.contains("digest") || w.contains("ntlm")),
+            "{:?}",
+            outcome.warnings
+        );
+        let ic = &outcome.collections[0];
+        let collection_auth = &ic.collection.settings.as_deref().unwrap().auth;
+        assert_eq!(collection_auth.auth_type, AuthType::Ntlm);
+        assert_eq!(
+            (
+                collection_auth.ntlm_username.as_str(),
+                collection_auth.ntlm_password.as_str(),
+                collection_auth.ntlm_domain.as_str(),
+            ),
+            ("coll-user", "coll-pass", "CORP")
+        );
+
+        let digest = ic.requests.iter().find(|r| r.name == "Digest").unwrap();
+        assert_eq!(
+            (
+                digest.auth_type.clone(),
+                digest.digest_username.as_str(),
+                digest.digest_password.as_str(),
+            ),
+            (AuthType::Digest, "du", "dp")
+        );
+        let ntlm = ic.requests.iter().find(|r| r.name == "NTLM").unwrap();
+        assert_eq!(ntlm.auth_type, AuthType::Ntlm);
+        assert_eq!(
+            (
+                ntlm.ntlm_username.as_str(),
+                ntlm.ntlm_password.as_str(),
+                ntlm.ntlm_domain.as_str(),
+            ),
+            ("nu", "np", "DOM")
+        );
+        let folder_auth = ic.groups[0].auth.as_ref().unwrap();
+        assert_eq!(
+            (
+                folder_auth.auth_type.clone(),
+                folder_auth.digest_username.as_str(),
+                folder_auth.digest_password.as_str(),
+            ),
+            (AuthType::Digest, "fu", "fp")
         );
     }
 

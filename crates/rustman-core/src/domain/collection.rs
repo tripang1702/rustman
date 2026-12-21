@@ -233,6 +233,16 @@ pub struct CollectionAuth {
     pub aws_service: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub aws_profile_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub digest_username: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub digest_password: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ntlm_username: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ntlm_password: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ntlm_domain: String,
 }
 
 impl Default for CollectionAuth {
@@ -277,6 +287,11 @@ impl Default for CollectionAuth {
             aws_region: String::new(),
             aws_service: String::new(),
             aws_profile_name: String::new(),
+            digest_username: String::new(),
+            digest_password: String::new(),
+            ntlm_username: String::new(),
+            ntlm_password: String::new(),
+            ntlm_domain: String::new(),
         }
     }
 }
@@ -714,6 +729,18 @@ pub struct SavedRequest {
     pub aws_service: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub aws_profile_name: String,
+    /// HTTP Digest credentials; empty unless the scheme is used.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub digest_username: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub digest_password: String,
+    /// NTLM credentials; empty unless the scheme is used.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ntlm_username: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ntlm_password: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ntlm_domain: String,
     pub pre_request_script: String,
     /// Runs after the response arrives, before the test scripts.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -864,6 +891,16 @@ pub struct SavedRequestSnapshot {
     pub aws_region: String,
     pub aws_service: String,
     pub aws_profile_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub digest_username: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub digest_password: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ntlm_username: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ntlm_password: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ntlm_domain: String,
     pub pre_request_script: String,
     pub test_script: String,
     pub post_response_script: String,
@@ -926,6 +963,11 @@ impl Default for SavedRequestSnapshot {
             aws_region: String::new(),
             aws_service: String::new(),
             aws_profile_name: String::new(),
+            digest_username: String::new(),
+            digest_password: String::new(),
+            ntlm_username: String::new(),
+            ntlm_password: String::new(),
+            ntlm_domain: String::new(),
             pre_request_script: String::new(),
             test_script: String::new(),
             post_response_script: String::new(),
@@ -990,6 +1032,11 @@ impl From<&SavedRequest> for SavedRequestSnapshot {
             aws_region: request.aws_region.clone(),
             aws_service: request.aws_service.clone(),
             aws_profile_name: request.aws_profile_name.clone(),
+            digest_username: request.digest_username.clone(),
+            digest_password: request.digest_password.clone(),
+            ntlm_username: request.ntlm_username.clone(),
+            ntlm_password: request.ntlm_password.clone(),
+            ntlm_domain: request.ntlm_domain.clone(),
             pre_request_script: request.pre_request_script.clone(),
             test_script: request.test_script.clone(),
             post_response_script: request.post_response_script.clone(),
@@ -1056,6 +1103,11 @@ impl From<&crate::domain::model::Request> for SavedRequestSnapshot {
             aws_region: auth.aws_v4.region.clone(),
             aws_service: auth.aws_v4.service.clone(),
             aws_profile_name: auth.aws_v4.profile_name.clone(),
+            digest_username: auth.digest.username.clone(),
+            digest_password: auth.digest.password.clone(),
+            ntlm_username: auth.ntlm.username.clone(),
+            ntlm_password: auth.ntlm.password.clone(),
+            ntlm_domain: auth.ntlm.domain.clone(),
             pre_request_script: request.scripts.pre_request.clone(),
             test_script: request.scripts.test.clone(),
             post_response_script: request.scripts.post_response.clone(),
@@ -1149,6 +1201,11 @@ impl SavedRequestSnapshot {
         request.aws_region.clone_from(&self.aws_region);
         request.aws_service.clone_from(&self.aws_service);
         request.aws_profile_name.clone_from(&self.aws_profile_name);
+        request.digest_username.clone_from(&self.digest_username);
+        request.digest_password.clone_from(&self.digest_password);
+        request.ntlm_username.clone_from(&self.ntlm_username);
+        request.ntlm_password.clone_from(&self.ntlm_password);
+        request.ntlm_domain.clone_from(&self.ntlm_domain);
         request
             .pre_request_script
             .clone_from(&self.pre_request_script);
@@ -1262,6 +1319,11 @@ impl SavedRequest {
             aws_region: String::new(),
             aws_service: String::new(),
             aws_profile_name: String::new(),
+            digest_username: String::new(),
+            digest_password: String::new(),
+            ntlm_username: String::new(),
+            ntlm_password: String::new(),
+            ntlm_domain: String::new(),
             pre_request_script: String::new(),
             post_response_script: String::new(),
             test_script: String::new(),

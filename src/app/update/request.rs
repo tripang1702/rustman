@@ -969,6 +969,26 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
             tab.wsse_password = v;
             tab.modified = true;
         }
+        RequestMsg::DigestUsernameChanged(v) => {
+            tab.digest_username = v;
+            tab.modified = true;
+        }
+        RequestMsg::DigestPasswordChanged(v) => {
+            tab.digest_password = v;
+            tab.modified = true;
+        }
+        RequestMsg::NtlmUsernameChanged(v) => {
+            tab.ntlm_username = v;
+            tab.modified = true;
+        }
+        RequestMsg::NtlmPasswordChanged(v) => {
+            tab.ntlm_password = v;
+            tab.modified = true;
+        }
+        RequestMsg::NtlmDomainChanged(v) => {
+            tab.ntlm_domain = v;
+            tab.modified = true;
+        }
         RequestMsg::OAuth2GrantChanged(v) => {
             let grant = v.parse().unwrap_or_default();
             if tab.oauth2_grant != grant {
@@ -1515,6 +1535,11 @@ fn edit_class(tab: &RequestTabState, msg: &RequestMsg) -> EditClass {
         M::JwtAlgoChanged(v) => picked(tab.jwt_algo != *v, Keeps::Fields),
         M::WsseUsernameChanged(v) => field(&tab.wsse_username, v, K::WsseUsername),
         M::WssePasswordChanged(v) => field(&tab.wsse_password, v, K::WssePassword),
+        M::DigestUsernameChanged(v) => field(&tab.digest_username, v, K::DigestUsername),
+        M::DigestPasswordChanged(v) => field(&tab.digest_password, v, K::DigestPassword),
+        M::NtlmUsernameChanged(v) => field(&tab.ntlm_username, v, K::NtlmUsername),
+        M::NtlmPasswordChanged(v) => field(&tab.ntlm_password, v, K::NtlmPassword),
+        M::NtlmDomainChanged(v) => field(&tab.ntlm_domain, v, K::NtlmDomain),
         M::OAuth2GrantChanged(v) => {
             picked(v.parse::<OAuth2Grant>().is_ok_and(|g| g != tab.oauth2_grant), Keeps::Fields)
         }

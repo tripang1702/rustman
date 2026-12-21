@@ -315,6 +315,8 @@ struct PostmanAuth {
     basic: Option<AuthSettings>,
     apikey: Option<AuthSettings>,
     jwt: Option<AuthSettings>,
+    digest: Option<AuthSettings>,
+    ntlm: Option<AuthSettings>,
 }
 
 /// One scheme's settings: v2.1 writes a `[{"key", "value"}]` list, v2.0 a
@@ -757,6 +759,15 @@ enum Auth {
         secret: String,
         subject: String,
     },
+    Digest {
+        user: String,
+        pass: String,
+    },
+    Ntlm {
+        user: String,
+        pass: String,
+        domain: String,
+    },
 }
 
 impl Auth {
@@ -788,6 +799,15 @@ impl Auth {
                 },
             }),
             "jwt" => jwt_from_postman(auth.jwt.as_ref()),
+            "digest" => Some(Self::Digest {
+                user: setting(&auth.digest, "username"),
+                pass: setting(&auth.digest, "password"),
+            }),
+            "ntlm" => Some(Self::Ntlm {
+                user: setting(&auth.ntlm, "username"),
+                pass: setting(&auth.ntlm, "password"),
+                domain: setting(&auth.ntlm, "domain"),
+            }),
             _ => None,
         }
     }
@@ -818,6 +838,17 @@ impl Auth {
                 req.jwt_secret = secret;
                 req.jwt_subject = subject;
                 AuthType::JwtUser
+            }
+            Self::Digest { user, pass } => {
+                req.digest_username = user;
+                req.digest_password = pass;
+                AuthType::Digest
+            }
+            Self::Ntlm { user, pass, domain } => {
+                req.ntlm_username = user;
+                req.ntlm_password = pass;
+                req.ntlm_domain = domain;
+                AuthType::Ntlm
             }
         };
     }
@@ -1024,6 +1055,21 @@ fn export_auth(req: &SavedRequest) -> Value {
         | AuthType::AwsV4 => {
             json!({ "type": "noauth" })
         }
+        AuthType::Digest => json!({
+            "type": "digest",
+            "digest": [
+                setting("username", &req.digest_username),
+                setting("password", &req.digest_password),
+            ],
+        }),
+        AuthType::Ntlm => json!({
+            "type": "ntlm",
+            "ntlm": [
+                setting("username", &req.ntlm_username),
+                setting("password", &req.ntlm_password),
+                setting("domain", &req.ntlm_domain),
+            ],
+        }),
         AuthType::Bearer => json!({
             "type": "bearer",
             "bearer": [setting("token", &req.bearer_token)],
@@ -1716,6 +1762,12 @@ mod import_export_tests {
                 r.aws_region.as_str(),
                 r.aws_service.as_str(),
             ],
+            AuthType::Digest => vec![r.digest_username.as_str(), r.digest_password.as_str()],
+            AuthType::Ntlm => vec![
+                r.ntlm_username.as_str(),
+                r.ntlm_password.as_str(),
+                r.ntlm_domain.as_str(),
+            ],
         };
         (r.auth_type.clone(), settings)
     }
@@ -1744,6 +1796,8 @@ mod import_export_tests {
             AuthType::Basic,
             AuthType::ApiKey,
             AuthType::JwtUser,
+            AuthType::Digest,
+            AuthType::Ntlm,
         ] {
             assert!(covered.contains(&auth), "{auth:?} not exercised");
         }

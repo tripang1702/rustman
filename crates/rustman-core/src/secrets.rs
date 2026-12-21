@@ -52,7 +52,8 @@ pub fn is_credential_name(name: &str) -> bool {
 /// Blanks every credential [`is_secret_value`] flags in `request`: the
 /// bearer token, Basic password, API key value, JWT secret, Cookie auth
 /// string, WSSE password, OAuth 2.0 client secret, password and cached
-/// tokens, and AWS secret key and session token whichever auth is active,
+/// tokens, AWS secret key and session token, and Digest/NTLM passwords
+/// whichever auth is active,
 /// every cookie row's value, the value of each header row
 /// [`is_credential_name`] flags, and the password in the URL's
 /// `user:password@`. Names, enabled flags and row order stay. Params are
@@ -75,6 +76,8 @@ pub fn strip_secrets(request: &mut SavedRequest) {
             &mut request.oauth2_refresh_token,
             &mut request.aws_secret_access_key,
             &mut request.aws_session_token,
+            &mut request.digest_password,
+            &mut request.ntlm_password,
         ],
     );
     strip_variable_secrets(&mut request.request_vars);
@@ -156,6 +159,8 @@ pub fn strip_snapshot_secrets(snapshot: &mut SavedRequestSnapshot) {
             &mut snapshot.oauth2_refresh_token,
             &mut snapshot.aws_secret_access_key,
             &mut snapshot.aws_session_token,
+            &mut snapshot.digest_password,
+            &mut snapshot.ntlm_password,
         ],
     );
     strip_variable_secrets(&mut snapshot.request_vars);
@@ -165,7 +170,7 @@ fn strip_content_secrets(
     url: &mut String,
     headers: &mut [crate::domain::request::KeyValue],
     cookies: &mut [crate::domain::request::KeyValue],
-    auth: [&mut String; 12],
+    auth: [&mut String; 14],
 ) {
     let cookies = cookies.iter_mut().map(|row| &mut row.value);
     let headers = headers
@@ -252,6 +257,8 @@ pub fn strip_collection_settings_secrets(settings: &mut CollectionSettings) {
         &mut settings.auth.oauth2_refresh_token,
         &mut settings.auth.aws_secret_access_key,
         &mut settings.auth.aws_session_token,
+        &mut settings.auth.digest_password,
+        &mut settings.auth.ntlm_password,
     ];
     let headers = settings
         .headers
@@ -305,6 +312,8 @@ pub fn strip_group_auth_secrets(auth: &mut CollectionAuth) {
         &mut auth.oauth2_refresh_token,
         &mut auth.aws_secret_access_key,
         &mut auth.aws_session_token,
+        &mut auth.digest_password,
+        &mut auth.ntlm_password,
     ] {
         if is_secret_value(value) {
             value.clear();
@@ -391,6 +400,11 @@ mod tests {
         request.aws_access_key_id = "AKIAEXAMPLE".into();
         request.aws_secret_access_key = "aws-secret".into();
         request.aws_session_token = "aws-session".into();
+        request.digest_username = "digest-user".into();
+        request.digest_password = "digest-pass".into();
+        request.ntlm_username = "ntlm-user".into();
+        request.ntlm_password = "ntlm-pass".into();
+        request.ntlm_domain = "CORP".into();
 
         strip_secrets(&mut request);
 
@@ -410,6 +424,21 @@ mod tests {
         assert_eq!(request.aws_access_key_id, "AKIAEXAMPLE");
         assert_eq!(request.aws_secret_access_key, "");
         assert_eq!(request.aws_session_token, "");
+        assert_eq!(
+            (
+                request.digest_username.as_str(),
+                request.digest_password.as_str(),
+            ),
+            ("digest-user", "")
+        );
+        assert_eq!(
+            (
+                request.ntlm_username.as_str(),
+                request.ntlm_password.as_str(),
+                request.ntlm_domain.as_str(),
+            ),
+            ("ntlm-user", "", "CORP")
+        );
         assert_eq!(
             (
                 request.basic_user.as_str(),
@@ -434,6 +463,11 @@ mod tests {
             aws_access_key_id: "AKIAEXAMPLE".into(),
             aws_secret_access_key: "aws-secret".into(),
             aws_session_token: "aws-session".into(),
+            digest_username: "digest-user".into(),
+            digest_password: "digest-pass".into(),
+            ntlm_username: "ntlm-user".into(),
+            ntlm_password: "ntlm-pass".into(),
+            ntlm_domain: "CORP".into(),
             ..CollectionAuth::default()
         };
         auth.oauth2_password = "{{oauth_password}}".into();
@@ -457,9 +491,20 @@ mod tests {
             ),
             ("AKIAEXAMPLE", "", "")
         );
+        assert_eq!(
+            (
+                auth.digest_username.as_str(),
+                auth.digest_password.as_str(),
+                auth.ntlm_username.as_str(),
+                auth.ntlm_password.as_str(),
+                auth.ntlm_domain.as_str(),
+            ),
+            ("digest-user", "", "ntlm-user", "", "CORP")
+        );
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn collection_settings_credentials_are_blanked_and_references_kept() {
         use crate::domain::collection::{
             ClientCertificate, Collection, CollectionAuth, CollectionProxy,
@@ -483,6 +528,11 @@ mod tests {
                 aws_access_key_id: "AKIAEXAMPLE".into(),
                 aws_secret_access_key: "aws-secret".into(),
                 aws_session_token: "aws-session".into(),
+                digest_username: "digest-user".into(),
+                digest_password: "digest-pass".into(),
+                ntlm_username: "ntlm-user".into(),
+                ntlm_password: "ntlm-pass".into(),
+                ntlm_domain: "CORP".into(),
                 ..CollectionAuth::default()
             },
             headers: vec![
@@ -550,6 +600,16 @@ mod tests {
             )
         );
         assert_eq!(
+            (
+                settings.auth.digest_username.as_str(),
+                settings.auth.digest_password.as_str(),
+                settings.auth.ntlm_username.as_str(),
+                settings.auth.ntlm_password.as_str(),
+                settings.auth.ntlm_domain.as_str(),
+            ),
+            ("digest-user", "", "ntlm-user", "", "CORP")
+        );
+        assert_eq!(
             rows(&settings.headers),
             [
                 ("Authorization", "", true),
@@ -560,6 +620,32 @@ mod tests {
         assert_eq!(settings.proxy.password, "");
         assert_eq!(settings.proxy.username, "proxy-user");
         assert_eq!(settings.client_certificates[0].passphrase, "");
+    }
+
+    #[test]
+    fn snapshot_credentials_are_blanked_and_references_kept() {
+        use crate::domain::collection::SavedRequestSnapshot;
+        let mut snapshot = SavedRequestSnapshot {
+            digest_username: "digest-user".into(),
+            digest_password: "digest-pass".into(),
+            ntlm_username: "ntlm-user".into(),
+            ntlm_password: "ntlm-pass".into(),
+            ntlm_domain: "CORP".into(),
+            ..SavedRequestSnapshot::default()
+        };
+        snapshot.oauth2_password = "{{oauth_password}}".into();
+        strip_snapshot_secrets(&mut snapshot);
+        assert_eq!(
+            (
+                snapshot.digest_username.as_str(),
+                snapshot.digest_password.as_str(),
+                snapshot.ntlm_username.as_str(),
+                snapshot.ntlm_password.as_str(),
+                snapshot.ntlm_domain.as_str(),
+            ),
+            ("digest-user", "", "ntlm-user", "", "CORP")
+        );
+        assert_eq!(snapshot.oauth2_password, "{{oauth_password}}");
     }
 
     #[test]

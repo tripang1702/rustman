@@ -144,6 +144,8 @@ pub enum AuthKind {
     Wsse,
     OAuth2,
     AwsV4,
+    Digest,
+    Ntlm,
 }
 
 /// The auth as edited: the active scheme plus what every scheme holds.
@@ -158,6 +160,8 @@ pub struct AuthSettings {
     pub wsse: WsseAuth,
     pub oauth2: OAuth2Settings,
     pub aws_v4: AwsV4Settings,
+    pub digest: DigestAuth,
+    pub ntlm: NtlmAuth,
 }
 
 /// HTTP Basic credentials.
@@ -199,6 +203,21 @@ pub struct JwtAuth {
 pub struct WsseAuth {
     pub username: String,
     pub password: String,
+}
+
+/// HTTP Digest credentials, answered from the server's 401 challenge.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DigestAuth {
+    pub username: String,
+    pub password: String,
+}
+
+/// NTLM credentials, answered with the `NTLMv2` challenge handshake.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NtlmAuth {
+    pub username: String,
+    pub password: String,
+    pub domain: String,
 }
 
 /// A cached OAuth 2.0 token. `expires_at` is milliseconds since the Unix
@@ -308,6 +327,15 @@ pub enum Auth<S> {
     },
     OAuth2(OAuth2Auth<S>),
     AwsV4(AwsV4Auth<S>),
+    Digest {
+        username: S,
+        password: S,
+    },
+    Ntlm {
+        username: S,
+        password: S,
+        domain: S,
+    },
 }
 
 impl<S> Auth<S> {
@@ -373,6 +401,19 @@ impl<S> Auth<S> {
                 service: f(auth.service),
                 profile_name: f(auth.profile_name),
             }),
+            Self::Digest { username, password } => Auth::Digest {
+                username: f(username),
+                password: f(password),
+            },
+            Self::Ntlm {
+                username,
+                password,
+                domain,
+            } => Auth::Ntlm {
+                username: f(username),
+                password: f(password),
+                domain: f(domain),
+            },
         }
     }
 }
@@ -460,6 +501,15 @@ impl AuthSettings {
             },
             AuthKind::OAuth2 => Auth::OAuth2(self.oauth2.borrowed()),
             AuthKind::AwsV4 => Auth::AwsV4(self.aws_v4.borrowed()),
+            AuthKind::Digest => Auth::Digest {
+                username: &self.digest.username,
+                password: &self.digest.password,
+            },
+            AuthKind::Ntlm => Auth::Ntlm {
+                username: &self.ntlm.username,
+                password: &self.ntlm.password,
+                domain: &self.ntlm.domain,
+            },
         }
     }
 
@@ -639,6 +689,15 @@ impl SavedRequest {
                 service: &self.aws_service,
                 profile_name: &self.aws_profile_name,
             }),
+            AuthKind::Digest => Auth::Digest {
+                username: &self.digest_username,
+                password: &self.digest_password,
+            },
+            AuthKind::Ntlm => Auth::Ntlm {
+                username: &self.ntlm_username,
+                password: &self.ntlm_password,
+                domain: &self.ntlm_domain,
+            },
         }
     }
 
@@ -669,6 +728,8 @@ impl Default for AuthSettings {
             wsse: WsseAuth::default(),
             oauth2: OAuth2Settings::default(),
             aws_v4: AwsV4Settings::default(),
+            digest: DigestAuth::default(),
+            ntlm: NtlmAuth::default(),
         }
     }
 }
@@ -733,6 +794,15 @@ impl super::collection::CollectionAuth {
                 service: self.aws_service.clone(),
                 profile_name: self.aws_profile_name.clone(),
             },
+            digest: DigestAuth {
+                username: self.digest_username.clone(),
+                password: self.digest_password.clone(),
+            },
+            ntlm: NtlmAuth {
+                username: self.ntlm_username.clone(),
+                password: self.ntlm_password.clone(),
+                domain: self.ntlm_domain.clone(),
+            },
         }
     }
 }
@@ -774,6 +844,8 @@ impl From<AuthType> for AuthKind {
             AuthType::Wsse => Self::Wsse,
             AuthType::OAuth2 => Self::OAuth2,
             AuthType::AwsV4 => Self::AwsV4,
+            AuthType::Digest => Self::Digest,
+            AuthType::Ntlm => Self::Ntlm,
         }
     }
 }
@@ -791,6 +863,8 @@ impl From<AuthKind> for AuthType {
             AuthKind::Wsse => Self::Wsse,
             AuthKind::OAuth2 => Self::OAuth2,
             AuthKind::AwsV4 => Self::AwsV4,
+            AuthKind::Digest => Self::Digest,
+            AuthKind::Ntlm => Self::Ntlm,
         }
     }
 }
@@ -870,6 +944,15 @@ impl From<SavedRequest> for Request {
                     service: r.aws_service,
                     profile_name: r.aws_profile_name,
                 },
+                digest: DigestAuth {
+                    username: r.digest_username,
+                    password: r.digest_password,
+                },
+                ntlm: NtlmAuth {
+                    username: r.ntlm_username,
+                    password: r.ntlm_password,
+                    domain: r.ntlm_domain,
+                },
             },
             script_cookies: r.cookies,
             scripts: Scripts {
@@ -899,6 +982,8 @@ impl From<Request> for SavedRequest {
             wsse,
             oauth2,
             aws_v4,
+            digest,
+            ntlm,
         } = r.auth;
         Self {
             id: r.id.into(),
@@ -955,6 +1040,11 @@ impl From<Request> for SavedRequest {
             aws_region: aws_v4.region,
             aws_service: aws_v4.service,
             aws_profile_name: aws_v4.profile_name,
+            digest_username: digest.username,
+            digest_password: digest.password,
+            ntlm_username: ntlm.username,
+            ntlm_password: ntlm.password,
+            ntlm_domain: ntlm.domain,
             pre_request_script: r.scripts.pre_request,
             post_response_script: r.scripts.post_response,
             test_script: r.scripts.test,
@@ -1057,6 +1147,16 @@ struct SavedRequestRef<'a> {
     aws_service: &'a str,
     #[serde(default, skip_serializing_if = "is_empty_str")]
     aws_profile_name: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    digest_username: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    digest_password: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    ntlm_username: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    ntlm_password: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    ntlm_domain: &'a str,
     pre_request_script: &'a str,
     #[serde(default, skip_serializing_if = "is_empty_str")]
     post_response_script: &'a str,
@@ -1154,6 +1254,11 @@ impl Serialize for Request {
             aws_region: &auth.aws_v4.region,
             aws_service: &auth.aws_v4.service,
             aws_profile_name: &auth.aws_v4.profile_name,
+            digest_username: &auth.digest.username,
+            digest_password: &auth.digest.password,
+            ntlm_username: &auth.ntlm.username,
+            ntlm_password: &auth.ntlm.password,
+            ntlm_domain: &auth.ntlm.domain,
             pre_request_script: &self.scripts.pre_request,
             post_response_script: &self.scripts.post_response,
             test_script: &self.scripts.test,
@@ -1229,6 +1334,15 @@ mod tests {
                 service: "s3".into(),
                 profile_name: "dev".into(),
             },
+            digest: DigestAuth {
+                username: "du".into(),
+                password: "dp".into(),
+            },
+            ntlm: NtlmAuth {
+                username: "nu".into(),
+                password: "np".into(),
+                domain: "DOM".into(),
+            },
         }
     }
 
@@ -1288,6 +1402,21 @@ mod tests {
                     service: "s3",
                     profile_name: "dev",
                 }),
+            ),
+            (
+                AuthKind::Digest,
+                Auth::Digest {
+                    username: "du",
+                    password: "dp",
+                },
+            ),
+            (
+                AuthKind::Ntlm,
+                Auth::Ntlm {
+                    username: "nu",
+                    password: "np",
+                    domain: "DOM",
+                },
             ),
         ];
         for (kind, expected) in cases {

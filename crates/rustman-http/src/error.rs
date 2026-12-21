@@ -17,6 +17,10 @@ pub(crate) enum SendError {
     OAuth2(String),
     #[error("AWS SigV4: {0}")]
     AwsV4(String),
+    #[error("Digest authentication: {0}")]
+    Digest(String),
+    #[error("NTLM authentication: {0}")]
+    Ntlm(String),
     #[error("File field '{0}' has no data — pick a file first")]
     MissingFile(String),
     #[error("Base64 decode: {0}")]

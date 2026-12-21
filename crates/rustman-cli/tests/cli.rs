@@ -43,32 +43,71 @@ fn answer(mut stream: TcpStream, heads: &Sender<String>) {
     stream
         .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
+    let head = read_head(&mut stream);
+    let (status, extra, body) = if head.starts_with("GET /fail ") {
+        ("500 Internal Server Error", "", "ok")
+    } else if head.starts_with("POST /token ") {
+        (
+            "200 OK",
+            "",
+            r#"{"access_token":"cli-token","expires_in":3600}"#,
+        )
+    } else if head.starts_with("GET /digest ")
+        && !head.to_ascii_lowercase().contains("\r\nauthorization:")
+    {
+        (
+            "401 Unauthorized",
+            "WWW-Authenticate: Digest realm=\"r\", qop=\"auth\", nonce=\"n\", algorithm=MD5\r\n",
+            "ok",
+        )
+    } else {
+        ("200 OK", "", "ok")
+    };
+    heads.send(head).unwrap();
+    let reply = format!(
+        "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(reply.as_bytes()).unwrap();
+}
+
+/// Reads one request head from `stream`.
+fn read_head(stream: &mut TcpStream) -> String {
     let mut raw = Vec::new();
     let mut buf = [0; 4096];
-    let head = loop {
+    loop {
         let n = stream.read(&mut buf).unwrap();
         assert!(n > 0, "the client closed before sending a request head");
         raw.extend_from_slice(&buf[..n]);
         if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-            break String::from_utf8_lossy(&raw[..end]).into_owned();
+            return String::from_utf8_lossy(&raw[..end]).into_owned();
         }
-    };
-    let (status, body) = if head.starts_with("GET /fail ") {
-        ("500 Internal Server Error", "ok")
-    } else if head.starts_with("POST /token ") {
-        (
-            "200 OK",
-            r#"{"access_token":"cli-token","expires_in":3600}"#,
-        )
-    } else {
-        ("200 OK", "ok")
-    };
-    heads.send(head).unwrap();
-    let reply = format!(
-        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    stream.write_all(reply.as_bytes()).unwrap();
+    }
+}
+
+/// A keep-alive server for NTLM: the negotiate probe and the Type 2 challenge
+/// are answered on one connection, then the Type 3 request gets 200.
+fn serve_ntlm() -> (String, Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (sent, heads) = mpsc::channel();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        let replies = [
+            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: NTLM\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: NTLM TlRMTVNTUAACAAAAAAAAAAAAAAABAIgAASNFZ4mrze8AAAAAAAAAAAwADAAwAAAAAgAEAEFCQ0QAAAAA\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+        ];
+        for reply in replies {
+            let head = read_head(&mut stream);
+            sent.send(head).unwrap();
+            stream.write_all(reply.as_bytes()).unwrap();
+        }
+    });
+    (base, heads)
 }
 
 fn request(collection: &Collection, name: &str, path: &str, order: i64) -> SavedRequest {
@@ -964,6 +1003,116 @@ fn inherited_auth_resolves_folder_first_then_collection() {
         wire.iter()
             .any(|w| w.contains("authorization: Bearer collection-token")),
         "collection auth applies at the root: {wire:?}"
+    );
+}
+
+#[test]
+fn digest_auth_retries_from_the_cli() {
+    use rustman_core::domain::request::AuthType;
+
+    let dir = TempDir::new("cli-digest");
+    let (base, server) = serve();
+    let (collection, mut requests) = collection();
+    let mut req = requests.remove(0);
+    req.id = "req-digest".into();
+    req.name = "Digest".into();
+    req.url = "{{base}}/digest".into();
+    req.headers.clear();
+    req.auth_type = AuthType::Digest;
+    req.digest_username = "cli-user".into();
+    req.digest_password = "cli-pass".into();
+    let path = dir.path().join("digest.json");
+    std::fs::write(
+        &path,
+        native_export(
+            &ImportedCollection {
+                collection,
+                requests: vec![req],
+                groups: Vec::new(),
+            },
+            ExportOptions {
+                include_secrets: true,
+            },
+        ),
+    )
+    .unwrap();
+
+    let output = cli(&[
+        "run",
+        &path.to_string_lossy(),
+        "--var",
+        &format!("base={base}"),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let wire = heads(&server);
+    assert_eq!(wire.len(), 2, "challenge then retry: {wire:?}");
+    assert!(
+        !wire[0].to_ascii_lowercase().contains("\r\nauthorization:"),
+        "the first request probes without credentials: {}",
+        wire[0]
+    );
+    assert!(
+        wire[1].contains(r#"authorization: Digest username="cli-user""#),
+        "the retry answers the challenge: {}",
+        wire[1]
+    );
+}
+
+#[test]
+fn ntlm_auth_completes_the_handshake_from_the_cli() {
+    use rustman_core::domain::request::AuthType;
+
+    let dir = TempDir::new("cli-ntlm");
+    let (base, server) = serve_ntlm();
+    let (collection, mut requests) = collection();
+    let mut req = requests.remove(0);
+    req.id = "req-ntlm".into();
+    req.name = "NTLM".into();
+    req.url = "{{base}}/ntlm".into();
+    req.headers.clear();
+    req.auth_type = AuthType::Ntlm;
+    req.ntlm_username = "alice".into();
+    req.ntlm_password = "secret".into();
+    req.ntlm_domain = "CORP".into();
+    let path = dir.path().join("ntlm.json");
+    std::fs::write(
+        &path,
+        native_export(
+            &ImportedCollection {
+                collection,
+                requests: vec![req],
+                groups: Vec::new(),
+            },
+            ExportOptions {
+                include_secrets: true,
+            },
+        ),
+    )
+    .unwrap();
+
+    let output = cli(&[
+        "run",
+        &path.to_string_lossy(),
+        "--var",
+        &format!("base={base}"),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let wire = heads(&server);
+    assert_eq!(wire.len(), 3, "probe, Type 1 and Type 3: {wire:?}");
+    assert!(
+        !wire[0].to_ascii_lowercase().contains("\r\nauthorization:"),
+        "the first request probes without credentials: {}",
+        wire[0]
+    );
+    assert!(
+        wire[1].contains("authorization: NTLM "),
+        "the second sends Type 1: {}",
+        wire[1]
+    );
+    assert!(
+        wire[2].contains("authorization: NTLM "),
+        "the third sends Type 3: {}",
+        wire[2]
     );
 }
 

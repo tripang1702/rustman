@@ -331,6 +331,8 @@ fn describe_auth(kind: &AuthType, api_key_name: &str) -> String {
         AuthType::Wsse => "WSSE UsernameToken".to_owned(),
         AuthType::OAuth2 => "OAuth 2.0".to_owned(),
         AuthType::AwsV4 => "AWS Signature Version 4".to_owned(),
+        AuthType::Digest => "Digest authentication".to_owned(),
+        AuthType::Ntlm => "NTLM authentication".to_owned(),
     }
 }
 

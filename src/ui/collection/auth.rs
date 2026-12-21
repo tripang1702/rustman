@@ -63,6 +63,14 @@ const AUTH_TYPES: &[Choice] = &[
         label: "WSSE",
     },
     Choice {
+        id: "digest",
+        label: "Digest Auth",
+    },
+    Choice {
+        id: "ntlm",
+        label: "NTLM",
+    },
+    Choice {
         id: "oauth2",
         label: "OAuth 2.0",
     },
@@ -253,6 +261,58 @@ pub fn view<'a>(page: &'a CollectionPageState, t: &'a Tokens) -> Element<'a, Mes
                 |s| Message::Collection(CollectionMsg::WssePasswordChanged(s)),
             ),
             hint(t, "Sent as an X-WSSE UsernameToken header, digested fresh for every request"),
+        ]
+        .spacing(6)
+        .into(),
+
+        AuthType::Digest => column![
+            labeled_input(
+                t,
+                "Username",
+                "Username",
+                &auth.digest_username,
+                false,
+                |s| Message::Collection(CollectionMsg::DigestUsernameChanged(s)),
+            ),
+            labeled_input(
+                t,
+                "Password",
+                "Password",
+                &auth.digest_password,
+                true,
+                |s| Message::Collection(CollectionMsg::DigestPasswordChanged(s)),
+            ),
+            hint(t, "Answers the server's 401 Digest challenge (MD5 or SHA-256)"),
+        ]
+        .spacing(6)
+        .into(),
+
+        AuthType::Ntlm => column![
+            labeled_input(
+                t,
+                "Username",
+                "Username",
+                &auth.ntlm_username,
+                false,
+                |s| Message::Collection(CollectionMsg::NtlmUsernameChanged(s)),
+            ),
+            labeled_input(
+                t,
+                "Password",
+                "Password",
+                &auth.ntlm_password,
+                true,
+                |s| Message::Collection(CollectionMsg::NtlmPasswordChanged(s)),
+            ),
+            labeled_input(
+                t,
+                "Domain",
+                "Domain (optional)",
+                &auth.ntlm_domain,
+                false,
+                |s| Message::Collection(CollectionMsg::NtlmDomainChanged(s)),
+            ),
+            hint(t, "Runs the NTLMv2 challenge handshake with the server"),
         ]
         .spacing(6)
         .into(),

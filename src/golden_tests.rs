@@ -400,6 +400,26 @@ fn saved_request_variants_golden_reads_back() {
     assert_eq!(aws.aws_region, "us-east-1");
     assert_eq!(aws.aws_service, "execute-api");
     assert_eq!(aws.aws_profile_name, "dev");
+    let digest = reqs
+        .iter()
+        .find(|r| r.auth_type == AuthType::Digest)
+        .unwrap();
+    assert_eq!(
+        (digest.digest_username.as_str(), digest.digest_password.as_str()),
+        ("digest-user", "digest-pass")
+    );
+    let ntlm = reqs
+        .iter()
+        .find(|r| r.auth_type == AuthType::Ntlm)
+        .unwrap();
+    assert_eq!(
+        (
+            ntlm.ntlm_username.as_str(),
+            ntlm.ntlm_password.as_str(),
+            ntlm.ntlm_domain.as_str(),
+        ),
+        ("ntlm-user", "ntlm-pass", "CORP")
+    );
     assert_resaves_unchanged(name, &reqs);
 }
 

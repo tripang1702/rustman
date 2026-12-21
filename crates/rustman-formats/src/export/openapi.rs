@@ -490,7 +490,9 @@ fn request_scheme(
         | AuthType::Cookie
         | AuthType::Wsse
         | AuthType::JwtUser
-        | AuthType::AwsV4 => None,
+        | AuthType::AwsV4
+        | AuthType::Digest
+        | AuthType::Ntlm => None,
     }
 }
 
@@ -523,7 +525,9 @@ fn collection_auth_scheme(auth: &CollectionAuth) -> Option<Scheme> {
         | AuthType::Cookie
         | AuthType::Wsse
         | AuthType::JwtUser
-        | AuthType::AwsV4 => None,
+        | AuthType::AwsV4
+        | AuthType::Digest
+        | AuthType::Ntlm => None,
     }
 }
 
@@ -550,7 +554,7 @@ fn auth_settings_scheme(auth: &AuthSettings) -> Option<Scheme> {
         AuthKind::None | AuthKind::Inherit | AuthKind::Cookie | AuthKind::Wsse | AuthKind::Jwt => {
             None
         }
-        AuthKind::AwsV4 => None,
+        AuthKind::AwsV4 | AuthKind::Digest | AuthKind::Ntlm => None,
     }
 }
 

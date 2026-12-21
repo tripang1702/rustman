@@ -69,6 +69,12 @@ fn serve(responses: Vec<Vec<u8>>) -> (String, JoinHandle<Vec<Captured>>) {
 fn answer(listener: &TcpListener, response: &[u8]) -> Captured {
     let mut stream = accept_within(listener, SERVER_PATIENCE);
     stream.set_read_timeout(Some(SERVER_PATIENCE)).unwrap();
+    let captured = read_request(&mut stream);
+    stream.write_all(response).unwrap();
+    captured
+}
+
+fn read_request(stream: &mut TcpStream) -> Captured {
     let mut raw = Vec::new();
     let mut buf = [0; 8192];
     let head_end = loop {
@@ -95,12 +101,31 @@ fn answer(listener: &TcpListener, response: &[u8]) -> Captured {
         }
         raw.extend_from_slice(&buf[..n]);
     }
-    stream.write_all(response).unwrap();
     let end = raw.len().min(head_end + length);
     Captured {
         head,
         body: raw[head_end..end].to_vec(),
     }
+}
+
+/// Serves several requests on one keep-alive connection, so a handshake that
+/// depends on connection state (NTLM) only passes if the client reuses it.
+fn serve_on_one_connection(responses: Vec<Vec<u8>>) -> (String, JoinHandle<Vec<Captured>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let handle = thread::spawn(move || {
+        let mut stream = accept_within(&listener, SERVER_PATIENCE);
+        stream.set_read_timeout(Some(SERVER_PATIENCE)).unwrap();
+        responses
+            .into_iter()
+            .map(|response| {
+                let captured = read_request(&mut stream);
+                stream.write_all(&response).unwrap();
+                captured
+            })
+            .collect()
+    });
+    (url, handle)
 }
 
 fn accept_within(listener: &TcpListener, patience: Duration) -> TcpStream {
@@ -920,4 +945,259 @@ async fn aws_sigv4_signs_the_final_request_with_a_fixed_clock() {
     assert_eq!(calls[0].header("x-amz-security-token"), ["session-token"]);
     assert_eq!(calls[0].target(), "/a?b=2&a=1");
     assert_eq!(calls[0].body_text(), "{\"a\":1}");
+}
+
+fn challenge_401(header: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 401 Unauthorized\r\n{header}\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnext"
+    )
+    .into_bytes()
+}
+
+fn keep_alive_401(header: &str) -> Vec<u8> {
+    format!("HTTP/1.1 401 Unauthorized\r\n{header}\r\nContent-Length: 4\r\n\r\nnext").into_bytes()
+}
+
+#[tokio::test]
+async fn digest_answers_a_401_challenge_and_retries_once() {
+    let (url, server) = serve(vec![
+        challenge_401(
+            r#"WWW-Authenticate: Digest realm="test", qop="auth", nonce="abc123", algorithm=MD5"#,
+        ),
+        ok(),
+    ]);
+    let mut req = post(format!("{url}/protected?x=1"), BodyType::None);
+    req.method = HttpMethod::Get;
+    req.auth_type = AuthType::Digest;
+    req.digest_username = "Mufasa".into();
+    req.digest_password = "Circle of Life".into();
+
+    let response = send(&req).await;
+
+    assert_eq!(response.error, None, "{:?}", response.error);
+    assert_eq!(response.status, 200);
+    let calls = server.join().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].header("authorization").is_empty());
+    let auth = calls[1].header("authorization");
+    assert_eq!(auth.len(), 1);
+    let auth = auth[0];
+    assert!(
+        auth.starts_with(r#"Digest username="Mufasa", realm="test""#),
+        "{auth}"
+    );
+    assert!(auth.contains(r#"uri="/protected?x=1""#), "{auth}");
+    assert!(auth.contains(r#"algorithm=MD5"#), "{auth}");
+    assert!(auth.contains("qop=auth, nc=00000001"), "{auth}");
+    let response_field = auth
+        .split("response=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap();
+    assert_eq!(response_field.len(), 32, "{auth}");
+    assert!(response_field.chars().all(|c| c.is_ascii_hexdigit()));
+}
+
+#[tokio::test]
+async fn digest_auth_int_resends_the_request_body() {
+    let (url, server) = serve(vec![
+        challenge_401(
+            r#"WWW-Authenticate: Digest realm="r", qop="auth-int", nonce="n", algorithm=SHA-256"#,
+        ),
+        ok(),
+    ]);
+    let mut req = post(format!("{url}/items"), BodyType::Json);
+    req.body = r#"{"a":1}"#.into();
+    req.auth_type = AuthType::Digest;
+    req.digest_username = "u".into();
+    req.digest_password = "p".into();
+
+    let response = send(&req).await;
+
+    assert_eq!(response.error, None, "{:?}", response.error);
+    assert_eq!(response.status, 200);
+    let calls = server.join().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].body_text(), r#"{"a":1}"#);
+    assert_eq!(calls[1].body_text(), r#"{"a":1}"#);
+    let auth = calls[1].header("authorization")[0];
+    assert!(auth.contains("qop=auth-int, nc=00000001"), "{auth}");
+    assert!(auth.contains("algorithm=SHA-256"), "{auth}");
+}
+
+#[tokio::test]
+async fn digest_stops_after_one_retry_when_the_credentials_are_rejected() {
+    let (url, server) = serve(vec![
+        challenge_401(r#"WWW-Authenticate: Digest realm="r", nonce="n1""#),
+        challenge_401(r#"WWW-Authenticate: Digest realm="r", nonce="n2""#),
+    ]);
+    let mut req = post(format!("{url}/protected"), BodyType::None);
+    req.method = HttpMethod::Get;
+    req.auth_type = AuthType::Digest;
+    req.digest_username = "u".into();
+    req.digest_password = "wrong".into();
+
+    let response = send(&req).await;
+
+    assert_eq!(response.error, None, "{:?}", response.error);
+    assert_eq!(response.status, 401);
+    assert_eq!(server.join().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn digest_reports_a_streamed_body_it_cannot_resend() {
+    let (url, server) = serve_once(challenge_401(
+        r#"WWW-Authenticate: Digest realm="r", qop="auth", nonce="n""#,
+    ));
+    let mut req = post(format!("{url}/upload"), BodyType::FormData);
+    req.auth_type = AuthType::Digest;
+    req.digest_username = "u".into();
+    req.digest_password = "p".into();
+    req.form_data_fields = vec![file("avatar", "avatar.png", b"png", "image/png")];
+
+    let response = send(&req).await;
+
+    let error = response.error.expect("streamed digest body is refused");
+    assert!(error.starts_with("Digest authentication:"), "{error}");
+    assert!(error.contains("stream"), "{error}");
+    let _ = server.join();
+}
+
+fn ntlm_type2_challenge() -> Vec<u8> {
+    const FLAGS: u32 = 0x0000_0001 | 0x0008_0000 | 0x0080_0000;
+    let target_info = b"\x02\x00\x04\x00ABCD\x00\x00\x00\x00";
+    let mut message = Vec::new();
+    message.extend_from_slice(b"NTLMSSP\0");
+    message.extend_from_slice(&2u32.to_le_bytes());
+    message.extend_from_slice(&[0u8; 8]);
+    message.extend_from_slice(&FLAGS.to_le_bytes());
+    message.extend_from_slice(&[0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]);
+    message.extend_from_slice(&[0u8; 8]);
+    message.extend_from_slice(&u16::try_from(target_info.len()).unwrap().to_le_bytes());
+    message.extend_from_slice(&u16::try_from(target_info.len()).unwrap().to_le_bytes());
+    message.extend_from_slice(&48u32.to_le_bytes());
+    message.extend_from_slice(target_info);
+    message
+}
+
+fn ntlm_token(header: &str) -> Vec<u8> {
+    let token = header
+        .strip_prefix("NTLM ")
+        .unwrap_or_else(|| panic!("not an NTLM header: {header}"));
+    general_purpose::STANDARD.decode(token).unwrap()
+}
+
+fn ntlm_sec_buffer(message: &[u8], field: usize) -> (usize, usize) {
+    let at = 12 + field * 8;
+    let len = u16::from_le_bytes([message[at], message[at + 1]]) as usize;
+    let offset = u32::from_le_bytes(message[at + 4..at + 8].try_into().unwrap()) as usize;
+    (len, offset)
+}
+
+fn decode_utf16le(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .collect();
+    String::from_utf16(&units).unwrap()
+}
+
+#[tokio::test]
+async fn ntlm_runs_type1_and_type3_over_one_keep_alive_connection() {
+    let type2 = ntlm_type2_challenge();
+    let accepted = format!(
+        "WWW-Authenticate: NTLM {}",
+        general_purpose::STANDARD.encode(&type2)
+    );
+    let (url, server) = serve_on_one_connection(vec![
+        keep_alive_401("WWW-Authenticate: NTLM"),
+        keep_alive_401(&accepted),
+        ok(),
+    ]);
+    let mut req = post(format!("{url}/secure"), BodyType::None);
+    req.method = HttpMethod::Get;
+    req.auth_type = AuthType::Ntlm;
+    req.ntlm_username = "alice".into();
+    req.ntlm_password = "secret".into();
+    req.ntlm_domain = "CORP".into();
+
+    let response = send(&req).await;
+
+    assert_eq!(response.error, None, "{:?}", response.error);
+    assert_eq!(response.status, 200);
+    let calls = server.join().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[0].header("authorization").is_empty());
+
+    let type1 = ntlm_token(calls[1].header("authorization")[0]);
+    assert_eq!(&type1[..8], b"NTLMSSP\0");
+    assert_eq!(u32::from_le_bytes(type1[8..12].try_into().unwrap()), 1);
+
+    let type3 = ntlm_token(calls[2].header("authorization")[0]);
+    assert_eq!(&type3[..8], b"NTLMSSP\0");
+    assert_eq!(u32::from_le_bytes(type3[8..12].try_into().unwrap()), 3);
+    assert_eq!(
+        u32::from_le_bytes(type3[60..64].try_into().unwrap()),
+        u32::from_le_bytes(type2[20..24].try_into().unwrap())
+    );
+    let (domain_len, domain_off) = ntlm_sec_buffer(&type3, 2);
+    assert_eq!(
+        decode_utf16le(&type3[domain_off..domain_off + domain_len]),
+        "CORP"
+    );
+    let (user_len, user_off) = ntlm_sec_buffer(&type3, 3);
+    assert_eq!(
+        decode_utf16le(&type3[user_off..user_off + user_len]),
+        "alice"
+    );
+    let (nt_len, nt_off) = ntlm_sec_buffer(&type3, 1);
+    assert_eq!(nt_len, 16 + 32 + 12);
+    let blob = &type3[nt_off + 16..nt_off + nt_len];
+    assert_eq!(&blob[..8], &[0x01, 0x01, 0x00, 0x00, 0, 0, 0, 0]);
+    assert_eq!(&blob[28..40], b"\x02\x00\x04\x00ABCD\x00\x00\x00\x00");
+    assert_eq!(&blob[40..], &[0u8; 4]);
+}
+
+#[tokio::test]
+async fn ntlm_returns_the_final_401_without_looping() {
+    let type2 = ntlm_type2_challenge();
+    let accepted = format!(
+        "WWW-Authenticate: NTLM {}",
+        general_purpose::STANDARD.encode(&type2)
+    );
+    let (url, server) = serve_on_one_connection(vec![
+        keep_alive_401("WWW-Authenticate: NTLM"),
+        keep_alive_401(&accepted),
+        keep_alive_401(&accepted),
+    ]);
+    let mut req = post(format!("{url}/secure"), BodyType::None);
+    req.method = HttpMethod::Get;
+    req.auth_type = AuthType::Ntlm;
+    req.ntlm_username = "alice".into();
+    req.ntlm_password = "wrong".into();
+
+    let response = send(&req).await;
+
+    assert_eq!(response.error, None, "{:?}", response.error);
+    assert_eq!(response.status, 401);
+    assert_eq!(server.join().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn ntlm_reports_a_streamed_body_it_cannot_resend() {
+    let (url, server) = serve_once(keep_alive_401("WWW-Authenticate: NTLM"));
+    let mut req = post(format!("{url}/upload"), BodyType::FormData);
+    req.auth_type = AuthType::Ntlm;
+    req.ntlm_username = "u".into();
+    req.ntlm_password = "p".into();
+    req.form_data_fields = vec![file("avatar", "avatar.png", b"png", "image/png")];
+
+    let response = send(&req).await;
+
+    let error = response.error.expect("streamed NTLM body is refused");
+    assert!(error.starts_with("NTLM authentication:"), "{error}");
+    assert!(error.contains("stream"), "{error}");
+    let _ = server.join();
 }

@@ -668,6 +668,8 @@ fn example_secrets_stay_local_while_other_example_edits_come_from_git() {
     let request = &mut local.requests[0];
     let mut snapshot = SavedRequestSnapshot::from(&*request);
     snapshot.bearer_token = "snapshot-token".into();
+    snapshot.digest_password = "snapshot-digest".into();
+    snapshot.ntlm_password = "snapshot-ntlm".into();
     snapshot.headers = vec![kv("sh1", "Authorization", "Bearer snapshot-hdr", true)];
     request.examples.push(ResponseExample {
         id: "ex1".into(),
@@ -694,6 +696,8 @@ fn example_secrets_stay_local_while_other_example_edits_come_from_git() {
         "git never sees response credentials"
     );
     assert_eq!(example.request.bearer_token, "");
+    assert_eq!(example.request.digest_password, "");
+    assert_eq!(example.request.ntlm_password, "");
     assert_eq!(example.request.headers[0].value, "");
     pulled.requests[0].examples[0].response.headers[1].1 = "text/plain".into();
     pulled.requests[0].examples[0].response.body = "{\"ok\":false}".into();
@@ -708,6 +712,8 @@ fn example_secrets_stay_local_while_other_example_edits_come_from_git() {
     );
     assert_eq!(example.response.body, "{\"ok\":false}");
     assert_eq!(example.request.bearer_token, "snapshot-token");
+    assert_eq!(example.request.digest_password, "snapshot-digest");
+    assert_eq!(example.request.ntlm_password, "snapshot-ntlm");
     assert_eq!(example.request.headers[0].value, "Bearer snapshot-hdr");
 }
 
@@ -1045,6 +1051,7 @@ fn working_diff_is_capped() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn oauth2_and_aws_secrets_stay_out_of_git_and_keep_local_values() {
     use rustman_core::domain::collection::{CollectionAuth, CollectionSettings};
     use rustman_core::domain::group::Group;
@@ -1060,6 +1067,11 @@ fn oauth2_and_aws_secrets_stay_out_of_git_and_keep_local_values() {
         aws_access_key_id: "AKIAEXAMPLE".into(),
         aws_secret_access_key: "aws-secret".into(),
         aws_session_token: "aws-session".into(),
+        digest_username: "digest-user".into(),
+        digest_password: "digest-pass".into(),
+        ntlm_username: "ntlm-user".into(),
+        ntlm_password: "ntlm-pass".into(),
+        ntlm_domain: "CORP".into(),
         ..CollectionAuth::default()
     };
 
@@ -1074,6 +1086,8 @@ fn oauth2_and_aws_secrets_stay_out_of_git_and_keep_local_values() {
     local.requests[0].oauth2_refresh_token = "request-refresh".into();
     local.requests[0].aws_secret_access_key = "request-aws-secret".into();
     local.requests[0].aws_session_token = "request-aws-session".into();
+    local.requests[0].digest_password = "request-digest-pass".into();
+    local.requests[0].ntlm_password = "request-ntlm-pass".into();
 
     let mut pulled = without_secrets(&local);
     let stripped_settings = pulled.collection.settings.as_ref().unwrap();
@@ -1083,18 +1097,27 @@ fn oauth2_and_aws_secrets_stay_out_of_git_and_keep_local_values() {
     assert_eq!(stripped_settings.auth.oauth2_refresh_token, "");
     assert_eq!(stripped_settings.auth.aws_secret_access_key, "");
     assert_eq!(stripped_settings.auth.aws_session_token, "");
+    assert_eq!(stripped_settings.auth.digest_password, "");
+    assert_eq!(stripped_settings.auth.ntlm_password, "");
     assert_eq!(stripped_settings.auth.oauth2_client_id, "client-id");
     assert_eq!(stripped_settings.auth.aws_access_key_id, "AKIAEXAMPLE");
+    assert_eq!(stripped_settings.auth.digest_username, "digest-user");
+    assert_eq!(stripped_settings.auth.ntlm_username, "ntlm-user");
+    assert_eq!(stripped_settings.auth.ntlm_domain, "CORP");
     let stripped_group = pulled.groups[0].auth.as_ref().unwrap();
     assert_eq!(stripped_group.oauth2_client_secret, "");
     assert_eq!(stripped_group.oauth2_password, "");
     assert_eq!(stripped_group.aws_secret_access_key, "");
+    assert_eq!(stripped_group.digest_password, "");
+    assert_eq!(stripped_group.ntlm_password, "");
     let stripped_request = &pulled.requests[0];
     assert_eq!(stripped_request.oauth2_client_secret, "");
     assert_eq!(stripped_request.oauth2_access_token, "");
     assert_eq!(stripped_request.oauth2_refresh_token, "");
     assert_eq!(stripped_request.aws_secret_access_key, "");
     assert_eq!(stripped_request.aws_session_token, "");
+    assert_eq!(stripped_request.digest_password, "");
+    assert_eq!(stripped_request.ntlm_password, "");
 
     let local_requests: Vec<SavedRequest> = local.all_requests().into_iter().cloned().collect();
     keep_local_secrets(&mut pulled, &local_requests);
@@ -1111,6 +1134,8 @@ fn oauth2_and_aws_secrets_stay_out_of_git_and_keep_local_values() {
             settings.oauth2_refresh_token.as_str(),
             settings.aws_secret_access_key.as_str(),
             settings.aws_session_token.as_str(),
+            settings.digest_password.as_str(),
+            settings.ntlm_password.as_str(),
         ),
         (
             "client-secret",
@@ -1119,18 +1144,24 @@ fn oauth2_and_aws_secrets_stay_out_of_git_and_keep_local_values() {
             "refresh-token",
             "aws-secret",
             "aws-session",
+            "digest-pass",
+            "ntlm-pass",
         )
     );
     let group = pulled.groups[0].auth.as_ref().unwrap();
     assert_eq!(group.oauth2_client_secret, "client-secret");
     assert_eq!(group.oauth2_password, "oauth-pass");
     assert_eq!(group.aws_secret_access_key, "aws-secret");
+    assert_eq!(group.digest_password, "digest-pass");
+    assert_eq!(group.ntlm_password, "ntlm-pass");
     let request = &pulled.requests[0];
     assert_eq!(request.oauth2_client_secret, "request-client-secret");
     assert_eq!(request.oauth2_access_token, "request-access");
     assert_eq!(request.oauth2_refresh_token, "request-refresh");
     assert_eq!(request.aws_secret_access_key, "request-aws-secret");
     assert_eq!(request.aws_session_token, "request-aws-session");
+    assert_eq!(request.digest_password, "request-digest-pass");
+    assert_eq!(request.ntlm_password, "request-ntlm-pass");
 }
 
 #[test]

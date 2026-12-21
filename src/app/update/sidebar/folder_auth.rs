@@ -130,6 +130,11 @@ fn dialog(state: &mut AppState, msg: FolderAuthDialogMsg) -> Task<Message> {
                 FolderAuthDialogMsg::JwtSubjectChanged(v) => dialog.auth.jwt_subject = v,
                 FolderAuthDialogMsg::WsseUsernameChanged(v) => dialog.auth.wsse_username = v,
                 FolderAuthDialogMsg::WssePasswordChanged(v) => dialog.auth.wsse_password = v,
+                FolderAuthDialogMsg::DigestUsernameChanged(v) => dialog.auth.digest_username = v,
+                FolderAuthDialogMsg::DigestPasswordChanged(v) => dialog.auth.digest_password = v,
+                FolderAuthDialogMsg::NtlmUsernameChanged(v) => dialog.auth.ntlm_username = v,
+                FolderAuthDialogMsg::NtlmPasswordChanged(v) => dialog.auth.ntlm_password = v,
+                FolderAuthDialogMsg::NtlmDomainChanged(v) => dialog.auth.ntlm_domain = v,
                 FolderAuthDialogMsg::OAuth2GrantChanged(v) => {
                     dialog.auth.oauth2_grant = v.parse().unwrap_or_default();
                 }
