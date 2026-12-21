@@ -84,6 +84,62 @@ impl VariableScope {
         self
     }
 
+    /// Writes a runtime variable, updating the existing runtime layer or
+    /// putting one on top when the scope has none yet.
+    pub fn set_runtime_var(&mut self, name: &str, value: &str) {
+        if let Some(VariableLayer::Runtime(map)) = self
+            .layers
+            .iter_mut()
+            .rev()
+            .find(|layer| matches!(layer, VariableLayer::Runtime(_)))
+        {
+            map.insert(name.to_owned(), value.to_owned());
+            return;
+        }
+        let mut map = BTreeMap::new();
+        map.insert(name.to_owned(), value.to_owned());
+        self.layers.push(VariableLayer::Runtime(map));
+    }
+
+    /// Writes a collection variable, updating an enabled row in the
+    /// collection layer or adding the layer where collection variables
+    /// belong (above global/dotenv, below environment/folder/request/runtime).
+    pub fn set_collection_var(&mut self, name: &str, value: &str) {
+        if let Some(VariableLayer::Collection(rows)) = self
+            .layers
+            .iter_mut()
+            .rev()
+            .find(|layer| matches!(layer, VariableLayer::Collection(_)))
+        {
+            if let Some(row) = rows
+                .iter_mut()
+                .find(|row| row.enabled && row.key.trim() == name)
+            {
+                value.clone_into(&mut row.value);
+            } else {
+                rows.push(EnvVariable::new(name.to_owned(), value.to_owned()));
+            }
+            return;
+        }
+        let at = self
+            .layers
+            .iter()
+            .position(|layer| {
+                matches!(
+                    layer,
+                    VariableLayer::Environment(_)
+                        | VariableLayer::Folder(_)
+                        | VariableLayer::Request(_)
+                        | VariableLayer::Runtime(_)
+                )
+            })
+            .unwrap_or(self.layers.len());
+        self.layers.insert(
+            at,
+            VariableLayer::Collection(vec![EnvVariable::new(name.to_owned(), value.to_owned())]),
+        );
+    }
+
     /// The layers a request resolves against, lowest first: process env,
     /// global variables, the collection's variables, the environment's
     /// parent chain (ancestor first, `env` last), the enclosing folders'
@@ -566,6 +622,101 @@ mod tests {
         assert_eq!(
             substitute_in("{{a}} {{e}} {{f}} {{g}} {{d}} {{h}}", &scope),
             "collection parent child global request runtime"
+        );
+    }
+
+    #[test]
+    fn set_runtime_var_updates_the_runtime_layer_on_top() {
+        let mut s = scope(vec![
+            VariableLayer::Environment(vars(&[("token", "env"), ("keep", "env")])),
+            VariableLayer::Request(vars(&[("token", "request")])),
+            VariableLayer::Runtime(BTreeMap::from([("token".into(), "old".into())])),
+        ]);
+        s.set_runtime_var("token", "new");
+        s.set_runtime_var("added", "one");
+        assert_eq!(
+            substitute_in("{{token}} {{keep}} {{added}}", &s),
+            "new env one"
+        );
+        assert_eq!(
+            s.layers
+                .iter()
+                .filter(|layer| matches!(layer, VariableLayer::Runtime(_)))
+                .count(),
+            1,
+            "no second runtime layer is added"
+        );
+
+        let mut empty = VariableScope::empty();
+        empty.push(VariableLayer::Request(vars(&[("token", "request")])));
+        empty.set_runtime_var("token", "runtime");
+        assert_eq!(substitute_in("{{token}}", &empty), "runtime");
+        assert!(
+            matches!(empty.layers.last(), Some(VariableLayer::Runtime(_))),
+            "a new runtime layer goes on top"
+        );
+    }
+
+    #[test]
+    fn set_collection_var_creates_the_layer_in_precedence_order_and_updates_rows() {
+        let mut s = scope(vec![
+            VariableLayer::ProcessEnv,
+            VariableLayer::DotEnv(BTreeMap::from([("only_env".into(), "1".into())])),
+            VariableLayer::Global(BTreeMap::from([("tenant".into(), "global".into())])),
+            VariableLayer::Environment(vars(&[("tenant", "env")])),
+            VariableLayer::Folder(vars(&[("other", "folder")])),
+            VariableLayer::Request(vars(&[("other", "request")])),
+        ]);
+        s.set_collection_var("tenant", "collection");
+        s.set_collection_var("fresh", "2");
+        assert_eq!(substitute_in("{{tenant}}", &s), "env");
+        assert_eq!(substitute_in("{{fresh}}", &s), "2");
+        let position = s
+            .layers
+            .iter()
+            .position(|layer| matches!(layer, VariableLayer::Collection(_)))
+            .expect("a collection layer is inserted");
+        assert!(matches!(s.layers[position - 1], VariableLayer::Global(_)));
+        assert!(matches!(
+            s.layers[position + 1],
+            VariableLayer::Environment(_)
+        ));
+
+        let mut existing = scope(vec![
+            VariableLayer::Collection(vars(&[("a", "old"), ("off", "old")])),
+            VariableLayer::Environment(vars(&[("b", "env")])),
+        ]);
+        if let VariableLayer::Collection(rows) = &mut existing.layers[0] {
+            rows[1].enabled = false;
+        }
+        existing.set_collection_var("a", "new");
+        existing.set_collection_var("off", "on");
+        existing.set_collection_var("b", "from-script");
+        assert_eq!(substitute_in("{{a}}", &existing), "new");
+        assert_eq!(substitute_in("{{off}}", &existing), "on");
+        assert_eq!(
+            substitute_in("{{b}}", &existing),
+            "env",
+            "an environment row still shadows a collection write"
+        );
+        let VariableLayer::Collection(rows) = &existing.layers[0] else {
+            panic!("collection layer stays first");
+        };
+        assert_eq!(rows[0].value, "new");
+        assert!(!rows[1].enabled, "the disabled row is left alone");
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.enabled && row.key.trim() == "off")
+                .count(),
+            1
+        );
+        assert_eq!(
+            existing
+                .layers
+                .iter()
+                .filter(|layer| matches!(layer, VariableLayer::Collection(_)))
+                .count(),
+            1
         );
     }
 

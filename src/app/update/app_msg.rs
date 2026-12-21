@@ -1,9 +1,11 @@
 use iced::Task;
-use rustman_core::script::{CollectionResponseScripts, run_tests_with_collection_in};
+use rustman_core::script::{ScopedScripts, run_response_chain};
 use rustman_core::store::HistoryStore;
 
 use crate::app::AppState;
-use crate::app::scripting::{Engine, save_env_changes};
+use crate::app::scripting::{
+    Engine, RequestScripts, save_collection_changes, save_env_changes,
+};
 use crate::app::session::{AUTOSAVE_PAUSE, persist_session, save_before_exit};
 use crate::domain::collection::SavedRequest;
 use crate::domain::history::HistoryEntry;
@@ -94,7 +96,7 @@ pub(super) fn handle(state: &mut AppState, msg: AppMsg) -> Task<Message> {
             return Task::none();
         }
         AppMsg::HttpResponse { generation, result } => {
-            let HttpResult { tab_id, env_id, request, response } = *result;
+            let HttpResult { tab_id, env_id, request, runtime_vars, response } = *result;
             let timeout_ms = u64::try_from(state.request_timeout().as_millis()).unwrap_or(u64::MAX);
             let Some(tab) = state.tabs.get_mut(&tab_id) else {
                 return Task::none();
@@ -110,33 +112,31 @@ pub(super) fn handle(state: &mut AppState, msg: AppMsg) -> Task<Message> {
             tab.set_response(response, timeout_ms);
 
             let global_test_script = state.global_test_editor.text();
-            let (collection_post_response, collection_tests) = state
-                .collections
-                .iter()
-                .find(|c| c.id == request.collection_id.as_str())
-                .map(|c| {
-                    let settings = c.settings_or_default();
-                    (settings.scripts.post_response, settings.tests)
-                })
-                .unwrap_or_default();
-            let scope = state.scope_for(&request, state.environments.iter().find(|e| Some(&e.id) == env_id.as_ref()));
+            let script_chain = RequestScripts::load(state, &request);
+            let folders = script_chain.folder_scripts();
+            let chain = script_chain.chain(&folders, &[]);
+            let mut scope = state.scope_for(&request, state.environments.iter().find(|e| Some(&e.id) == env_id.as_ref()));
+            for (name, value) in &runtime_vars {
+                scope.set_runtime_var(name, value);
+            }
             let env = state.environments.iter_mut().find(|e| Some(&e.id) == env_id.as_ref());
             let Some(response) = state.tabs.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.response.as_ref()) else {
                 return Task::none();
             };
-            let scripts = run_tests_with_collection_in(
+            let ScopedScripts {
+                outcome: scripts,
+                ..
+            } = run_response_chain(
                 &Engine,
                 &global_test_script,
-                CollectionResponseScripts {
-                    post_response: &collection_post_response,
-                    tests: &collection_tests,
-                },
+                &chain,
                 &request,
                 response,
                 &scope,
                 env,
             );
             save_env_changes(state, env_id.as_deref(), &scripts);
+            save_collection_changes(state, request.collection_id.as_str(), &scripts);
 
             // What was sent, under an id of its own: the tab's id would make
             // every entry from one tab reopen that tab.
@@ -490,6 +490,7 @@ mod response_tests {
             tab_id: state.tabs.active_tab().id.clone(),
             env_id: env_id.map(str::to_owned),
             request,
+            runtime_vars: Default::default(),
             response: HttpResponse { status: 200, ..Default::default() },
         };
         let _ = handle(state, AppMsg::HttpResponse { generation, result: Box::new(result) });
@@ -516,6 +517,93 @@ mod response_tests {
         assert!(shown.starts_with("Pre-request script error"), "{shown:?}");
         let kind = tab.response_view.as_ref().and_then(|v| v.failure.as_ref()).map(|f| f.kind);
         assert_eq!(kind, Some(crate::state::response_view::FailureKind::Script));
+    }
+
+    #[test]
+    fn response_scripts_use_the_runtime_vars_and_flow_and_persist_collection_writes() {
+        use std::collections::BTreeMap;
+
+        use rustman_core::domain::collection::{
+            Collection, CollectionScripts, CollectionSettings, ScriptFlow,
+        };
+        use rustman_core::domain::environment::EnvVariable;
+        use rustman_core::domain::group::Group;
+        use rustman_core::domain::model::Scripts;
+        use rustman_core::store::Change;
+
+        let dir = TempDir::new("response-folder-flow");
+        let mut state = crate::app::boot::load(dir.path().to_path_buf());
+        let mut collection = Collection::new("Col".into());
+        collection.id = "col".into();
+        collection.variables = vec![EnvVariable::new("tenant".into(), "old".into())];
+        collection.settings = Some(Box::new(CollectionSettings {
+            scripts: CollectionScripts {
+                post_response: "test(\"collection post\", true)\nset_collection_var(\"tenant\", \"new\")".into(),
+                ..CollectionScripts::default()
+            },
+            tests: "test(\"collection test\", true)".into(),
+            script_flow: ScriptFlow::Sandwich,
+            ..CollectionSettings::default()
+        }));
+        state.write(vec![Change::PutCollection(collection.clone())]);
+        state.collections.push(collection);
+        let mut folder = Group::new("col".into(), true, "Folder".into(), 0);
+        folder.id = "folder".into();
+        folder.scripts = Scripts {
+            post_response: "test(\"folder post\", true)\nset_collection_var(\"folder_var\", \"f\")".into(),
+            test: "test(\"folder test\", env(\"token\") == \"runtime\")".into(),
+            ..Scripts::default()
+        };
+        state.groups.push(folder);
+
+        let tab = state.tabs.active_tab_mut();
+        tab.saved_as = Some(("col".into(), "req".into()));
+        tab.saved_group_id = Some("folder".into());
+        tab.post_response_editor = make_code_editor("test(\"request post\", true)", "txt");
+        tab.test_editor = make_code_editor(
+            "test(\"request test\", env(\"token\") == \"runtime\" && env(\"tenant\") == \"new\" && env(\"folder_var\") == \"f\")",
+            "txt",
+        );
+        let (generation, request) = send(&mut state);
+        let result = HttpResult {
+            tab_id: state.tabs.active_tab().id.clone(),
+            env_id: None,
+            request,
+            runtime_vars: BTreeMap::from([("token".to_owned(), "runtime".to_owned())]),
+            response: HttpResponse { status: 200, ..Default::default() },
+        };
+        let _ = handle(&mut state, AppMsg::HttpResponse { generation, result: Box::new(result) });
+
+        let tab = state.tabs.active_tab();
+        assert_eq!(tab.script_error, None);
+        let results: Vec<_> = tab
+            .test_results
+            .iter()
+            .map(|t| (t.name.as_str(), t.passed))
+            .collect();
+        assert_eq!(
+            results,
+            [
+                ("request post", true),
+                ("folder post", true),
+                ("collection post", true),
+                ("request test", true),
+                ("folder test", true),
+                ("collection test", true),
+            ]
+        );
+        let stored = state.collections[0].variables.clone();
+        let value = |key: &str, rows: &[EnvVariable]| {
+            rows.iter()
+                .find(|v| v.key == key)
+                .map(|v| v.value.clone())
+        };
+        assert_eq!(value("tenant", &stored).as_deref(), Some("new"));
+        assert_eq!(value("folder_var", &stored).as_deref(), Some("f"));
+        drop(state);
+        let reloaded = crate::app::boot::load(dir.path().to_path_buf());
+        assert_eq!(value("tenant", &reloaded.collections[0].variables).as_deref(), Some("new"));
+        assert_eq!(value("folder_var", &reloaded.collections[0].variables).as_deref(), Some("f"));
     }
 
     #[test]
@@ -566,6 +654,7 @@ mod response_tests {
             tab_id: state.tabs.active_tab().id.clone(),
             env_id: None,
             request,
+            runtime_vars: Default::default(),
             response: HttpResponse { error: Some("Request timed out: operation timed out".into()), ..Default::default() },
         };
         let _ = handle(&mut state, AppMsg::HttpResponse { generation, result: Box::new(result) });

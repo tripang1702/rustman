@@ -981,6 +981,7 @@ mod tests {
             }],
             passed: true,
             skipped: false,
+            skip_reason: None,
             request: rustman_core::domain::model::Request::from(
                 SavedRequest::new_in(state.collections[0].id.clone(), "List orders".into()),
             ),
@@ -1010,6 +1011,7 @@ mod tests {
             }],
             cancelled: false,
             env_changed: false,
+            collection_vars_changed: Default::default(),
             secret_values: Vec::new(),
         });
         let _ = runner_dialog(&state);

@@ -215,7 +215,7 @@ mod tests {
         state.collections.push(collection);
         let group = Group::new(state.collections[0].id.clone(), true, "Auth".into(), 0);
         let gid = group.id.clone();
-        state.write(vec![Change::AddGroup(group.clone())]);
+        state.write(vec![Change::AddGroup(Box::new(group.clone()))]);
         state.groups.push(group);
         send(&mut state, SidebarMsg::VariablesOpened(VariablesTarget::Folder(gid)));
         send(&mut state, SidebarMsg::VariablesDialog(VariablesDialogMsg::Added));

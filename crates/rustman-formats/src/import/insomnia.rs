@@ -225,6 +225,7 @@ fn children_of(
                     variables: variables_object(resource.get("environment")),
                     auth: None,
                     tags: Vec::new(),
+                    scripts: Default::default(),
                 };
                 groups.push(group);
             }

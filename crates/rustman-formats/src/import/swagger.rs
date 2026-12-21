@@ -546,6 +546,7 @@ fn walk_paths(
                 variables: Vec::new(),
                 auth: None,
                 tags: Vec::new(),
+                scripts: Default::default(),
             }
         })
         .collect();

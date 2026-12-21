@@ -89,7 +89,7 @@ pub fn insert_collection(state: &mut AppState, imported: ImportedCollection) {
     changes.push(Change::PutCollection(col.clone()));
     changes.push(Change::DeleteRequestsIn { collection_id: col.id.clone() });
     changes.extend(old_group_ids.iter().chain(&moved).map(|id| Change::DeleteGroup { id: id.clone() }));
-    changes.extend(groups.iter().cloned().map(Change::AddGroup));
+    changes.extend(groups.iter().cloned().map(|group| Change::AddGroup(Box::new(group))));
     changes.extend(requests.iter().map(|r| Change::PutRequest(Box::new(r.clone()))));
     state.write(changes);
 
@@ -487,6 +487,7 @@ mod drop_tests {
             variables: Vec::new(),
             auth: None,
             tags: Vec::new(),
+            scripts: Default::default(),
         }
     }
 

@@ -83,8 +83,9 @@ fn apply(conn: &Connection, change: &Change) -> Result<(), DbError> {
         Change::DeleteCollection { id } => collections::delete(conn, id),
         Change::AddGroup(group) => groups::insert(conn, group),
         Change::SetGroupVariables { id, variables } => groups::set_variables(conn, id, variables),
-        Change::SetGroupAuth { id, auth } => groups::set_auth(conn, id, auth.as_ref()),
+        Change::SetGroupAuth { id, auth } => groups::set_auth(conn, id, auth.as_deref()),
         Change::SetGroupTags { id, tags } => groups::set_tags(conn, id, tags),
+        Change::SetGroupScripts { id, scripts } => groups::set_scripts(conn, id, scripts),
         Change::RenameGroup { id, name } => groups::rename(conn, id, name),
         Change::PlaceGroup {
             id,

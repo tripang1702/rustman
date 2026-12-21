@@ -217,6 +217,9 @@ pub enum FolderAuthDialogMsg {
     OAuth2ClearCache,
     AwsV4FieldChanged(AwsV4Field, String),
     TagsChanged(String),
+    PreRequestEdited(iced::widget::text_editor::Action),
+    PostResponseEdited(iced::widget::text_editor::Action),
+    TestsEdited(iced::widget::text_editor::Action),
     Closed,
 }
 
@@ -300,6 +303,7 @@ pub enum CollectionMsg {
     PreRequestEdited(iced::widget::text_editor::Action),
     PostResponseEdited(iced::widget::text_editor::Action),
     TestsEdited(iced::widget::text_editor::Action),
+    ScriptFlowChanged(crate::domain::collection::ScriptFlow),
     // Protobuf
     ProtoFileAdded,
     ProtoFileChanged(usize, String),

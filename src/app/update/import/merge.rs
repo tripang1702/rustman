@@ -330,6 +330,7 @@ mod tests {
             variables: Vec::new(),
             auth: None,
             tags: Vec::new(),
+            scripts: Default::default(),
         }
     }
 

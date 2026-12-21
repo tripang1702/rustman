@@ -11,6 +11,7 @@ use crate::domain::collection::{Collection, CollectionAuth, CollectionSettings, 
 use crate::domain::environment::{AppEnvironment, EnvVariable};
 use crate::domain::group::Group;
 use crate::domain::history::HistoryEntry;
+use crate::domain::model::Scripts;
 
 /// Everything a workspace holds.
 #[derive(Debug, Clone, Default)]
@@ -57,7 +58,7 @@ pub enum Change {
         id: String,
     },
     /// Adds a group; its id must be new.
-    AddGroup(Group),
+    AddGroup(Box<Group>),
     /// Replaces a folder's variables.
     SetGroupVariables {
         id: String,
@@ -66,12 +67,17 @@ pub enum Change {
     /// Replaces a folder's inherited auth, or clears it with `None`.
     SetGroupAuth {
         id: String,
-        auth: Option<CollectionAuth>,
+        auth: Option<Box<CollectionAuth>>,
     },
     /// Replaces a folder's inherited runner tags.
     SetGroupTags {
         id: String,
         tags: Vec<String>,
+    },
+    /// Replaces a folder's pre-request, post-response and test scripts.
+    SetGroupScripts {
+        id: String,
+        scripts: Scripts,
     },
     RenameGroup {
         id: String,

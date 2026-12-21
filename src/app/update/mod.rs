@@ -58,6 +58,14 @@ pub(crate) fn marks_session_dirty(message: &Message) -> bool {
     if let Message::Request(crate::message::RequestMsg::FormValueEdited(_, editor_msg)) = message {
         return crate::state::tabs::editor_message_edits_content(editor_msg);
     }
+    if let Message::Sidebar(crate::message::SidebarMsg::FolderAuthDialog(
+        crate::message::FolderAuthDialogMsg::PreRequestEdited(action)
+        | crate::message::FolderAuthDialogMsg::PostResponseEdited(action)
+        | crate::message::FolderAuthDialogMsg::TestsEdited(action),
+    )) = message
+    {
+        return action.is_edit();
+    }
     // The code editors publish a message for every pointer move over them
     // (hover tracking) and for scrolls and focus changes. None of those
     // change content; counting them as edits kept the 3 s autosave — a full

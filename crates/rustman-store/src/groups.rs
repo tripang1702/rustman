@@ -4,6 +4,7 @@ use rusqlite::{Connection, params};
 use rustman_core::domain::collection::CollectionAuth;
 use rustman_core::domain::environment::EnvVariable;
 use rustman_core::domain::group::Group;
+use rustman_core::domain::model::Scripts;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{DbError, atomically};
@@ -21,6 +22,8 @@ struct GroupData {
     auth: Option<CollectionAuth>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Scripts::is_empty")]
+    scripts: Scripts,
 }
 
 pub(crate) fn all(conn: &Connection) -> Result<Vec<Group>, DbError> {
@@ -40,6 +43,7 @@ pub(crate) fn all(conn: &Connection) -> Result<Vec<Group>, DbError> {
             variables: data.variables,
             auth: data.auth,
             tags: data.tags,
+            scripts: data.scripts,
             id,
             parent_id: r.get(1)?,
             parent_is_collection: r.get(2)?,
@@ -60,7 +64,13 @@ pub(crate) fn insert(conn: &Connection, g: &Group) -> Result<(), DbError> {
             g.parent_is_collection,
             g.name,
             g.sort_order,
-            data_json(&g.description, &g.variables, g.auth.as_ref(), &g.tags)?
+            data_json(
+                &g.description,
+                &g.variables,
+                g.auth.as_ref(),
+                &g.tags,
+                &g.scripts
+            )?
         ],
     )?;
     Ok(())
@@ -71,8 +81,14 @@ fn data_json(
     variables: &[EnvVariable],
     auth: Option<&CollectionAuth>,
     tags: &[String],
+    scripts: &Scripts,
 ) -> Result<Option<String>, DbError> {
-    if description.is_empty() && variables.is_empty() && auth.is_none() && tags.is_empty() {
+    if description.is_empty()
+        && variables.is_empty()
+        && auth.is_none()
+        && tags.is_empty()
+        && scripts.is_empty()
+    {
         return Ok(None);
     }
     Ok(Some(serde_json::to_string(&GroupData {
@@ -80,6 +96,7 @@ fn data_json(
         variables: variables.to_vec(),
         auth: auth.cloned(),
         tags: tags.to_vec(),
+        scripts: scripts.clone(),
     })?))
 }
 
@@ -102,7 +119,8 @@ fn write_data(conn: &Connection, id: &str, data: &GroupData) -> Result<(), DbErr
                 &data.description,
                 &data.variables,
                 data.auth.as_ref(),
-                &data.tags
+                &data.tags,
+                &data.scripts
             )?,
             id
         ],
@@ -133,6 +151,12 @@ pub(crate) fn set_auth(
 pub(crate) fn set_tags(conn: &Connection, id: &str, tags: &[String]) -> Result<(), DbError> {
     let mut data = read_data(conn, id)?;
     data.tags = tags.to_vec();
+    write_data(conn, id, &data)
+}
+
+pub(crate) fn set_scripts(conn: &Connection, id: &str, scripts: &Scripts) -> Result<(), DbError> {
+    let mut data = read_data(conn, id)?;
+    data.scripts = scripts.clone();
     write_data(conn, id, &data)
 }
 

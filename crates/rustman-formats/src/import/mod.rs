@@ -210,6 +210,7 @@ mod native_tests {
             variables: Vec::new(),
             auth: None,
             tags: vec!["folder".into()],
+            scripts: Default::default(),
         };
         let mut request = SavedRequest::new_in(collection.id.clone(), "One".into());
         request.group_id = Some("g1".into());
@@ -254,6 +255,7 @@ mod native_tests {
             }],
             auth: None,
             tags: Vec::new(),
+            scripts: Default::default(),
         };
         let mut request = SavedRequest::new_in(collection.id.clone(), "One".into());
         request.group_id = Some("g1".into());

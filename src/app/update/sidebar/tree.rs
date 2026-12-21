@@ -251,7 +251,7 @@ pub(super) fn new_group(
     let order = workspace::next_group_order(&state.groups, parent_id, parent_is_collection);
     let mut group = Group::new(parent_id.to_owned(), parent_is_collection, name.to_owned(), order);
     group.tags = tags;
-    state.write(vec![Change::AddGroup(group.clone())]);
+    state.write(vec![Change::AddGroup(Box::new(group.clone()))]);
     state.groups.push(group);
     expand_to(state, parent_id, parent_is_collection);
 }

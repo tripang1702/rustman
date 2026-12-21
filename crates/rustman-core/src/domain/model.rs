@@ -52,11 +52,23 @@ pub struct Request {
 }
 
 /// The pre-request, post-response and test scripts.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Scripts {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pre_request: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub post_response: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub test: String,
+}
+
+impl Scripts {
+    pub fn is_empty(&self) -> bool {
+        self.pre_request.trim().is_empty()
+            && self.post_response.trim().is_empty()
+            && self.test.trim().is_empty()
+    }
 }
 
 /// Which body kind is sent.

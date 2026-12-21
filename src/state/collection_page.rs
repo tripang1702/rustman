@@ -142,6 +142,7 @@ impl CollectionPageState {
     pub fn has_scripts(&self) -> bool {
         !self.draft.scripts.pre_request.trim().is_empty()
             || !self.draft.scripts.post_response.trim().is_empty()
+            || self.draft.script_flow != crate::domain::collection::ScriptFlow::default()
     }
 
     pub fn has_tests(&self) -> bool {

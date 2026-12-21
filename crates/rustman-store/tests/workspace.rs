@@ -17,7 +17,7 @@ fn added(ic: &ImportedCollection) -> Vec<Change> {
     changes.extend(
         ic.all_groups()
             .into_iter()
-            .map(|g| Change::AddGroup(Group::from(g))),
+            .map(|g| Change::AddGroup(Box::new(Group::from(g)))),
     );
     changes.extend(
         ic.all_requests()
@@ -183,7 +183,10 @@ fn a_failing_change_rolls_back_the_whole_batch() {
     let group = Group::from(sample.all_groups()[0]);
 
     let err = store
-        .apply(&[Change::AddGroup(group.clone()), Change::AddGroup(group)])
+        .apply(&[
+            Change::AddGroup(Box::new(group.clone())),
+            Change::AddGroup(Box::new(group)),
+        ])
         .unwrap_err();
 
     assert!(err.to_string().contains("UNIQUE"), "{err}");
@@ -369,7 +372,7 @@ fn group_auth_round_trips_and_survives_variable_edits() {
     store
         .apply(&[Change::SetGroupAuth {
             id: group.id.clone(),
-            auth: Some(auth.clone()),
+            auth: Some(Box::new(auth.clone())),
         }])
         .unwrap();
     let ws = store.load_workspace().unwrap();
@@ -401,6 +404,69 @@ fn group_auth_round_trips_and_survives_variable_edits() {
         ws.groups[0].variables[0].key, "k",
         "variables survive clearing auth"
     );
+}
+
+#[test]
+fn folder_scripts_round_trip_and_survive_other_edits() {
+    use rustman_core::domain::collection::CollectionAuth;
+    use rustman_core::domain::model::Scripts;
+    use rustman_core::domain::request::AuthType;
+
+    let mut store = store();
+    let sample = sample_collection();
+    store.apply(&added(&sample)).unwrap();
+    let ws = store.load_workspace().unwrap();
+    let group = ws.groups[0].clone();
+
+    let scripts = Scripts {
+        pre_request: "set_header(\"X-Folder\", \"1\")".into(),
+        post_response: "test(\"folder post\", true)".into(),
+        test: "test(\"folder test\", true)".into(),
+    };
+    store
+        .apply(&[Change::SetGroupScripts {
+            id: group.id.clone(),
+            scripts: scripts.clone(),
+        }])
+        .unwrap();
+    let ws = store.load_workspace().unwrap();
+    let stored = ws.groups.iter().find(|g| g.id == group.id).unwrap();
+    assert_eq!(stored.scripts, scripts);
+
+    store
+        .apply(&[
+            Change::SetGroupAuth {
+                id: group.id.clone(),
+                auth: Some(Box::new(CollectionAuth {
+                    auth_type: AuthType::Bearer,
+                    bearer_token: "token".into(),
+                    ..CollectionAuth::default()
+                })),
+            },
+            Change::SetGroupTags {
+                id: group.id.clone(),
+                tags: vec!["folder".into()],
+            },
+        ])
+        .unwrap();
+    let ws = store.load_workspace().unwrap();
+    let stored = ws.groups.iter().find(|g| g.id == group.id).unwrap();
+    assert_eq!(
+        stored.scripts, scripts,
+        "auth and tag edits keep the folder's scripts"
+    );
+    assert_eq!(stored.tags, ["folder"]);
+
+    store
+        .apply(&[Change::SetGroupScripts {
+            id: group.id.clone(),
+            scripts: Scripts::default(),
+        }])
+        .unwrap();
+    let ws = store.load_workspace().unwrap();
+    let stored = ws.groups.iter().find(|g| g.id == group.id).unwrap();
+    assert_eq!(stored.scripts, Scripts::default());
+    assert_eq!(stored.tags, ["folder"], "clearing scripts keeps tags");
 }
 
 #[test]

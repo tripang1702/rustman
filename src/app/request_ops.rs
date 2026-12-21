@@ -5,7 +5,7 @@ use rustman_core::domain::collection::CollectionSettings;
 use rustman_core::domain::group::folder_auth_chain;
 use rustman_core::domain::model::{resolve_auth_settings, Request};
 use rustman_core::run::{BodySize, Execution, Response, SendOptions, request_options};
-use rustman_core::script::prepare_with_collection_in;
+use rustman_core::script::{ScopedScripts, prepare_chain};
 use rustman_core::store::{Change, WorkspaceStore};
 
 use crate::{
@@ -132,16 +132,20 @@ pub(crate) fn send_request(state: &mut AppState) -> Task<Message> {
     }
     // The other scopes are read from the workspace before the scripts run;
     // the environment is the one the scripts may change, so it is layered
-    // separately through `prepare_with_collection_in`.
+    // separately through `prepare_chain`.
+    let script_chain = scripting::RequestScripts::load(state, &model);
+    let folders = script_chain.folder_scripts();
+    let chain = script_chain.chain(&folders, &[]);
     let scope = state.scope_for(&model, None);
     let env = state.environments.iter_mut().find(|e| e.is_active);
     let env_id = env.as_ref().map(|e| e.id.clone());
-    let collection_pre = collection
-        .as_ref()
-        .map(|s| s.scripts.pre_request.as_str())
-        .unwrap_or("");
-    let scripts = prepare_with_collection_in(&Engine, &global_script, collection_pre, &mut model, &scope, env);
+    let ScopedScripts {
+        outcome: scripts,
+        ..
+    } = prepare_chain(&Engine, &global_script, &chain, &mut model, &scope, env);
     scripting::save_env_changes(state, env_id.as_deref(), &scripts);
+    scripting::save_collection_changes(state, model.collection_id.as_str(), &scripts);
+    let runtime_vars = scripts.runtime_vars.clone();
     let tab = state.tabs.active_tab_mut();
     tab.set_script_logs(scripts.logs);
     tab.script_error.clone_from(&scripts.error);
@@ -151,7 +155,10 @@ pub(crate) fn send_request(state: &mut AppState) -> Task<Message> {
         return Task::none();
     }
     let active_env = state.active_env().cloned();
-    let scope = state.scope_for(&model, active_env.as_ref());
+    let mut scope = state.scope_for(&model, active_env.as_ref());
+    for (name, value) in &runtime_vars {
+        scope.set_runtime_var(name, value);
+    }
     let proxy = state.proxy_for_collection(Some(model.collection_id.as_str()));
     let client = match state.http_for(&proxy) {
         Ok(client) => client,
@@ -190,6 +197,7 @@ pub(crate) fn send_request(state: &mut AppState) -> Task<Message> {
                     tab_id,
                     env_id,
                     request: model,
+                    runtime_vars,
                     response: HttpResponse::from(Execution {
                         duration,
                         outcome: Ok(response),
@@ -216,6 +224,7 @@ pub(crate) fn send_request(state: &mut AppState) -> Task<Message> {
                     tab_id,
                     env_id,
                     request: model,
+                    runtime_vars,
                     response: HttpResponse::from(Execution {
                         duration,
                         outcome: Err(error),
@@ -483,6 +492,7 @@ mod tests {
                 ],
                 auth: None,
                 tags: Vec::new(),
+                scripts: Default::default(),
             },
             Group {
                 description: String::new(),
@@ -497,6 +507,7 @@ mod tests {
                 ],
                 auth: None,
                 tags: Vec::new(),
+                scripts: Default::default(),
             },
         ];
         state.environments = vec![
@@ -592,6 +603,7 @@ mod tests {
             variables: Vec::new(),
             auth: None,
             tags: Vec::new(),
+            scripts: Default::default(),
         };
         state.groups = vec![group("a", "b"), group("b", "a")];
         let placement = Placement { collection_id: "c".into(), group_id: Some("a".into()), sort_order: 0 };
@@ -789,8 +801,109 @@ mod tests {
             .collect();
         assert_eq!(
             results,
-            [("post", true), ("collection", true), ("request", true)]
+            [("post", true), ("request", true), ("collection", true)]
         );
+    }
+
+    #[test]
+    fn folder_scripts_flow_and_collection_variables_run_on_a_single_send() {
+        use crate::domain::collection::{
+            Collection, CollectionScripts, CollectionSettings, ScriptFlow,
+        };
+        use crate::domain::environment::EnvVariable;
+        use crate::domain::group::Group;
+        use crate::domain::model::Scripts;
+
+        let dir = TempDir::new("send-folder-scripts");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let (url, server) = serve_once(&b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"[..]);
+
+        let mut collection = Collection::new("Col".into());
+        collection.id = "col".into();
+        collection.variables = vec![EnvVariable::new("tenant".into(), "old".into())];
+        collection.settings = Some(Box::new(CollectionSettings {
+            scripts: CollectionScripts {
+                pre_request:
+                    "set_header(\"X-Collection-Pre\", \"1\")\nprint(\"collection pre\")"
+                        .into(),
+                post_response: "test(\"collection post\", true)".into(),
+            },
+            tests: "test(\"collection test\", true)".into(),
+            script_flow: ScriptFlow::Sequential,
+            ..CollectionSettings::default()
+        }));
+        state.collections = vec![collection];
+
+        let mut outer = Group::new("col".into(), true, "Outer".into(), 0);
+        outer.id = "outer".into();
+        outer.scripts = Scripts {
+            pre_request: "set_header(\"X-Outer-Pre\", \"1\")\nprint(\"outer pre\")".into(),
+            post_response: "test(\"outer post\", true)".into(),
+            test: "test(\"outer test\", true)".into(),
+        };
+        let mut inner = Group::new("outer".into(), false, "Inner".into(), 0);
+        inner.id = "inner".into();
+        inner.scripts = Scripts {
+            pre_request: "set_header(\"X-Inner-Pre\", \"1\")\nprint(\"inner pre\")\nset_collection_var(\"folder_var\", \"yes\")".into(),
+            post_response: "test(\"inner post\", true)\nset_collection_var(\"tenant\", \"from-post\")".into(),
+            test: "test(\"inner test\", env(\"tenant\") == \"from-post\")".into(),
+        };
+        state.groups = vec![outer, inner];
+
+        let tab = state.tabs.active_tab_mut();
+        tab.url = url;
+        tab.saved_as = Some(("col".into(), "req".into()));
+        tab.saved_group_id = Some("inner".into());
+        tab.pre_request_editor = make_code_editor("print(\"request pre\")", "txt");
+        tab.post_response_editor = make_code_editor("test(\"request post\", true)", "txt");
+        tab.test_editor = make_code_editor(
+            "test(\"request test\", env(\"tenant\") == \"from-post\" && env(\"folder_var\") == \"yes\")",
+            "txt",
+        );
+
+        let task = send_request(&mut state);
+        crate::app::settle(&mut state, task);
+
+        let tab = state.tabs.active_tab();
+        assert_eq!(tab.response.as_ref().and_then(|r| r.error.clone()), None);
+        let wire = server.join().unwrap().to_ascii_lowercase();
+        assert!(wire.contains("x-collection-pre: 1\r\n"), "{wire}");
+        assert!(wire.contains("x-outer-pre: 1\r\n"), "{wire}");
+        assert!(wire.contains("x-inner-pre: 1\r\n"), "{wire}");
+        assert_eq!(
+            tab.script_logs
+                .iter()
+                .map(|log| log.text.as_str())
+                .collect::<Vec<_>>(),
+            ["collection pre", "outer pre", "inner pre", "request pre"]
+        );
+        let results: Vec<_> = tab
+            .test_results
+            .iter()
+            .map(|t| (t.name.as_str(), t.passed))
+            .collect();
+        assert_eq!(
+            results,
+            [
+                ("collection post", true),
+                ("outer post", true),
+                ("inner post", true),
+                ("request post", true),
+                ("collection test", true),
+                ("outer test", true),
+                ("inner test", true),
+                ("request test", true),
+            ]
+        );
+        let value = |key: &str| {
+            state.collections[0]
+                .variables
+                .iter()
+                .find(|v| v.key == key)
+                .map(|v| v.value.as_str())
+        };
+        assert_eq!(value("tenant"), Some("from-post"));
+        assert_eq!(value("folder_var"), Some("yes"));
     }
 
     #[test]

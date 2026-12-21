@@ -14,8 +14,8 @@ use crate::domain::proxy::ResolvedProxy;
 use crate::domain::resolved::ResolvedRequest;
 use crate::domain::response::{HttpResponse, Redirect};
 use crate::script::{
-    CollectionResponseScripts, ScriptHost, ScriptsOutcome, prepare_with_collection_in,
-    run_tests_with_collection_in, with_env,
+    ScopedScripts, ScriptChain, ScriptHost, ScriptsOutcome, prepare_chain, run_response_chain,
+    with_env,
 };
 use crate::vars::VariableScope;
 
@@ -250,7 +250,7 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
     /// [`Runner::run_in`] with the collection's scripts: its pre-request
     /// script runs after the global pre-request script and before the
     /// request's own, and its post-response script and tests run after the
-    /// global test script and before the request's own test script.
+    /// global test script, ordered by the chain's flow and folders.
     pub async fn run_with_collection_in(
         &self,
         host: &impl ScriptHost,
@@ -260,16 +260,19 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
         scope: &VariableScope,
         mut env: Option<&mut AppEnvironment>,
     ) -> Run {
-        let pre_request = prepare_with_collection_in(
+        let ScopedScripts {
+            outcome: pre_request,
+            scope,
+        } = prepare_chain(
             host,
             &global.pre_request,
-            collection.pre_request,
+            &collection.chain,
             &mut request,
             scope,
             env.as_deref_mut(),
         );
         let (url, accepts_events) = {
-            let sent = request.resolve_in(&with_env(scope, env.as_deref()));
+            let sent = request.resolve_in(&with_env(&scope, env.as_deref()));
             (sent.full_url(), sent.headers.accepts_event_stream())
         };
         if pre_request.error.is_some() {
@@ -279,7 +282,17 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
                 pre_request,
                 response: None,
                 tests: ScriptsOutcome::default(),
-                skipped: false,
+                skipped: None,
+            };
+        }
+        if pre_request.skip_request {
+            return Run {
+                request,
+                url,
+                pre_request,
+                response: None,
+                tests: ScriptsOutcome::default(),
+                skipped: Some(SkipReason::Script),
             };
         }
         if accepts_events {
@@ -289,34 +302,32 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
                 pre_request,
                 response: None,
                 tests: ScriptsOutcome::default(),
-                skipped: true,
+                skipped: Some(SkipReason::EventStream),
             };
         }
         let mut options = self.options_for(&request);
         if let Some(proxy) = collection.proxy {
             options.proxy = proxy.clone();
         }
-        let sent = request.resolve_in(&with_env(scope, env.as_deref()));
+        let sent = request.resolve_in(&with_env(&scope, env.as_deref()));
         let response = HttpResponse::from(self.execute_with(sent, options).await);
-        let tests = run_tests_with_collection_in(
+        let tests = run_response_chain(
             host,
             &global.test,
-            CollectionResponseScripts {
-                post_response: collection.post_response,
-                tests: collection.tests,
-            },
+            &collection.chain,
             &request,
             &response,
-            scope,
+            &scope,
             env,
-        );
+        )
+        .outcome;
         Run {
             request,
             url,
             pre_request,
             response: Some(response),
             tests,
-            skipped: false,
+            skipped: None,
         }
     }
 }
@@ -325,10 +336,27 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
 /// resolves to when the collection overrides the app-wide setting.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CollectionScripts<'a> {
-    pub pre_request: &'a str,
-    pub post_response: &'a str,
-    pub tests: &'a str,
+    pub chain: ScriptChain<'a>,
     pub proxy: Option<&'a ResolvedProxy>,
+}
+
+/// Why a collection run didn't send a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkipReason {
+    /// The request accepts `text/event-stream`, so it was skipped instead of
+    /// sent: an SSE response stays open and has no end to wait for.
+    EventStream,
+    /// A pre-request script called `skip_request()`.
+    Script,
+}
+
+impl SkipReason {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::EventStream => "SSE",
+            Self::Script => "script",
+        }
+    }
 }
 
 /// A request run with its scripts.
@@ -343,9 +371,8 @@ pub struct Run {
     /// `None` when a pre-request script failed, so nothing was sent.
     pub response: Option<HttpResponse>,
     pub tests: ScriptsOutcome,
-    /// The request accepts `text/event-stream`, so it was skipped instead of
-    /// sent: an SSE response stays open and has no end to wait for.
-    pub skipped: bool,
+    /// Why the request was skipped instead of sent, if it was.
+    pub skipped: Option<SkipReason>,
 }
 
 impl From<Execution> for HttpResponse {
@@ -810,7 +837,7 @@ mod tests {
 
         assert!(runner.transport.sent.borrow().is_empty());
         assert!(run.response.is_none());
-        assert!(!run.skipped);
+        assert_eq!(run.skipped, None);
         assert_eq!(
             run.pre_request.error.as_deref(),
             Some("Pre-request script error: line 1: boom")
@@ -843,7 +870,7 @@ mod tests {
 
         let run = block_on(runner.run(&host, &Scripts::default(), request, None));
 
-        assert!(run.skipped);
+        assert_eq!(run.skipped, Some(SkipReason::EventStream));
         assert!(run.response.is_none());
         assert!(
             run.tests.tests.is_empty(),
@@ -865,7 +892,7 @@ mod tests {
 
         let run = block_on(runner.run(&host, &Scripts::default(), request, None));
 
-        assert!(run.skipped);
+        assert_eq!(run.skipped, Some(SkipReason::EventStream));
         assert!(runner.transport.sent.borrow().is_empty());
         assert!(run.pre_request.header_edits.iter().any(|edit| matches!(
             edit,
@@ -888,7 +915,7 @@ mod tests {
 
         let run = block_on(runner.run(&FakeHost::default(), &Scripts::default(), request, None));
 
-        assert!(!run.skipped);
+        assert_eq!(run.skipped, None);
         assert!(run.response.is_some());
         assert_eq!(*runner.transport.sent.borrow(), ["https://x.io/a"]);
     }

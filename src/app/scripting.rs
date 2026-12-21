@@ -3,7 +3,11 @@
 
 pub(crate) use rustman_script::Engine;
 
-use rustman_core::script::ScriptsOutcome;
+use std::collections::{BTreeMap, HashSet};
+
+use rustman_core::domain::collection::{Collection, ScriptFlow};
+use rustman_core::domain::model::{Request, Scripts};
+use rustman_core::script::{FolderScripts, ScriptChain, ScriptsOutcome};
 use rustman_core::store::Change;
 
 use super::AppState;
@@ -18,16 +22,157 @@ pub(crate) fn save_env_changes(state: &AppState, env_id: Option<&str>, outcome: 
     }
 }
 
+/// Writes `writes` into `collection`'s variables, updating an enabled row or
+/// appending a new enabled one. Returns whether anything changed.
+pub(crate) fn apply_collection_vars(
+    collection: &mut Collection,
+    writes: &BTreeMap<String, String>,
+) -> bool {
+    let mut changed = false;
+    for (name, value) in writes {
+        if let Some(row) = collection
+            .variables
+            .iter_mut()
+            .find(|v| v.enabled && v.key.trim() == name)
+        {
+            if row.value != *value {
+                row.value = value.clone();
+                changed = true;
+            }
+        } else {
+            collection
+                .variables
+                .push(crate::domain::environment::EnvVariable::new(
+                    name.clone(),
+                    value.clone(),
+                ));
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Persists collection-variable writes made by scripts on a single send.
+pub(crate) fn save_collection_changes(
+    state: &mut AppState,
+    collection_id: &str,
+    outcome: &ScriptsOutcome,
+) {
+    if outcome.collection_vars.is_empty() {
+        return;
+    }
+    let mut changes = Vec::new();
+    if let Some(collection) = state
+        .collections
+        .iter_mut()
+        .find(|c| c.id == collection_id)
+        && apply_collection_vars(collection, &outcome.collection_vars)
+    {
+        changes.push(Change::SetCollectionVariables {
+            id: collection.id.clone(),
+            variables: collection.variables.clone(),
+        });
+    }
+    if !changes.is_empty() {
+        state.write(changes);
+    }
+}
+
+/// The collection and folder script text a request runs around it, cloned
+/// out of app state so the request can be sent without holding borrows.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RequestScripts {
+    pub flow: ScriptFlow,
+    pub collection_pre_request: String,
+    pub collection_post_response: String,
+    pub collection_tests: String,
+    /// Folders from outermost to innermost.
+    pub folders: Vec<Scripts>,
+}
+
+impl RequestScripts {
+    pub(crate) fn load(state: &AppState, request: &Request) -> Self {
+        let mut out = Self::default();
+        if let Some(collection) = state
+            .collections
+            .iter()
+            .find(|c| c.id.as_str() == request.collection_id.as_str())
+        {
+            let settings = collection.settings_or_default();
+            out.flow = settings.script_flow;
+            out.collection_pre_request = settings.scripts.pre_request;
+            out.collection_post_response = settings.scripts.post_response;
+            out.collection_tests = settings.tests;
+        }
+        let mut chain: Vec<&crate::domain::group::Group> = Vec::new();
+        let mut current = request
+            .group_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned());
+        let mut seen = HashSet::new();
+        while let Some(id) = current {
+            if !seen.insert(id.clone()) {
+                break;
+            }
+            let Some(group) = state.groups.iter().find(|g| g.id == id) else {
+                break;
+            };
+            chain.push(group);
+            current = (!group.parent_is_collection).then(|| group.parent_id.clone());
+        }
+        out.folders = chain
+            .into_iter()
+            .rev()
+            .map(|group| group.scripts.clone())
+            .collect();
+        out
+    }
+
+    pub(crate) fn folder_scripts(&self) -> Vec<FolderScripts<'_>> {
+        self.folders
+            .iter()
+            .map(|scripts| FolderScripts {
+                pre_request: &scripts.pre_request,
+                post_response: &scripts.post_response,
+                tests: &scripts.test,
+            })
+            .collect()
+    }
+
+    pub(crate) fn chain<'a>(
+        &'a self,
+        folders: &'a [FolderScripts<'a>],
+        iteration_data: &'a [(String, String)],
+    ) -> ScriptChain<'a> {
+        ScriptChain {
+            flow: self.flow,
+            collection_pre_request: &self.collection_pre_request,
+            collection_post_response: &self.collection_post_response,
+            collection_tests: &self.collection_tests,
+            folders,
+            iteration_data,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap};
 
+    use rustman_core::domain::collection::{
+        Collection, CollectionScripts, CollectionSettings, SavedRequest, ScriptFlow,
+    };
+    use rustman_core::domain::environment::EnvVariable;
+    use rustman_core::domain::group::Group;
+    use rustman_core::domain::model::{Request, Scripts};
     use rustman_core::script::ScriptInput;
 
+    use super::{RequestScripts, apply_collection_vars};
     use crate::domain::environment::AppEnvironment;
     use crate::domain::request::KeyValue;
     use crate::domain::response::HttpResponse;
     use crate::state::tabs::RequestTabState;
+    use crate::test_support::TempDir;
 
     fn pre_request_host_input(tab: &RequestTabState, env: Option<&AppEnvironment>) -> ScriptInput {
         ScriptInput::pre_request(&tab.to_request(), env)
@@ -58,6 +203,88 @@ mod tests {
             value: value.into(),
             enabled,
         }
+    }
+
+    #[test]
+    fn apply_collection_vars_updates_enabled_rows_and_appends_missing_ones() {
+        let mut collection = Collection::new("Col".into());
+        let mut disabled = EnvVariable::new("tenant".into(), "disabled".into());
+        disabled.enabled = false;
+        collection.variables = vec![
+            EnvVariable::new("tenant".into(), "old".into()),
+            disabled,
+            EnvVariable::new("same".into(), "keep".into()),
+        ];
+
+        let writes = BTreeMap::from([
+            ("tenant".to_owned(), "new".to_owned()),
+            ("fresh".to_owned(), "1".to_owned()),
+            ("same".to_owned(), "keep".to_owned()),
+        ]);
+        assert!(apply_collection_vars(&mut collection, &writes));
+        assert_eq!(collection.variables[0].value, "new");
+        assert!(!collection.variables[1].enabled);
+        assert_eq!(collection.variables[2].value, "keep");
+        let fresh = collection.variables.last().unwrap();
+        assert_eq!((fresh.key.as_str(), fresh.value.as_str()), ("fresh", "1"));
+        assert!(fresh.enabled);
+        assert!(
+            !apply_collection_vars(&mut collection, &writes),
+            "writing the same values again reports no change"
+        );
+    }
+
+    #[test]
+    fn request_scripts_load_collection_flow_and_folders_outermost_first() {
+        let dir = TempDir::new("request-scripts-load");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let mut collection = Collection::new("Col".into());
+        collection.id = "col".into();
+        collection.settings = Some(Box::new(CollectionSettings {
+            scripts: CollectionScripts {
+                pre_request: "collection pre".into(),
+                ..CollectionScripts::default()
+            },
+            script_flow: ScriptFlow::Sequential,
+            ..CollectionSettings::default()
+        }));
+        state.collections = vec![collection];
+
+        let mut outer = Group::new("col".into(), true, "Outer".into(), 0);
+        outer.id = "outer".into();
+        outer.scripts = Scripts {
+            pre_request: "outer pre".into(),
+            ..Scripts::default()
+        };
+        let mut inner = Group::new("outer".into(), false, "Inner".into(), 0);
+        inner.id = "inner".into();
+        inner.scripts = Scripts {
+            pre_request: "inner pre".into(),
+            post_response: "inner post".into(),
+            test: "inner test".into(),
+        };
+        state.groups = vec![inner, outer];
+
+        let mut request: Request = SavedRequest::new_in("col".into(), "Req".into()).into();
+        request.group_id = Some("inner".into());
+        let scripts = RequestScripts::load(&state, &request);
+        assert_eq!(scripts.flow, ScriptFlow::Sequential);
+        assert_eq!(scripts.collection_pre_request, "collection pre");
+        assert_eq!(
+            scripts
+                .folders
+                .iter()
+                .map(|s| s.pre_request.as_str())
+                .collect::<Vec<_>>(),
+            ["outer pre", "inner pre"]
+        );
+        let folders = scripts.folder_scripts();
+        assert_eq!(folders.len(), 2);
+        assert_eq!(folders[1].post_response, "inner post");
+        assert_eq!(folders[1].tests, "inner test");
+
+        let root: Request = SavedRequest::new_in("col".into(), "Root".into()).into();
+        assert!(RequestScripts::load(&state, &root).folders.is_empty());
     }
 
     #[test]

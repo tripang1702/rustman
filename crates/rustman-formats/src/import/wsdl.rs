@@ -107,6 +107,7 @@ pub fn import(input: &str) -> Result<ImportOutcome, String> {
             variables: Vec::new(),
             auth: None,
             tags: Vec::new(),
+            scripts: Default::default(),
         });
     } else {
         for (index, service) in services.iter().enumerate() {
@@ -184,6 +185,7 @@ pub fn import(input: &str) -> Result<ImportOutcome, String> {
                 variables: Vec::new(),
                 auth: None,
                 tags: Vec::new(),
+                scripts: Default::default(),
             });
         }
     }

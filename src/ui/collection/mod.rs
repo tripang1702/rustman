@@ -8,12 +8,12 @@ mod settings;
 use std::rc::Rc;
 
 use iced::widget::{
-    Space, checkbox, column, container, row, text, text_editor, text_input,
+    Space, checkbox, column, container, pick_list, row, text, text_editor, text_input,
 };
 use iced::{Alignment, Background, Border, Element, Length, Padding};
 
 use crate::app::AppState;
-use crate::domain::collection::Collection;
+use crate::domain::collection::{Collection, ScriptFlow};
 use crate::message::{CollectionMsg, Message};
 use crate::state::collection_page::{
     CollectionPageState, CollectionTab, CollectionVarsPart,
@@ -25,6 +25,7 @@ use crate::ui::components::tab_bar::{Tab, TabBar};
 use crate::ui::components::vars_table::{VarActions, variables_table};
 use crate::ui::components::{field, scroll, tooltip};
 use crate::ui::icons;
+use crate::ui::styles;
 use crate::ui::theme::{
     CONTROL_MD, HAIRLINE, ICON_MD, LINE_LG, MONO, RADIUS_SM, SPACE_2XL, SPACE_LG, SPACE_MD,
     SPACE_XL, SPACE_XS, TAB_STRIP_HEIGHT, TEXT_CAPTION, TEXT_LG, TEXT_MD, TEXT_SM, Tokens,
@@ -512,11 +513,42 @@ fn editor_section<'a>(
 }
 
 fn script<'a>(page: &'a CollectionPageState, t: &'a Tokens) -> Element<'a, Message> {
+    let flow_hint = match page.draft.script_flow {
+        ScriptFlow::Sandwich => {
+            "Collection pre, then folder and request pre; request post and tests, then folder and collection post and tests."
+        }
+        ScriptFlow::Sequential => {
+            "Collection, then folders, then the request for pre-request, post-response and test scripts separately."
+        }
+    };
+    let flow = row![
+        column![
+            text("Script flow")
+                .size(TEXT_MD)
+                .font(UI_FONT_MEDIUM)
+                .color(t.text),
+            text(flow_hint).size(TEXT_SM).color(t.text_muted),
+        ]
+        .spacing(SPACE_XS)
+        .width(Length::Fill),
+        pick_list(
+            ScriptFlow::ALL,
+            Some(page.draft.script_flow),
+            |flow| Message::Collection(CollectionMsg::ScriptFlowChanged(flow)),
+        )
+        .text_size(TEXT_SM)
+        .padding([5, 10])
+        .style(styles::pick_list)
+        .width(160),
+    ]
+    .spacing(SPACE_MD)
+    .align_y(Alignment::Center);
     let content = column![
+        flow,
         editor_section(
             t,
             "Pre Request",
-            "Runs before every request in this collection, after global scripts and before the request's own pre-request script.",
+            "Runs before every request in this collection, after global scripts and before folder and request pre-request scripts.",
             editor(t, &page.pre_request_editor, |action| {
                 Message::Collection(CollectionMsg::PreRequestEdited(action))
             }),
@@ -524,7 +556,7 @@ fn script<'a>(page: &'a CollectionPageState, t: &'a Tokens) -> Element<'a, Messa
         editor_section(
             t,
             "Post Response",
-            "Runs after every response in this collection, before collection tests and the request's test script.",
+            "Runs after every response in this collection, ordered by the script flow relative to folder and request post-response scripts.",
             editor(t, &page.post_response_editor, |action| {
                 Message::Collection(CollectionMsg::PostResponseEdited(action))
             }),
@@ -540,7 +572,7 @@ fn tests<'a>(page: &'a CollectionPageState, t: &'a Tokens) -> Element<'a, Messag
     let content = column![editor_section(
         t,
         "Collection tests",
-        "Runs after every response in this collection, alongside global and request tests. Use test(name, condition).",
+        "Runs after every response in this collection, ordered by the script flow alongside folder and request tests. Use test(name, condition).",
         editor(t, &page.tests_editor, |action| {
             Message::Collection(CollectionMsg::TestsEdited(action))
         }),

@@ -35,6 +35,13 @@ fn open(state: &mut AppState, id: String) {
             id,
             auth,
             tags: group.tags.join(", "),
+            pre_request_editor: iced::widget::text_editor::Content::with_text(
+                &group.scripts.pre_request,
+            ),
+            post_response_editor: iced::widget::text_editor::Content::with_text(
+                &group.scripts.post_response,
+            ),
+            tests_editor: iced::widget::text_editor::Content::with_text(&group.scripts.test),
         });
     }
 }
@@ -173,6 +180,27 @@ fn dialog(state: &mut AppState, msg: FolderAuthDialogMsg) -> Task<Message> {
                     crate::app::oauth2::apply_aws_v4_field(&mut dialog.auth, field, v);
                 }
                 FolderAuthDialogMsg::TagsChanged(v) => dialog.tags = v,
+                FolderAuthDialogMsg::PreRequestEdited(action) => {
+                    if !action.is_edit() {
+                        dialog.pre_request_editor.perform(action);
+                        return Task::none();
+                    }
+                    dialog.pre_request_editor.perform(action);
+                }
+                FolderAuthDialogMsg::PostResponseEdited(action) => {
+                    if !action.is_edit() {
+                        dialog.post_response_editor.perform(action);
+                        return Task::none();
+                    }
+                    dialog.post_response_editor.perform(action);
+                }
+                FolderAuthDialogMsg::TestsEdited(action) => {
+                    if !action.is_edit() {
+                        dialog.tests_editor.perform(action);
+                        return Task::none();
+                    }
+                    dialog.tests_editor.perform(action);
+                }
                 FolderAuthDialogMsg::OAuth2FetchToken
                 | FolderAuthDialogMsg::OAuth2ClearCache
                 | FolderAuthDialogMsg::Closed => {}
@@ -190,18 +218,28 @@ pub(crate) fn persist(state: &mut AppState) {
     let Some(dialog) = &state.sidebar.folder_auth_dialog else { return };
     let stored = (dialog.auth.auth_type != AuthType::Inherit).then(|| dialog.auth.clone());
     let tags = rustman_core::runner::parse_tag_list(&dialog.tags);
+    let scripts = rustman_core::domain::model::Scripts {
+        pre_request: dialog.pre_request_editor.text(),
+        post_response: dialog.post_response_editor.text(),
+        test: dialog.tests_editor.text(),
+    };
     if let Some(group) = state.groups.iter_mut().find(|g| g.id == dialog.id) {
         group.auth = stored.clone();
         group.tags = tags.clone();
+        group.scripts = scripts.clone();
     }
     state.write(vec![
         Change::SetGroupAuth {
             id: dialog.id.clone(),
-            auth: stored,
+            auth: stored.map(Box::new),
         },
         Change::SetGroupTags {
             id: dialog.id.clone(),
             tags,
+        },
+        Change::SetGroupScripts {
+            id: dialog.id.clone(),
+            scripts,
         },
     ]);
 }
@@ -224,7 +262,7 @@ mod tests {
         state.collections.push(collection);
         let group = Group::new(collection_id.clone(), true, "Folder".into(), 0);
         let group_id = group.id.clone();
-        state.write(vec![Change::AddGroup(group.clone())]);
+        state.write(vec![Change::AddGroup(Box::new(group.clone()))]);
         state.groups.push(group);
         (dir, state, collection_id, group_id)
     }
@@ -234,6 +272,37 @@ mod tests {
             state,
             Message::Sidebar(SidebarMsg::FolderAuthDialog(msg)),
         );
+    }
+
+    #[test]
+    fn folder_scripts_are_saved_with_the_dialog() {
+        use rustman_core::domain::model::Scripts;
+
+        let (dir, mut state, _collection_id, group_id) = setup("folder-scripts");
+        let _ = crate::app::update::update(
+            &mut state,
+            Message::Sidebar(SidebarMsg::FolderAuthOpened(group_id.clone())),
+        );
+        let dialog = state.sidebar.folder_auth_dialog.as_mut().unwrap();
+        dialog.pre_request_editor =
+            iced::widget::text_editor::Content::with_text("set_header(\"X-Folder\", \"1\")");
+        dialog.post_response_editor =
+            iced::widget::text_editor::Content::with_text("test(\"folder post\", true)");
+        dialog.tests_editor =
+            iced::widget::text_editor::Content::with_text("test(\"folder test\", true)");
+        send(&mut state, FolderAuthDialogMsg::TagsChanged("smoke".into()));
+
+        let expected = Scripts {
+            pre_request: "set_header(\"X-Folder\", \"1\")".into(),
+            post_response: "test(\"folder post\", true)".into(),
+            test: "test(\"folder test\", true)".into(),
+        };
+        assert_eq!(state.groups[0].scripts, expected);
+        assert_eq!(state.groups[0].tags, ["smoke"]);
+        drop(state);
+        let reloaded = crate::app::boot::load(dir.path().to_path_buf());
+        assert_eq!(reloaded.groups[0].scripts, expected);
+        assert_eq!(reloaded.groups[0].tags, ["smoke"]);
     }
 
     #[test]

@@ -31,6 +31,7 @@ impl ScriptHost for Engine {
             method: input.method,
             request_name: input.request_name,
             tags: input.tags,
+            iteration_data: input.iteration_data,
             response: input.response.map(|r| ResponseInput {
                 status: r.status,
                 status_text: r.status_text,
@@ -67,6 +68,13 @@ fn effect(effect: rustman_engine::Effect) -> Effect {
         rustman_engine::Effect::SetBody(body) => Effect::SetBody(body),
         rustman_engine::Effect::SetUrl(url) => Effect::SetUrl(url),
         rustman_engine::Effect::SetMethod(method) => Effect::SetMethod(method),
+        rustman_engine::Effect::SetRuntimeVar(name, value) => Effect::SetRuntimeVar { name, value },
+        rustman_engine::Effect::SetCollectionVar(name, value) => {
+            Effect::SetCollectionVar { name, value }
+        }
+        rustman_engine::Effect::SetNextRequest(name) => Effect::SetNextRequest(name),
+        rustman_engine::Effect::SkipRequest => Effect::SkipRequest,
+        rustman_engine::Effect::StopExecution => Effect::StopExecution,
         rustman_engine::Effect::Test { name, passed } => Effect::Test { name, passed },
         rustman_engine::Effect::Log(text) => Effect::Log(text),
     }

@@ -62,6 +62,63 @@ pub struct CollectionSettings {
     /// directory or the app's data directory.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub env_file: String,
+    /// Order in which collection, folder and request scripts run.
+    #[serde(default, skip_serializing_if = "is_default_script_flow")]
+    pub script_flow: ScriptFlow,
+}
+
+/// How collection, folder and request scripts are ordered around a request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScriptFlow {
+    /// Collection/folder/request pre scripts; request/folder/collection post
+    /// scripts; then request/folder/collection tests.
+    #[default]
+    Sandwich,
+    /// Collection/folder/request order for each phase separately.
+    Sequential,
+}
+
+impl ScriptFlow {
+    pub const ALL: [Self; 2] = [Self::Sandwich, Self::Sequential];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Sandwich => "Sandwich",
+            Self::Sequential => "Sequential",
+        }
+    }
+
+    /// The value stored in OpenCollection's `extensions.bruno.scripts.flow`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sandwich => "sandwich",
+            Self::Sequential => "sequential",
+        }
+    }
+}
+
+impl std::fmt::Display for ScriptFlow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+impl std::str::FromStr for ScriptFlow {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "sandwich" => Ok(Self::Sandwich),
+            "sequential" => Ok(Self::Sequential),
+            _ => Err(()),
+        }
+    }
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_default_script_flow(flow: &ScriptFlow) -> bool {
+    *flow == ScriptFlow::default()
 }
 
 /// Adds the enabled headers from `collection` that `headers` doesn't already
@@ -101,6 +158,7 @@ impl CollectionSettings {
             && self.client_certificates.is_empty()
             && self.request_settings == CollectionRequestSettings::default()
             && self.env_file.trim().is_empty()
+            && self.script_flow == ScriptFlow::default()
     }
 }
 

@@ -286,6 +286,9 @@ pub struct FolderAuthDialog {
     pub auth: CollectionAuth,
     /// Runner tags as typed, comma-separated.
     pub tags: String,
+    pub pre_request_editor: iced::widget::text_editor::Content,
+    pub post_response_editor: iced::widget::text_editor::Content,
+    pub tests_editor: iced::widget::text_editor::Content,
 }
 
 /// An open variables editor for a collection, folder or the workspace.

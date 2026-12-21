@@ -48,6 +48,13 @@ items:
       variables:
         - name: folderVar
           value: hello
+      scripts:
+        - type: before-request
+          code: console.log('folder before')
+        - type: after-response
+          code: console.log('folder after')
+        - type: tests
+          code: expect(res.status).to.equal(200)
     items:
       - info:
           name: List products
@@ -159,3 +166,7 @@ items:
       body:
         query: "query Search($q: String!) { search(q: $q) { id name } }"
         variables: '{"q": "keyboard"}'
+extensions:
+  bruno:
+    scripts:
+      flow: sequential

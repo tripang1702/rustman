@@ -306,6 +306,7 @@ fn scoped_workspace(dir: &TempDir, host: &str) {
         ],
         auth: None,
         tags: Vec::new(),
+        scripts: Default::default(),
     };
     let env = |id: &str, name: &str, vars: Vec<EnvVariable>, parent: Option<&str>| AppEnvironment {
         id: id.into(),
@@ -317,7 +318,7 @@ fn scoped_workspace(dir: &TempDir, host: &str) {
     };
     let changes = vec![
         Change::PutCollection(collection),
-        Change::AddGroup(folder),
+        Change::AddGroup(Box::new(folder)),
         Change::PutRequest(Box::new(scoped)),
         Change::PutEnvironment(env(
             "env-parent",
@@ -942,7 +943,7 @@ fn inherited_auth_resolves_folder_first_then_collection() {
         .unwrap()
         .apply(&[
             Change::PutCollection(collection),
-            Change::AddGroup(folder),
+            Change::AddGroup(Box::new(folder)),
             Change::PutRequest(Box::new(in_folder)),
             Change::PutRequest(Box::new(at_root)),
         ])
@@ -1295,6 +1296,7 @@ fn tags_filter_inherited_collection_folder_and_request_tags() {
         variables: Vec::new(),
         auth: None,
         tags: vec!["regression".into()],
+        scripts: Default::default(),
     };
     let file = write_collection(
         &dir,
@@ -1929,6 +1931,159 @@ fn a_collection_s_pre_and_post_request_scripts_run() {
             .any(|t| t["name"] == "status is 200" && t["passed"] == true),
         "{tests:?}"
     );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn folder_scripts_flow_and_runner_control_work_in_a_cli_run() {
+    use rustman_core::domain::collection::{CollectionScripts, ScriptFlow};
+    use rustman_core::domain::model::Scripts;
+
+    let dir = TempDir::new("cli-folder-scripts");
+    let (base, server) = serve();
+    let (mut collection, _) = collection();
+    collection.variables = vec![EnvVariable::new("tenant".into(), "old".into())];
+    collection.settings = Some(Box::new(CollectionSettings {
+        scripts: CollectionScripts {
+            pre_request: "set_header(\"X-Collection-Pre\", \"1\")".into(),
+            ..CollectionScripts::default()
+        },
+        tests: "test(\"collection test\", true)".into(),
+        script_flow: ScriptFlow::Sequential,
+        ..CollectionSettings::default()
+    }));
+
+    let mut skip = request(&collection, "Skip Me", "/skip", 0);
+    skip.pre_request_script = "skip_request()".into();
+    let mut jump = request(&collection, "Jump", "/jump", 1);
+    jump.test_script =
+        "set_collection_var(\"tenant\", \"changed\")\nset_next_request(\"Last\")".into();
+    let never = request(&collection, "Never", "/never", 2);
+    let mut last = request(&collection, "Last", "/last", 3);
+    last.group_id = Some("grp".into());
+    last.test_script = "test(\"request sees folder\", env(\"tenant\") == \"changed\")".into();
+
+    let mut folder = Group::new(collection.id.clone(), true, "Folder".into(), 0);
+    folder.id = "grp".into();
+    folder.scripts = Scripts {
+        pre_request: "set_header(\"X-Folder\", \"yes\")".into(),
+        post_response: "test(\"folder post\", true)".into(),
+        test: "test(\"folder test\", env(\"tenant\") == \"changed\")".into(),
+    };
+    let file = write_collection(
+        &dir,
+        "scripted.json",
+        &ImportedCollection::from_parts(collection, &[folder], &[skip, jump, never, last]),
+    );
+
+    let output = cli(&["run", &file, "--json", "--var", &format!("base={base}")]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let wire = heads(&server);
+    assert_eq!(wire.len(), 2, "{wire:?}");
+    assert!(wire[0].starts_with("GET /jump "), "{}", wire[0]);
+    assert!(wire[1].starts_with("GET /last "), "{}", wire[1]);
+    assert!(
+        wire[1].to_ascii_lowercase().contains("x-folder: yes"),
+        "{}",
+        wire[1]
+    );
+    assert!(
+        wire.iter()
+            .all(|h| h.to_ascii_lowercase().contains("x-collection-pre: 1")),
+        "{wire:?}"
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        (
+            report["total"].as_u64(),
+            report["skipped"].as_u64(),
+            report["failed"].as_u64()
+        ),
+        (Some(3), Some(1), Some(0))
+    );
+    let requests = report["requests"].as_array().unwrap();
+    let names: Vec<&str> = requests
+        .iter()
+        .map(|r| r["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Skip Me", "Jump", "Last"]);
+    assert_eq!(requests[0]["skipped"], true);
+    assert_eq!(requests[0]["skip_reason"], "script");
+    assert!(requests[1].get("skip_reason").is_none());
+    let tests: Vec<(&str, bool)> = requests[2]["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["name"].as_str().unwrap(), t["passed"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(
+        tests,
+        [
+            ("folder post", true),
+            ("collection test", true),
+            ("folder test", true),
+            ("request sees folder", true),
+        ],
+        "sequential flow orders collection, folder and request scripts per phase"
+    );
+
+    let output = cli(&[
+        "run",
+        &file,
+        "--request",
+        "Skip Me",
+        "--var",
+        &format!("base={base}"),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        heads(&server).is_empty(),
+        "a script-skipped request is never sent"
+    );
+    let printed = stdout(&output);
+    assert!(printed.contains("skipped (script)"), "{printed}");
+    assert!(
+        printed.ends_with("1 request, 1 skipped, 0 failed\n"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn iteration_data_is_available_to_cli_scripts() {
+    let dir = TempDir::new("cli-script-iteration-data");
+    let (base, server) = serve();
+    let (collection, _) = collection();
+    let mut item = request(&collection, "Row", "/rows/{{id}}", 0);
+    item.test_script = "test(\"row data\", iteration_data().id == \"7\")".into();
+    let file = write_collection(
+        &dir,
+        "rows.json",
+        &ImportedCollection {
+            collection,
+            requests: vec![item],
+            groups: Vec::new(),
+        },
+    );
+    let csv = dir.path().join("rows.csv");
+    std::fs::write(&csv, "id\n7\n").unwrap();
+
+    let output = cli(&[
+        "run",
+        &file,
+        "--csv-file-path",
+        &csv.to_string_lossy(),
+        "--json",
+        "--var",
+        &format!("base={base}"),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let wire = heads(&server);
+    assert_eq!(wire.len(), 1);
+    assert!(wire[0].starts_with("GET /rows/7 "), "{}", wire[0]);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let tests = report["requests"][0]["tests"].as_array().unwrap();
+    assert_eq!(tests[0]["name"], "row data", "{tests:?}");
+    assert_eq!(tests[0]["passed"], true, "{tests:?}");
 }
 
 #[test]

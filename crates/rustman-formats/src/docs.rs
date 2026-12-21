@@ -765,6 +765,7 @@ mod tests {
             variables: Vec::new(),
             auth: None,
             tags: Vec::new(),
+            scripts: Default::default(),
         };
         let mut form_req = SavedRequest::new_in_group(
             collection.id.clone(),

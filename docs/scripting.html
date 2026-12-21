@@ -263,22 +263,40 @@
     <h2 id="when">When scripts run</h2>
     <p>
       Every HTTP request has a pre-request script, a post-response script and a test script in its
-      <strong>Scripts</strong> tab. A collection's settings hold the same three scripts for every
-      request in the collection, and <strong>Settings → General → Global scripts</strong> holds a
-      pre-request and a test script that run for every request. Scripts don't run for WebSocket
-      connections. One send goes like this:
+      <strong>Scripts</strong> tab. Folders have the same three scripts in <strong>Folder
+      settings</strong>, a collection's <strong>Script</strong> tab holds the same three for every
+      request in the collection plus its <strong>Script flow</strong>, and <strong>Settings →
+      General → Global scripts</strong> holds a pre-request and a test script that run for every
+      request. Scripts don't run for WebSocket connections. One send goes like this:
     </p>
     <ul>
-      <li>Before sending: the global pre-request script, then the collection's pre-request script, then the request's own pre-request script.</li>
-      <li>The request's <code>{{variables}}</code> are filled in, so a value <code>set_env</code>, <code>set_url</code> or <code>set_body</code> just wrote is the one that is sent.</li>
-      <li>When the response arrives (or the send fails): the global test script, then the collection's post-response script, then the request's post-response script, then the collection's test script, then the request's own test script.</li>
+      <li>Before sending: the global pre-request script, then the collection's pre-request script,
+        then folder pre-request scripts from the outermost folder to the innermost, then the
+        request's own pre-request script. Pre-request order is the same in both flows.</li>
+      <li>The request's <code>{{variables}}</code> are filled in, so a value <code>set_env</code>,
+        <code>set_var</code>, <code>set_collection_var</code>, <code>set_url</code> or
+        <code>set_body</code> just wrote is the one that is sent.</li>
+      <li>When the response arrives (or the send fails), the global test script runs first. Then
+        the rest of the chain follows the collection's <strong>Script flow</strong>:
+        <ul>
+          <li><strong>Sandwich</strong> (the default): the request's post-response script, then
+            folder post-response scripts from innermost to outermost, then the collection's
+            post-response script; then the request's test script, folder test scripts from
+            innermost to outermost, and the collection's test script.</li>
+          <li><strong>Sequential</strong>: the collection's post-response script, folder
+            post-response scripts from outermost to innermost, then the request's post-response
+            script; then the collection's test script, folder test scripts from outermost to
+            innermost, and the request's test script.</li>
+        </ul>
+      </li>
     </ul>
     <p>
       A blank script is skipped. Each script sees what earlier scripts in its phase did: environment
-      changes through <code>env()</code>, and in the pre-request phase the headers, body, URL and
-      method they set. Post-response scripts run before the test scripts, for taking a value out of
-      the response or cleaning up; <code>test</code> calls and <code>print</code> output from all of
-      them land in the response's <strong>Tests</strong> tab, in order. Printed lines go to its
+      changes through <code>env()</code>, runtime and collection variable writes, and in the
+      pre-request phase the headers, body, URL and method they set. Post-response scripts run
+      before test scripts, for taking a value out of the response or cleaning up;
+      <code>test</code> calls and <code>print</code> output from all of them land in the
+      response's <strong>Tests</strong> tab, in order. Printed lines go to its
       <strong>Console</strong>, tagged with the script that printed them.
     </p>
     <p>
@@ -286,13 +304,24 @@
       refused connection. <code>response.status</code> is then <code>0</code> and the body is empty.
     </p>
     <p>
+      In a collection run (the app's runner or <code>rustman-cli run</code>), scripts can control
+      the run: a pre-request <code>skip_request()</code> skips sending that request, and
+      <code>set_next_request(name)</code> or <code>stop_execution()</code> change what runs after
+      the current request. <code>iteration_data()</code> returns the current CSV/JSON data row. A
+      skipped request is reported as <code>skipped (script)</code> and its JSON report carries
+      <code>skip_reason: "script"</code>. A single send from the app ignores the skip, next and stop
+      calls.
+    </p>
+    <p>
       If you sync collections with Git, the global scripts are committed with them. Read secrets
       with <code>env()</code> rather than typing them into a global script.
     </p>
     <p>
-      <code>rustman-cli run</code> runs the same scripts, plus the collection's scripts and the
-      app's global scripts when the collection is one saved in the app. What one request's scripts
-      write with <code>set_env</code>, the next request reads; the CLI doesn't save it.
+      <code>rustman-cli run</code> runs the same scripts, plus folder scripts, the collection's
+      scripts and, when the collection is one saved in the app, the app's global scripts. What one
+      request's scripts write with <code>set_env</code>, <code>set_var</code> or
+      <code>set_collection_var</code>, the next request reads. Runtime variables and
+      collection-variable writes last for the run; the CLI doesn't save them.
       <code>--no-scripts</code> turns scripts off.
     </p>
 
@@ -300,15 +329,16 @@
     <div class="docs-table-wrap">
       <table class="docs-table">
         <tr><th></th><th>Pre-request script</th><th>Post-response and test scripts</th></tr>
-        <tr><td>env(name)</td><td colspan="2">Every variable scope the request resolves against — the active environment (including changes from scripts that already ran), collection, folder, request, global and the collection's <code>.env</code> file — with the highest-precedence layer winning</td></tr>
+        <tr><td>env(name)</td><td colspan="2">Every variable scope the request resolves against — runtime variables set by earlier scripts, the active environment (including changes from scripts that already ran), collection, folder, request, global and the collection's <code>.env</code> file — with the highest-precedence layer winning</td></tr>
         <tr><td>header(name), headers()</td><td>The request's enabled header rows, plus headers earlier pre-request scripts set. Not the Auth tab's header.</td><td>The <strong>response's</strong> headers</td></tr>
         <tr><td>cookie(name)</td><td colspan="2">The request's cookies: its structured cookies and the Cookie string in its Auth tab</td></tr>
         <tr><td>body()</td><td>The body as written, or as earlier pre-request scripts set it; <code>{{variables}}</code> not filled in</td><td>The body that was sent, with variables filled in and <code>set_body</code> changes</td></tr>
         <tr><td>url()</td><td>The URL as typed in the URL bar; <code>{{variables}}</code> not filled in</td><td>The URL that was sent, with variables filled in and <code>set_url</code> changes</td></tr>
         <tr><td>method()</td><td>The request's method, after earlier <code>set_method</code> changes</td><td>The method that was sent</td></tr>
         <tr><td>request_name(), tags()</td><td colspan="2">The request's name and its tags as an array of strings</td></tr>
+        <tr><td>iteration_data()</td><td colspan="2">The current CSV/JSON data row of a collection run as an object of strings; an empty object outside a data-driven run</td></tr>
         <tr><td>response</td><td><code>null</code></td><td>Status, headers, body, duration, URL and size</td></tr>
-        <tr><td>Effects</td><td><code>set_header</code>, <code>delete_header</code>, <code>set_body</code>, <code>set_url</code>, <code>set_method</code>, <code>set_env</code>, <code>print</code></td><td><code>test</code>, <code>set_env</code>, <code>print</code></td></tr>
+        <tr><td>Effects</td><td><code>set_header</code>, <code>delete_header</code>, <code>set_body</code>, <code>set_url</code>, <code>set_method</code>, <code>set_env</code>, <code>set_var</code>, <code>set_collection_var</code>, <code>skip_request</code>, <code>set_next_request</code>, <code>stop_execution</code>, <code>print</code></td><td><code>test</code>, <code>set_env</code>, <code>set_var</code>, <code>set_collection_var</code>, <code>set_next_request</code>, <code>stop_execution</code>, <code>print</code></td></tr>
       </table>
     </div>
     <p>
@@ -342,6 +372,14 @@
       it runs for: a <code>{{token}}</code> set there is the one that is sent. With no active
       environment, <code>set_env</code> does nothing.
     </p>
+    <p>
+      <code>set_var</code> writes a runtime variable: the highest-precedence scope, visible to later
+      scripts and later requests in the same collection run and never saved to disk. In a single
+      send it lasts through that send's response scripts. <code>set_collection_var</code> writes a
+      collection variable, updating an enabled row or adding one; later scripts and requests see it
+      at once, it sits below environment, folder, request and runtime variables, and the app saves
+      it to the collection's Vars like a manual edit. In a CLI run the write lasts for that run only.
+    </p>
 
     <h2 id="errors">When a script fails</h2>
     <p>
@@ -356,7 +394,8 @@
       <li>A failing <strong>post-response</strong> or <strong>test</strong> script leaves the response in place and shows the error in the Tests tab.</li>
     </ul>
     <p>
-      The error names the script, as in <code>Global pre-request script error: …</code> or
+      The error names the script, as in <code>Global pre-request script error: …</code>,
+      <code>Folder post-response script error: …</code> or
       <code>Collection post-response script error: …</code>. Syntax errors carry a line number;
       runtime errors don't.
     </p>
@@ -473,17 +512,25 @@
     <h2 id="builtins">Built-in functions</h2>
     <p>
       An argument shown as <code>string</code> must be a string. <code>set_env</code>,
-      <code>set_header</code>, <code>set_body</code>, <code>set_url</code> and <code>print</code>
+      <code>set_var</code>, <code>set_collection_var</code>, <code>set_header</code>,
+      <code>set_body</code>, <code>set_url</code> and <code>print</code>
       accept any value (lists and objects become JSON, anything else its text form).
       <code>contains</code> and <code>len</code> accept any value; <code>keys</code> and
       <code>values</code> require an object. A <code>null</code> where a string is expected is a
       runtime error, so check a value with <code>!= null</code> before passing it on.
+      <code>set_next_request</code> takes a request name string or <code>null</code>.
     </p>
     <div class="docs-table-wrap">
       <table class="docs-table">
         <tr><th>Function</th><th>Signature</th><th>Notes</th></tr>
         <tr><td>env(name)</td><td>(string) → string</td><td>A variable from any scope the request resolves against, including the active environment and the collection's <code>.env</code> file. <strong>"" if unset</strong>, not null. Secret and <code>.env</code> values are masked as <code>****</code> in runner reports.</td></tr>
         <tr><td>set_env(name, value)</td><td>(string, any) → null</td><td>Writes a variable to the environment that was active at Send, and saves it. Lists and objects are stored as JSON, anything else as its text form.</td></tr>
+        <tr><td>set_var(name, value)</td><td>(string, any) → null</td><td>Writes a runtime variable: highest precedence, visible to later scripts and later requests in the same collection run, and never saved. In a single app send it lasts through that send's response scripts.</td></tr>
+        <tr><td>set_collection_var(name, value)</td><td>(string, any) → null</td><td>Writes a collection variable for the active collection, updating an enabled row or adding one. Later scripts and requests see the new value; the app saves it to the collection's Vars, while <code>rustman-cli</code> keeps it for the run only.</td></tr>
+        <tr><td>set_next_request(name)</td><td>(string | null) → null</td><td>Collection runs: run the request whose display name is exactly <code>name</code> next. <code>null</code> stops the run after the current request; a name no request has also stops the run. Ignored on a single send.</td></tr>
+        <tr><td>skip_request()</td><td>() → null</td><td>Pre-request scripts only: skip sending this request, its post-response script and its tests. The runner reports it as skipped with reason <code>script</code>. Ignored on a single send.</td></tr>
+        <tr><td>stop_execution()</td><td>() → null</td><td>Collection runs: stop after the current request finishes. Ignored on a single send.</td></tr>
+        <tr><td>iteration_data()</td><td>() → object</td><td>The current CSV/JSON data row of a collection run, with every value as a string. An empty object outside a data-driven run.</td></tr>
         <tr><td>header(name)</td><td>(string) → string</td><td>Case-insensitive; the first header with that name. Request headers in a pre-request script, response headers after the response. <strong>"" if absent.</strong></td></tr>
         <tr><td>headers()</td><td>() → object</td><td>Every header, with the same request/response split as <code>header()</code>.</td></tr>
         <tr><td>set_header(name, value)</td><td>(string, any) → null</td><td>Sets a header on the outgoing request. Pre-request scripts only. The value converts like <code>set_env</code>, so <code>set_header("X-User-Detail", claims.payload)</code> sends JSON. Replaces enabled rows of that name in place, or adds one.</td></tr>
@@ -738,7 +785,12 @@
       Postman's <code>pm.test</code> callbacks become <code>test(name, condition)</code> calls, and
       <code>expect(...)</code> assertions become the condition expression. A Bruno post-response
       script goes in the request's <strong>Post-response</strong> script and its tests in
-      <strong>Tests</strong>.
+      <strong>Tests</strong>. Collection, folder and request scripts map to the same slots in
+      Rustman; the collection's <strong>Script flow</strong> chooses sandwich or sequential order.
+      Runtime variables map to <code>set_var</code>, collection variables to
+      <code>set_collection_var</code>, runner control to <code>set_next_request</code>,
+      <code>skip_request</code> and <code>stop_execution</code>, and the current data row to
+      <code>iteration_data()</code>.
     </p>
 
     <h2 id="missing">What this language does not have</h2>
@@ -748,9 +800,7 @@
       <code>for (init; cond; step)</code>, no <code>try</code>/<code>catch</code> (an error ends the
       script), no closures or classes, no string slicing or case-conversion built-ins (use
       <code>regex_replace</code>), and no <code>import</code>/<code>require</code>. Scripts can't
-      read files or make network calls. There are no runner-control built-ins yet
-      (<code>set_next_request</code>, <code>skip_request</code>, <code>stop_execution</code>) and no
-      <code>iterationData</code> object. A task that needs something not listed here doesn't fit in a
+      read files or make network calls. A task that needs something not listed here doesn't fit in a
       script.
     </p>
 
@@ -803,6 +853,19 @@ BUILT-IN FUNCTIONS:
   set_env(name, value)                   (writes the active environment; in a
                                            pre-request script, {{name}} in the
                                            same request uses the new value)
+  set_var(name, value)                   (runtime variable: highest precedence,
+                                           visible to later scripts and later
+                                           requests in a collection run; not saved)
+  set_collection_var(name, value)        (collection variable: visible at once;
+                                           the app saves it, the CLI keeps it for
+                                           the run)
+  set_next_request(name)                 (collection run: the exact request name
+                                           to run next; null stops after this one)
+  skip_request()                         (pre-request only: skip sending this request
+                                           and its post-response/test scripts)
+  stop_execution()                       (collection run: stop after this request)
+  iteration_data() -&gt; object             (current CSV/JSON data row as strings;
+                                           empty object if not data-driven)
   header(name) -&gt; string                 ("" if absent; case-insensitive; request
                                            headers pre-request, response headers
                                            after the response)
@@ -867,12 +930,14 @@ RESPONSE (post-response and test scripts only; null in a pre-request script):
   (number, decoded body size).
   To check a cookie the server set: contains(header("Set-Cookie"), "name=").
 
-ARGUMENTS: arguments named string (env, header, cookie, set_env/set_header
-names, set_method, base64_*, jwt_decode, json_parse, aes_*, regex_*,
-interpolate, test name) must be strings: null is a runtime error, so check with
-`!= null` first. set_env, set_header, set_body, set_url and print accept any
-value: objects and lists become JSON, anything else its plain text form.
+ARGUMENTS: arguments named string (env, header, cookie, set_env/set_var/
+set_collection_var/set_header names, set_method, base64_*, jwt_decode,
+json_parse, aes_*, regex_*, interpolate, test name) must be strings: null is a
+runtime error, so check with `!= null` first. set_env, set_var,
+set_collection_var, set_header, set_body, set_url and print accept any value:
+objects and lists become JSON, anything else its plain text form.
 contains and len accept any value; keys and values require an object.
+set_next_request takes a request name string or null.
 
 CONVENTIONS: env()/header()/cookie() return "" for a missing value: check with
 `!= ""`. A missing JSON field is null: check with `!= null`. Use `let` for
@@ -883,12 +948,22 @@ LIMITS: nesting at most 256 levels deep; strings at most 16 MiB; at most 10,000
 loop iterations and 10,000 function calls per script run (call depth at most
 64); at most 10,000 effects carrying 32 MiB of text per script run.
 
-There are separate PRE-REQUEST, POST-RESPONSE and TEST script slots per
-request, plus collection-level scripts and global pre-request/test scripts
-that run before the request's own scripts. Pre-request scripts can change the
+PRE-REQUEST, POST-RESPONSE and TEST script slots exist on the request, on every
+enclosing folder and on the collection; global pre-request and test scripts
+also run. Pre-request order is always global, collection, folders outermost to
+innermost, request. Response order follows the collection's flow: SANDWICH
+(the default) runs request post-response, folder post-response innermost to
+outermost, collection post-response, then request tests, folder tests
+innermost to outermost, collection tests; SEQUENTIAL runs collection, folder
+outermost to innermost, request for post-response and then the same order for
+tests. The global test script always runs first.
+
+In collection runs, set_next_request, skip_request (pre-request only) and
+stop_execution control what runs next; iteration_data() reads the current data
+row. They are ignored on a single send. Pre-request scripts can change the
 outgoing request (set_header, delete_header, set_body, set_url, set_method);
-those calls do nothing in post-response or test scripts. Mention collection or
-global scripts only if the request clearly applies to every request.
+those calls do nothing in post-response or test scripts. Mention collection,
+folder or global scripts only if the request clearly applies to every request.
 
 Output ONLY the script: no explanation, no markdown code fences, no JS
 syntax, no pm.* API.

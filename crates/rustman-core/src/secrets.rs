@@ -745,6 +745,7 @@ mod tests {
             variables: vec![secret.clone()],
             auth: None,
             tags: Vec::new(),
+            scripts: Default::default(),
         };
         let mut child_req = SavedRequest::new_in(collection.id.clone(), "Child".into());
         child_req.request_vars = vec![secret.clone()];
@@ -760,6 +761,7 @@ mod tests {
             variables: vec![secret.clone()],
             auth: None,
             tags: Vec::new(),
+            scripts: Default::default(),
         });
         let mut ic = ImportedCollection {
             collection,

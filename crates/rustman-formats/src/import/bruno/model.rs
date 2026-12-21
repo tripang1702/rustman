@@ -337,6 +337,7 @@ impl Converter {
                     variables: Vec::new(),
                     auth: None,
                     tags: Vec::new(),
+                    scripts: Default::default(),
                     id,
                 }
             })

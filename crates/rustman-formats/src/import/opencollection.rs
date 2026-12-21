@@ -10,10 +10,11 @@ use serde_json::{Map, Value};
 use rustman_core::domain::{
     collection::{
         Collection, CollectionAuth, CollectionScripts, CollectionSettings, HttpVersionMode,
-        SavedRequest,
+        SavedRequest, ScriptFlow,
     },
     environment::{AppEnvironment, EnvVariable, VariableKind},
     group::{ImportedCollection, ImportedGroup},
+    model::Scripts,
     request::{
         ApiKeyLocation, AuthType, BodyType, FormField, FormFieldType, HttpMethod, KeyValue,
         OAuth2Grant, TokenPlacement, reconcile_url_params,
@@ -109,10 +110,22 @@ pub fn import(input: &str) -> Result<ImportOutcome, String> {
     if let Some(tags) = info.and_then(|i| i.get("tags")).and_then(Value::as_array) {
         collection.tags = string_list(tags);
     }
-    if let Some(extensions) = root.get("extensions").and_then(Value::as_object)
-        && let Some(tags) = extensions.get("x-rustman-tags").and_then(Value::as_array)
-    {
-        collection.tags = string_list(tags);
+    let mut script_flow = ScriptFlow::default();
+    if let Some(extensions) = root.get("extensions").and_then(Value::as_object) {
+        if let Some(tags) = extensions.get("x-rustman-tags").and_then(Value::as_array) {
+            collection.tags = string_list(tags);
+        }
+        if let Some(flow) = extensions
+            .get("bruno")
+            .and_then(Value::as_object)
+            .and_then(|bruno| bruno.get("scripts"))
+            .and_then(Value::as_object)
+            .and_then(|scripts| scripts.get("flow"))
+            .and_then(Value::as_str)
+            .and_then(|flow| flow.parse::<ScriptFlow>().ok())
+        {
+            script_flow = flow;
+        }
     }
 
     if let Some(config) = root.get("config").and_then(Value::as_object) {
@@ -135,6 +148,7 @@ pub fn import(input: &str) -> Result<ImportOutcome, String> {
             &mut warnings,
         );
     }
+    settings.script_flow = script_flow;
     if !settings.is_empty() {
         collection.settings = Some(Box::new(settings));
     }
@@ -367,6 +381,7 @@ fn parse_items(
             let id = uuid::Uuid::new_v4().to_string();
             let mut folder_auth = None;
             let mut variables = Vec::new();
+            let mut scripts = Scripts::default();
             let mut child_inherits = inherited_auth;
             if let Some(defaults) = obj.get("request").and_then(Value::as_object) {
                 if let Some(auth) = defaults.get("auth") {
@@ -388,6 +403,12 @@ fn parse_items(
                     }
                 }
                 variables = parse_variables(defaults.get("variables"));
+                let (pre, after, tests) = parse_scripts(defaults.get("scripts"));
+                scripts = Scripts {
+                    pre_request: pre,
+                    post_response: after,
+                    test: tests,
+                };
             }
             let child_items = obj.get("items").and_then(Value::as_array);
             let (child_requests, child_groups) = match child_items {
@@ -419,6 +440,7 @@ fn parse_items(
                 variables,
                 auth: folder_auth,
                 tags,
+                scripts,
             });
         } else if matches!(item_type, "http" | "graphql" | "")
             && (obj.get("http").is_some() || obj.get("graphql").is_some())
@@ -1391,6 +1413,7 @@ mod tests {
             "console.log('collection after')"
         );
         assert_eq!(settings.tests, "expect(res.status).to.equal(200)");
+        assert_eq!(settings.script_flow, ScriptFlow::Sequential);
 
         assert_eq!(ic.requests.len(), 2);
         let health = ic.requests.iter().find(|r| r.name == "Health").unwrap();
@@ -1420,6 +1443,14 @@ mod tests {
         assert_eq!(folder_auth.auth_type, AuthType::Basic);
         assert_eq!(folder_auth.basic_user, "demo");
         assert_eq!(folder_auth.basic_pass, "demo-pass");
+        assert_eq!(
+            folder.scripts,
+            Scripts {
+                pre_request: "console.log('folder before')".into(),
+                post_response: "console.log('folder after')".into(),
+                test: "expect(res.status).to.equal(200)".into(),
+            }
+        );
         assert_eq!(folder.requests.len(), 3);
 
         let list = &folder.requests[0];

@@ -27,6 +27,9 @@ pub mod http {
         pub env_id: Option<String>,
         /// The request as sent, after the pre-request scripts' changes.
         pub request: Request,
+        /// Runtime variable writes from the pre-request scripts, carried to
+        /// the response scripts of this send.
+        pub runtime_vars: std::collections::BTreeMap<String, String>,
         pub response: HttpResponse,
     }
 }

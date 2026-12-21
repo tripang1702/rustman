@@ -724,11 +724,11 @@ client credentials/password, (c) Digest/NTLM, (d) OAuth2 auth code.
 
 ## 7. Milestone 4 — Scripting: request/response API, post-response phase, loops
 
-> **Status (Dec 2026, part 1 — engine v0.2.0, response fields,
-> post-response, interpolate):** `rustman-engine` v0.2.0 adds `while`/`for`
-> loops, `fn`/`return` functions, `break`/`continue`, `else if`, `* / %` and
-> unary `-`, indexing, `len`/`keys`/`values`, `regex_match`/`regex_replace`,
-> request reads (`method`, `request_name`, `tags`), `set_url`, `set_method`,
+> **Status (Dec 2026, engine v0.3.0, M4 part 1 + part 2 landed):**
+> `rustman-engine` v0.2.0 adds `while`/`for` loops, `fn`/`return` functions,
+> `break`/`continue`, `else if`, `* / %` and unary `-`, indexing,
+> `len`/`keys`/`values`, `regex_match`/`regex_replace`, request reads
+> (`method`, `request_name`, `tags`), `set_url`, `set_method`,
 > `delete_header`, `interpolate`, the extra response fields (`status_text`,
 > `headers`, `duration_ms`, `url`, `size_bytes`) and bounded limits (10,000
 > loop iterations/calls/effects, call depth 64, 32 MiB of effect text). The
@@ -738,11 +738,21 @@ client credentials/password, (c) Digest/NTLM, (d) OAuth2 auth code.
 > `post_response_script` is persisted additively (skipped when empty),
 > editable in the request Scripts tab and collection settings, mapped through
 > OpenCollection `after-response`, and run between the collection's
-> post-response script and the test scripts. `docs/scripting.html`, its LLM
-> prompt, the README and `DEVELOPMENT.md` are updated. Still open for M4:
-> runtime/collection variable effects, folder scripts and script flow,
-> `iterationData`, and 7.4 runner control (`set_next_request`,
-> `skip_request`, `stop_execution`).
+> post-response script and the test scripts.
+>
+> `rustman-engine` v0.3.0 adds runtime and collection variable effects
+> (`set_var`, `set_collection_var`), runner control (`set_next_request`,
+> `skip_request`, `stop_execution`) and `iteration_data()`. Scripts now run
+> folder chains (`Group.scripts` persisted additively with
+> `Change::SetGroupScripts` and edited in folder settings) under a collection
+> `script_flow` (`sandwich` default or `sequential`, persisted additively and
+> imported/exported via OpenCollection `extensions.bruno.scripts.flow`). The
+> app saves collection-variable writes, the runner honors skip/jump/stop and
+> carries runtime/collection writes by iteration, reports gain an optional
+> `skip_reason` (`SSE`/`script`), and OpenCollection imports/exports folder
+> scripts. `docs/scripting.html`, its LLM prompt, the README and
+> `DEVELOPMENT.md` are updated. Still open for M4: standalone hash/HMAC
+> built-ins.
 
 **Bruno reference:** `testing/script/javascript-reference.md`,
 `script-flow.md`, `inbuilt-libraries.md`, `dynamic-variables.md`.
@@ -796,7 +806,10 @@ prompt block in the "Prompt for an LLM" section).
 - **Script flow** (sandwich/sequential) with collection/folder/request levels:
   add `scripts: Scripts` to `Collection` and `Group` (0.4) and a
   `CollectionSettings.script_flow`. `prepare`/`run_tests` iterate the chain
-  collection → folder → request in the chosen order.
+  collection → folder → request in the chosen order. (Landed: folder scripts
+  are on `Group.scripts` and edited in folder settings; collection scripts
+  live in `CollectionSettings` next to `script_flow`, with `prepare_chain` and
+  `run_response_chain` building the chain.)
 
 ### 7.3 `interpolate` and dynamic variables in scripts
 
@@ -814,7 +827,8 @@ larger engine change; sequence it after 7.1.
 `set_next_request`, `skip_request`, `stop_execution` affect the collection
 runner (M6). Add them to the engine as effects and have `rustman-cli` / the
 runner loop honour them (jump/stop/skip). `iteration_data` comes from the row
-being run.
+being run. (Landed in engine v0.3.0 and the shared runner; single sends ignore
+the skip/next/stop effects.)
 
 ### 7.5 What we are *not* porting
 
@@ -919,13 +933,12 @@ dialog, with tags persisted additively on requests, collections and folders.
 The app has the collection runner dialog (top-bar icon and collection menu):
 request checklist, environment, iterations, data file, tags, parallel
 concurrency, live results, per-iteration request/response detail, save report,
-and environment changes applied and persisted when a run finishes; closing
-the window cancels an active run.
-
-**Deferred:** script-driven runner control (`set_next_request`,
-`skip_request`, `stop_execution`) and exposing the current row as
-`iterationData` to scripts. Both need the M4.2/7.4 engine effects and a
-`rustman-engine` tag bump; the loop has no hooks for them yet.
+and environment and collection-variable changes applied and persisted when a
+run finishes; closing the window cancels an active run. Scripts control runs
+through `set_next_request`, `skip_request` and `stop_execution`, read the
+current data row with `iteration_data()`, and skipped requests report reason
+`script` in the reports and CLI; runtime variables carry across requests and
+iterations.
 
 ### 9.1 Current state
 
@@ -959,13 +972,15 @@ Support:
   above environment? — Bruno: iteration vars are lookups in the active
   iteration; treat them as a runtime layer for that iteration). Parse CSV with
   a small parser (no dependency needed; handle quoted fields) and JSON with
-  `serde_json`. Expose `iterationData` to scripts (M4).
+  `serde_json`. The current row is exposed to scripts as `iteration_data()`
+  (landed with M4 part 2).
 - **Parallel**: `--parallel`, `--concurrency` (spawn N futures; each iteration
   gets its own cloned env/scope; merge the env back sequentially).
 - **Tag filter**: `--tags`, `--exclude-tags` over effective tags (folder tags
   inherited).
 - **Runner control**: honour `SetNextRequest`, `SkipRequest`, `StopExecution`
-  from scripts (M4).
+  from scripts (M4; landed with M4 part 2, including parallel iterations and
+  report skip reasons).
 - **Reports**: `--reporter-json <path>`, `--reporter-junit <path>`,
   `--reporter-html <path>`. JSON/JUnit are straightforward serialization; the
   HTML report is a self-contained template (a string with the results table).

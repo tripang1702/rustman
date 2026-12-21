@@ -34,7 +34,7 @@ rustman-update = { path = "crates/rustman-update" }
 # the override at a checkout instead:
 #   [patch."https://github.com/tripang1702/rustman-engine"]
 #   rustman-engine = { path = "../rustman-engine" }
-rustman-engine = { git = "https://github.com/tripang1702/rustman-engine", tag = "v0.2.0" }
+rustman-engine = { git = "https://github.com/tripang1702/rustman-engine", tag = "v0.3.0" }
 
 # rustman-http decodes response bodies itself, so the wire headers and size
 # survive and the size cap applies to the decoded body.

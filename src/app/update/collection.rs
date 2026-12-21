@@ -332,6 +332,12 @@ pub(super) fn handle(state: &mut AppState, msg: CollectionMsg) -> Task<Message> 
             edit_script(state, ScriptSlot::PostResponse, action);
         }
         CollectionMsg::TestsEdited(action) => edit_script(state, ScriptSlot::Tests, action),
+        CollectionMsg::ScriptFlowChanged(flow) => {
+            if let Some(page) = state.collection_page.as_mut() {
+                page.draft.script_flow = flow;
+                page.dirty = true;
+            }
+        }
         CollectionMsg::ProtoFileAdded => {
             if let Some(page) = state.collection_page.as_mut() {
                 page.draft.protobuf.proto_files.push(String::new());

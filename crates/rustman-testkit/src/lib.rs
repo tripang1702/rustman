@@ -586,6 +586,7 @@ pub fn sample_collection() -> ImportedCollection {
                 variables: Vec::new(),
                 auth: None,
                 tags: Vec::new(),
+                scripts: Default::default(),
                 groups: vec![ImportedGroup {
                     id: "grp-products".into(),
                     parent_id: "grp-catalog".into(),
@@ -598,6 +599,7 @@ pub fn sample_collection() -> ImportedCollection {
                     variables: Vec::new(),
                     auth: None,
                     tags: Vec::new(),
+                    scripts: Default::default(),
                 }],
             },
             ImportedGroup {
@@ -612,6 +614,7 @@ pub fn sample_collection() -> ImportedCollection {
                 variables: Vec::new(),
                 auth: None,
                 tags: Vec::new(),
+                scripts: Default::default(),
             },
         ],
     }

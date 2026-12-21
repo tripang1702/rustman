@@ -4,7 +4,7 @@
 use serde_json::{Map, Value, json};
 
 use rustman_core::domain::{
-    collection::{CollectionAuth, SavedRequest},
+    collection::{CollectionAuth, SavedRequest, ScriptFlow},
     environment::EnvVariable,
     group::{ImportedCollection, ImportedGroup},
     request::{
@@ -21,10 +21,11 @@ use crate::import::ExportOptions;
 /// Lossy where `OpenCollection` has no place for a feature: GraphQL requests
 /// use `OpenCollection`'s `graphql` item, Cookie and JWT auth are written as
 /// no auth (a Cookie auth's header is kept in `http.headers`), folder-level
-/// headers and scripts, response assertions and examples, OAuth 2.0 token
-/// prefixes and request settings beyond URL encoding, timeout and redirects
-/// are not written, and secret variables are written as `OpenCollection`
-/// secret variables without their value.
+/// headers, response assertions and examples, OAuth 2.0 token prefixes and
+/// request settings beyond URL encoding, timeout and redirects are not
+/// written, and secret variables are written as `OpenCollection` secret
+/// variables without their value. Folder scripts are written to `request.scripts`
+/// and a non-default collection script flow to `extensions.bruno.scripts.flow`.
 pub fn export(imported: &ImportedCollection, options: ExportOptions) -> String {
     let imported = options.apply(imported);
     let mut root = Map::new();
@@ -47,11 +48,23 @@ pub fn export(imported: &ImportedCollection, options: ExportOptions) -> String {
     if let Some(request) = export_collection_defaults(&imported) {
         root.insert("request".into(), request);
     }
+    let mut extensions = Map::new();
     if !imported.collection.tags.is_empty() {
-        root.insert(
-            "extensions".into(),
-            json!({ "x-rustman-tags": imported.collection.tags }),
+        extensions.insert("x-rustman-tags".into(), json!(imported.collection.tags));
+    }
+    let flow = imported
+        .collection
+        .settings
+        .as_deref()
+        .map_or(ScriptFlow::default(), |settings| settings.script_flow);
+    if flow != ScriptFlow::default() {
+        extensions.insert(
+            "bruno".into(),
+            json!({ "scripts": { "flow": flow.as_str() } }),
         );
+    }
+    if !extensions.is_empty() {
+        root.insert("extensions".into(), Value::Object(extensions));
     }
     serde_yaml::to_string(&Value::Object(root)).expect("plain data always serializes as YAML")
 }
@@ -79,30 +92,30 @@ fn export_collection_defaults(imported: &ImportedCollection) -> Option<Value> {
         );
     }
     if let Some(settings) = settings {
-        let mut scripts = Vec::new();
-        if !settings.scripts.pre_request.trim().is_empty() {
-            scripts.push(json!({
-                "type": "before-request",
-                "code": settings.scripts.pre_request,
-            }));
-        }
-        if !settings.scripts.post_response.trim().is_empty() {
-            scripts.push(json!({
-                "type": "after-response",
-                "code": settings.scripts.post_response,
-            }));
-        }
-        if !settings.tests.trim().is_empty() {
-            scripts.push(json!({
-                "type": "tests",
-                "code": settings.tests,
-            }));
-        }
+        let scripts = export_scripts(
+            &settings.scripts.pre_request,
+            &settings.scripts.post_response,
+            &settings.tests,
+        );
         if !scripts.is_empty() {
             request.insert("scripts".into(), Value::Array(scripts));
         }
     }
     (!request.is_empty()).then_some(Value::Object(request))
+}
+
+fn export_scripts(pre_request: &str, post_response: &str, tests: &str) -> Vec<Value> {
+    let mut scripts = Vec::new();
+    if !pre_request.trim().is_empty() {
+        scripts.push(json!({ "type": "before-request", "code": pre_request }));
+    }
+    if !post_response.trim().is_empty() {
+        scripts.push(json!({ "type": "after-response", "code": post_response }));
+    }
+    if !tests.trim().is_empty() {
+        scripts.push(json!({ "type": "tests", "code": tests }));
+    }
+    scripts
 }
 
 fn export_items(
@@ -153,6 +166,14 @@ fn export_group(group: &ImportedGroup, seq: i64, inherited_auth: bool) -> Value 
             "variables".into(),
             Value::Array(export_variables(&group.variables)),
         );
+    }
+    let scripts = export_scripts(
+        &group.scripts.pre_request,
+        &group.scripts.post_response,
+        &group.scripts.test,
+    );
+    if !scripts.is_empty() {
+        request.insert("scripts".into(), Value::Array(scripts));
     }
     if !request.is_empty() {
         item.insert("request".into(), Value::Object(request));
@@ -217,19 +238,11 @@ fn insert_runtime_settings(item: &mut Map<String, Value>, req: &SavedRequest) {
             Value::Array(export_variables(&req.request_vars)),
         );
     }
-    let mut scripts = Vec::new();
-    if !req.pre_request_script.trim().is_empty() {
-        scripts.push(json!({ "type": "before-request", "code": req.pre_request_script }));
-    }
-    if !req.post_response_script.trim().is_empty() {
-        scripts.push(json!({
-            "type": "after-response",
-            "code": req.post_response_script,
-        }));
-    }
-    if !req.test_script.trim().is_empty() {
-        scripts.push(json!({ "type": "tests", "code": req.test_script }));
-    }
+    let scripts = export_scripts(
+        &req.pre_request_script,
+        &req.post_response_script,
+        &req.test_script,
+    );
     if !scripts.is_empty() {
         runtime.insert("scripts".into(), Value::Array(scripts));
     }
@@ -718,6 +731,7 @@ mod tests {
             "console.log('collection after')"
         );
         assert_eq!(settings.tests, "expect(res.status).to.equal(200)");
+        assert_eq!(settings.script_flow, ScriptFlow::Sequential);
         assert_eq!(back.collection.variables[0].key, "page");
 
         assert_eq!(back.requests.len(), 2);
@@ -739,6 +753,9 @@ mod tests {
             ("Products", &["catalog".to_owned()][..])
         );
         assert_eq!(folder.variables[0].key, "folderVar");
+        assert_eq!(folder.scripts.pre_request, "console.log('folder before')");
+        assert_eq!(folder.scripts.post_response, "console.log('folder after')");
+        assert_eq!(folder.scripts.test, "expect(res.status).to.equal(200)");
         let folder_auth = folder.auth.as_ref().unwrap();
         assert_eq!(
             (

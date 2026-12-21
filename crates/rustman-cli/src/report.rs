@@ -13,9 +13,10 @@ pub(crate) fn line(
 ) -> io::Result<()> {
     let name = mask_secrets(&outcome.name, secrets);
     if outcome.skipped {
+        let reason = outcome.skip_reason.map_or("SSE", |r| r.label());
         return writeln!(
             out,
-            "{:<6} {:>8}  {:>9}  {} {}  skipped (SSE)",
+            "{:<6} {:>8}  {:>9}  {} {}  skipped ({reason})",
             "SKIP", "-", "-", outcome.method, name
         );
     }
@@ -98,7 +99,7 @@ mod tests {
                     .collect(),
                 ..ScriptsOutcome::default()
             },
-            skipped: false,
+            skipped: None,
         };
         RequestOutcome::from_run(1, BTreeMap::new(), run)
     }

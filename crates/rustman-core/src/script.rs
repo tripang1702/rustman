@@ -5,9 +5,11 @@
 //! effects are applied when it ends: environment changes at once, so the next
 //! script reads them, and everything else collected in a [`ScriptsOutcome`].
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
+use crate::domain::collection::ScriptFlow;
 use crate::domain::environment::AppEnvironment;
 use crate::domain::model::{BodyKind, Request};
 use crate::domain::request::{HttpMethod, KeyValue};
@@ -27,6 +29,8 @@ pub struct ScriptInput {
     pub method: String,
     pub request_name: String,
     pub tags: Vec<String>,
+    /// The current collection-run data row, empty outside a data-driven run.
+    pub iteration_data: Vec<(String, String)>,
     pub response: Option<ScriptResponse>,
 }
 
@@ -45,13 +49,35 @@ pub struct ScriptResponse {
 /// Something a script asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    SetEnv { name: String, value: String },
-    SetHeader { name: String, value: String },
+    SetEnv {
+        name: String,
+        value: String,
+    },
+    SetHeader {
+        name: String,
+        value: String,
+    },
     DeleteHeader(String),
     SetBody(String),
     SetUrl(String),
     SetMethod(String),
-    Test { name: String, passed: bool },
+    SetRuntimeVar {
+        name: String,
+        value: String,
+    },
+    SetCollectionVar {
+        name: String,
+        value: String,
+    },
+    /// `set_next_request(name)`: jump to that request after this one;
+    /// `None` stops the run after this request.
+    SetNextRequest(Option<String>),
+    SkipRequest,
+    StopExecution,
+    Test {
+        name: String,
+        passed: bool,
+    },
     Log(String),
 }
 
@@ -85,16 +111,19 @@ pub trait ScriptHost {
     fn run(&self, source: &str, input: ScriptInput) -> Result<Vec<Effect>, ScriptError>;
 }
 
-/// Which script ran: a phase's global script or the request's own.
+/// Which script ran: a phase's global, collection, folder or request script.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScriptSource {
     GlobalPreRequest,
     CollectionPreRequest,
+    FolderPreRequest,
     PreRequest,
     GlobalTest,
     CollectionPostResponse,
+    FolderPostResponse,
     PostResponse,
     CollectionTest,
+    FolderTest,
     Test,
 }
 
@@ -104,11 +133,14 @@ impl ScriptSource {
         match self {
             Self::GlobalPreRequest => "Global pre-request script",
             Self::CollectionPreRequest => "Collection pre-request script",
+            Self::FolderPreRequest => "Folder pre-request script",
             Self::PreRequest => "Pre-request script",
             Self::GlobalTest => "Global test script",
             Self::CollectionPostResponse => "Collection post-response script",
+            Self::FolderPostResponse => "Folder post-response script",
             Self::PostResponse => "Post-response script",
             Self::CollectionTest => "Collection test script",
+            Self::FolderTest => "Folder test script",
             Self::Test => "Test script",
         }
     }
@@ -127,6 +159,15 @@ pub struct TestResult {
     pub passed: bool,
 }
 
+/// What a script asked the collection runner to do next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NextRequest {
+    /// `set_next_request(null)`: stop the run after the current request.
+    Stop,
+    /// `set_next_request(name)`: jump to the request with this display name.
+    Name(String),
+}
+
 /// What a phase's scripts did, together.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScriptsOutcome {
@@ -143,6 +184,16 @@ pub struct ScriptsOutcome {
     pub logs: Vec<ScriptLog>,
     /// Whether a script changed the environment, which then needs saving.
     pub env_changed: bool,
+    /// Runtime variable writes (`set_var`), in the order last set.
+    pub runtime_vars: BTreeMap<String, String>,
+    /// Collection variable writes (`set_collection_var`), last set wins.
+    pub collection_vars: BTreeMap<String, String>,
+    /// The last `set_next_request` call, if any.
+    pub next_request: Option<NextRequest>,
+    /// A script called `skip_request()`.
+    pub skip_request: bool,
+    /// A script called `stop_execution()`.
+    pub stop_execution: bool,
     /// `"<script> error: <why>"` for the script that failed. The scripts
     /// after it didn't run, and its own effects were dropped.
     pub error: Option<String>,
@@ -234,6 +285,7 @@ impl ScriptInput {
             method: request.method.as_str().to_owned(),
             request_name: request.name.clone(),
             tags: request.tags.clone(),
+            iteration_data: Vec::new(),
             response: None,
         }
     }
@@ -284,6 +336,7 @@ impl Sent {
             method: request.method.as_str().to_owned(),
             request_name: request.name.clone(),
             tags: request.tags.clone(),
+            iteration_data: Vec::new(),
             response: Some(ScriptResponse {
                 status: response.status,
                 status_text: response.status_text.clone(),
@@ -313,6 +366,36 @@ fn response_headers(response: &HttpResponse) -> Vec<(String, String)> {
     headers
 }
 
+/// One folder's scripts in the chain, in the order the chain is assembled
+/// (outermost first).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FolderScripts<'a> {
+    pub pre_request: &'a str,
+    pub post_response: &'a str,
+    pub tests: &'a str,
+}
+
+/// Every collection and folder script that runs around one request.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ScriptChain<'a> {
+    pub flow: ScriptFlow,
+    pub collection_pre_request: &'a str,
+    pub collection_post_response: &'a str,
+    pub collection_tests: &'a str,
+    /// Folders from outermost to innermost.
+    pub folders: &'a [FolderScripts<'a>],
+    /// The current collection-run data row as name/value pairs.
+    pub iteration_data: &'a [(String, String)],
+}
+
+/// A phase's outcome and the variable scope with its runtime and collection
+/// writes applied, for resolving the request or running the next phase.
+#[derive(Debug, Clone)]
+pub struct ScopedScripts {
+    pub outcome: ScriptsOutcome,
+    pub scope: VariableScope,
+}
+
 /// Runs the global pre-request script, then `request`'s own, and unless one
 /// failed applies the headers and body they set to `request`, which is then
 /// ready to resolve and send.
@@ -339,8 +422,8 @@ pub fn prepare_in(
     prepare_with_collection_in(host, global, "", request, scope, env)
 }
 
-/// [`prepare_in`] with the collection's pre-request script, which runs after
-/// the global script and before the request's own.
+/// [`prepare_in`] with the collection's pre-request script, kept for callers
+/// that don't use a full [`ScriptChain`].
 pub fn prepare_with_collection_in(
     host: &impl ScriptHost,
     global: &str,
@@ -349,39 +432,70 @@ pub fn prepare_with_collection_in(
     scope: &VariableScope,
     env: Option<&mut AppEnvironment>,
 ) -> ScriptsOutcome {
-    let outcome = run_pre_request(host, global, collection_pre_request, request, scope, env);
+    let chain = ScriptChain {
+        collection_pre_request,
+        ..ScriptChain::default()
+    };
+    prepare_chain(host, global, &chain, request, scope, env).outcome
+}
+
+/// Runs the pre-request chain: global, then collection, folder (outermost to
+/// innermost) and request pre-request scripts. Scripts see the headers, body,
+/// variables and environment the ones before them left.
+pub fn prepare_chain(
+    host: &impl ScriptHost,
+    global: &str,
+    chain: &ScriptChain<'_>,
+    request: &mut Request,
+    scope: &VariableScope,
+    env: Option<&mut AppEnvironment>,
+) -> ScopedScripts {
+    let scripts = pre_scripts(global, chain, request);
+    let mut current = scope.clone();
+    let outcome = run_scripts(
+        host,
+        &scripts,
+        &mut current,
+        chain.iteration_data,
+        env,
+        |done, variables, env| {
+            if !done.changes_request() {
+                return ScriptInput::pre_request_in(request, &with_env(variables, env));
+            }
+            let mut so_far = request.clone();
+            done.apply_to(&mut so_far);
+            ScriptInput::pre_request_in(&so_far, &with_env(variables, env))
+        },
+    );
     if outcome.error.is_none() {
         outcome.apply_to(request);
     }
-    outcome
+    ScopedScripts {
+        outcome,
+        scope: current,
+    }
 }
 
-/// The pre-request scripts in order; each sees the headers and body the
-/// ones before it set.
-fn run_pre_request(
-    host: &impl ScriptHost,
-    global: &str,
-    collection_pre_request: &str,
-    request: &Request,
-    scope: &VariableScope,
-    env: Option<&mut AppEnvironment>,
-) -> ScriptsOutcome {
-    let scripts = [
+fn pre_scripts<'a>(
+    global: &'a str,
+    chain: &'a ScriptChain<'a>,
+    request: &'a Request,
+) -> Vec<(ScriptSource, &'a str)> {
+    let mut scripts = vec![
         (ScriptSource::GlobalPreRequest, global),
-        (ScriptSource::CollectionPreRequest, collection_pre_request),
         (
-            ScriptSource::PreRequest,
-            request.scripts.pre_request.as_str(),
+            ScriptSource::CollectionPreRequest,
+            chain.collection_pre_request,
         ),
     ];
-    run_scripts(host, &scripts, env, |done, env| {
-        if !done.changes_request() {
-            return ScriptInput::pre_request_in(request, &with_env(scope, env));
-        }
-        let mut so_far = request.clone();
-        done.apply_to(&mut so_far);
-        ScriptInput::pre_request_in(&so_far, &with_env(scope, env))
-    })
+    for folder in chain.folders {
+        scripts.push((ScriptSource::FolderPreRequest, folder.pre_request));
+    }
+    scripts.push((
+        ScriptSource::PreRequest,
+        request.scripts.pre_request.as_str(),
+    ));
+    scripts
 }
 
 /// Runs the global test script, then `request`'s own, against `response`.
@@ -393,14 +507,8 @@ pub fn run_tests(
     response: &HttpResponse,
     env: Option<&mut AppEnvironment>,
 ) -> ScriptsOutcome {
-    run_tests_in(
-        host,
-        global,
-        request,
-        response,
-        &VariableScope::from_env(env.as_deref()),
-        env,
-    )
+    let scope = VariableScope::from_env(env.as_deref());
+    run_tests_in(host, global, request, response, &scope, env)
 }
 
 /// [`run_tests`] with the request's other variable scopes.
@@ -430,9 +538,8 @@ pub struct CollectionResponseScripts<'a> {
     pub tests: &'a str,
 }
 
-/// [`run_tests_in`] with the collection's post-response script and tests:
-/// global tests, then the collection post-response script, its tests, and
-/// finally the request's own test script.
+/// [`run_tests_in`] with the collection's post-response script and tests,
+/// kept for callers that don't use a full [`ScriptChain`].
 pub fn run_tests_with_collection_in(
     host: &impl ScriptHost,
     global: &str,
@@ -442,24 +549,98 @@ pub fn run_tests_with_collection_in(
     scope: &VariableScope,
     env: Option<&mut AppEnvironment>,
 ) -> ScriptsOutcome {
-    let scripts = [
-        (ScriptSource::GlobalTest, global),
-        (
-            ScriptSource::CollectionPostResponse,
-            collection.post_response,
-        ),
-        (
-            ScriptSource::PostResponse,
-            request.scripts.post_response.as_str(),
-        ),
-        (ScriptSource::CollectionTest, collection.tests),
-        (ScriptSource::Test, request.scripts.test.as_str()),
-    ];
+    let chain = ScriptChain {
+        collection_post_response: collection.post_response,
+        collection_tests: collection.tests,
+        ..ScriptChain::default()
+    };
+    run_response_chain(host, global, &chain, request, response, scope, env).outcome
+}
+
+/// Runs the response chain: global test script, post-response scripts and
+/// then test scripts, ordered by the chain's flow and folders.
+pub fn run_response_chain(
+    host: &impl ScriptHost,
+    global_test: &str,
+    chain: &ScriptChain<'_>,
+    request: &Request,
+    response: &HttpResponse,
+    scope: &VariableScope,
+    env: Option<&mut AppEnvironment>,
+) -> ScopedScripts {
+    let scripts = response_scripts(global_test, chain, request);
     // As sent, before a test script changes a variable it was sent with.
     let sent = Sent::of(request, &with_env(scope, env.as_deref()));
-    run_scripts(host, &scripts, env, |_, env| {
-        sent.input(request, &with_env(scope, env), response)
-    })
+    let mut current = scope.clone();
+    let outcome = run_scripts(
+        host,
+        &scripts,
+        &mut current,
+        chain.iteration_data,
+        env,
+        |_, variables, env| sent.input(request, &with_env(variables, env), response),
+    );
+    ScopedScripts {
+        outcome,
+        scope: current,
+    }
+}
+
+fn response_scripts<'a>(
+    global: &'a str,
+    chain: &'a ScriptChain<'a>,
+    request: &'a Request,
+) -> Vec<(ScriptSource, &'a str)> {
+    let mut scripts = vec![(ScriptSource::GlobalTest, global)];
+    let request_post = request.scripts.post_response.as_str();
+    let request_test = request.scripts.test.as_str();
+    match chain.flow {
+        ScriptFlow::Sandwich => {
+            scripts.push((ScriptSource::PostResponse, request_post));
+            scripts.extend(
+                chain
+                    .folders
+                    .iter()
+                    .rev()
+                    .map(|f| (ScriptSource::FolderPostResponse, f.post_response)),
+            );
+            scripts.push((
+                ScriptSource::CollectionPostResponse,
+                chain.collection_post_response,
+            ));
+            scripts.push((ScriptSource::Test, request_test));
+            scripts.extend(
+                chain
+                    .folders
+                    .iter()
+                    .rev()
+                    .map(|f| (ScriptSource::FolderTest, f.tests)),
+            );
+            scripts.push((ScriptSource::CollectionTest, chain.collection_tests));
+        }
+        ScriptFlow::Sequential => {
+            scripts.push((
+                ScriptSource::CollectionPostResponse,
+                chain.collection_post_response,
+            ));
+            scripts.extend(
+                chain
+                    .folders
+                    .iter()
+                    .map(|f| (ScriptSource::FolderPostResponse, f.post_response)),
+            );
+            scripts.push((ScriptSource::PostResponse, request_post));
+            scripts.push((ScriptSource::CollectionTest, chain.collection_tests));
+            scripts.extend(
+                chain
+                    .folders
+                    .iter()
+                    .map(|f| (ScriptSource::FolderTest, f.tests)),
+            );
+            scripts.push((ScriptSource::Test, request_test));
+        }
+    }
+    scripts
 }
 
 /// `scope` with `env` as its current environment: the top `Environment`
@@ -496,17 +677,21 @@ pub fn with_env(scope: &VariableScope, env: Option<&AppEnvironment>) -> Variable
 }
 
 /// Runs the non-blank `scripts` in order until one fails, each with the
-/// input `input` builds from what ran before it and the environment as it
-/// left it.
+/// input `input` builds from what ran before it and the environment, scope
+/// and outcome as they were left.
 fn run_scripts(
     host: &impl ScriptHost,
     scripts: &[(ScriptSource, &str)],
+    scope: &mut VariableScope,
+    iteration_data: &[(String, String)],
     mut env: Option<&mut AppEnvironment>,
-    mut input: impl FnMut(&ScriptsOutcome, Option<&AppEnvironment>) -> ScriptInput,
+    mut input: impl FnMut(&ScriptsOutcome, &VariableScope, Option<&AppEnvironment>) -> ScriptInput,
 ) -> ScriptsOutcome {
     let mut outcome = ScriptsOutcome::default();
     for &(script, source) in scripts.iter().filter(|(_, s)| !s.trim().is_empty()) {
-        let effects = match host.run(source, input(&outcome, env.as_deref())) {
+        let mut built = input(&outcome, scope, env.as_deref());
+        built.iteration_data = iteration_data.to_vec();
+        let effects = match host.run(source, built) {
             Ok(effects) => effects,
             Err(e) => {
                 outcome.error = Some(format!("{} error: {e}", script.label()));
@@ -532,6 +717,22 @@ fn run_scripts(
                         outcome.method = Some(method);
                     }
                 }
+                Effect::SetRuntimeVar { name, value } => {
+                    scope.set_runtime_var(&name, &value);
+                    outcome.runtime_vars.insert(name, value);
+                }
+                Effect::SetCollectionVar { name, value } => {
+                    scope.set_collection_var(&name, &value);
+                    outcome.collection_vars.insert(name, value);
+                }
+                Effect::SetNextRequest(name) => {
+                    outcome.next_request = Some(match name {
+                        Some(name) => NextRequest::Name(name),
+                        None => NextRequest::Stop,
+                    });
+                }
+                Effect::SkipRequest => outcome.skip_request = true,
+                Effect::StopExecution => outcome.stop_execution = true,
                 Effect::Test { name, passed } => outcome.tests.push(TestResult { name, passed }),
                 Effect::Log(text) => outcome.logs.push(ScriptLog {
                     source: script,
@@ -660,6 +861,42 @@ pub(crate) mod tests {
         request.body.kind = BodyKind::Text;
         request.body.text = "typed".to_owned();
         request
+    }
+
+    fn folder<'a>(
+        pre_request: &'a str,
+        post_response: &'a str,
+        tests: &'a str,
+    ) -> FolderScripts<'a> {
+        FolderScripts {
+            pre_request,
+            post_response,
+            tests,
+        }
+    }
+
+    fn script_sources(host: &FakeHost) -> Vec<String> {
+        host.inputs
+            .borrow()
+            .iter()
+            .map(|(source, _)| source.clone())
+            .collect()
+    }
+
+    fn run_pre_request(
+        host: &impl ScriptHost,
+        global: &str,
+        collection_pre_request: &str,
+        request: &Request,
+        scope: &VariableScope,
+        env: Option<&mut AppEnvironment>,
+    ) -> ScriptsOutcome {
+        let chain = ScriptChain {
+            collection_pre_request,
+            ..ScriptChain::default()
+        };
+        let mut request = request.clone();
+        prepare_chain(host, global, &chain, &mut request, scope, env).outcome
     }
 
     fn row(key: &str, value: &str, enabled: bool) -> KeyValue {
@@ -1066,7 +1303,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn collection_post_response_and_tests_run_before_the_request_test() {
+    fn sandwich_flow_runs_collection_post_response_and_tests_around_the_request_test() {
         let host = FakeHost {
             effects: vec![
                 ("global tests", vec![Effect::Log("g".into())]),
@@ -1120,8 +1357,8 @@ pub(crate) mod tests {
             [
                 "global tests",
                 "collection post",
-                "collection tests",
-                "own test"
+                "own test",
+                "collection tests"
             ]
         );
         assert_eq!(
@@ -1138,7 +1375,287 @@ pub(crate) mod tests {
             ]
         );
         let names: Vec<&str> = outcome.tests.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["post", "collection", "request"]);
+        assert_eq!(names, ["post", "request", "collection"]);
+    }
+
+    #[test]
+    fn script_chain_orders_collection_folders_and_request_for_both_flows() {
+        let mut sent = request("request pre", "request test");
+        sent.scripts.post_response = "request post".into();
+        let iteration_data = vec![("id".to_owned(), "7".to_owned())];
+        let folders = [
+            folder("outer pre", "outer post", "outer test"),
+            folder("inner pre", "inner post", "inner test"),
+        ];
+
+        let pre_host = FakeHost::default();
+        let chain = ScriptChain {
+            flow: ScriptFlow::Sandwich,
+            collection_pre_request: "collection pre",
+            collection_post_response: "collection post",
+            collection_tests: "collection tests",
+            folders: &folders,
+            iteration_data: &iteration_data,
+        };
+        let prepared = prepare_chain(
+            &pre_host,
+            "global pre",
+            &chain,
+            &mut sent,
+            &VariableScope::empty(),
+            None,
+        );
+        assert!(prepared.outcome.error.is_none());
+        assert_eq!(
+            script_sources(&pre_host),
+            [
+                "global pre",
+                "collection pre",
+                "outer pre",
+                "inner pre",
+                "request pre"
+            ]
+        );
+        assert!(
+            pre_host
+                .inputs
+                .borrow()
+                .iter()
+                .all(|(_, input)| input.iteration_data == iteration_data)
+        );
+
+        let sandwich_host = FakeHost::default();
+        let sandwich = run_response_chain(
+            &sandwich_host,
+            "global test",
+            &chain,
+            &sent,
+            &HttpResponse::default(),
+            &prepared.scope,
+            None,
+        );
+        assert!(sandwich.outcome.error.is_none());
+        assert_eq!(
+            script_sources(&sandwich_host),
+            [
+                "global test",
+                "request post",
+                "inner post",
+                "outer post",
+                "collection post",
+                "request test",
+                "inner test",
+                "outer test",
+                "collection tests"
+            ]
+        );
+
+        let sequential_host = FakeHost::default();
+        let sequential = run_response_chain(
+            &sequential_host,
+            "global test",
+            &ScriptChain {
+                flow: ScriptFlow::Sequential,
+                ..chain
+            },
+            &sent,
+            &HttpResponse::default(),
+            &prepared.scope,
+            None,
+        );
+        assert!(sequential.outcome.error.is_none());
+        assert_eq!(
+            script_sources(&sequential_host),
+            [
+                "global test",
+                "collection post",
+                "outer post",
+                "inner post",
+                "request post",
+                "collection tests",
+                "outer test",
+                "inner test",
+                "request test"
+            ]
+        );
+    }
+
+    #[test]
+    fn runtime_and_collection_writes_update_the_scope_for_later_scripts_and_the_outcome() {
+        use crate::domain::environment::EnvVariable;
+        use crate::vars::VariableLayer;
+
+        let scope = VariableScope {
+            layers: vec![
+                VariableLayer::Global(BTreeMap::from([("shared".to_owned(), "global".to_owned())])),
+                VariableLayer::Collection(vec![EnvVariable::new(
+                    "tenant".to_owned(),
+                    "old".to_owned(),
+                )]),
+                VariableLayer::Environment(vec![EnvVariable::new(
+                    "shared".to_owned(),
+                    "env".to_owned(),
+                )]),
+            ],
+        };
+        let host = FakeHost {
+            effects: vec![(
+                "global pre",
+                vec![
+                    Effect::SetRuntimeVar {
+                        name: "token".into(),
+                        value: "runtime".into(),
+                    },
+                    Effect::SetCollectionVar {
+                        name: "tenant".into(),
+                        value: "new".into(),
+                    },
+                ],
+            )],
+            ..FakeHost::default()
+        };
+        let mut sent = request("collection pre", "");
+        sent.url = "https://api.test/{{token}}".into();
+        let chain = ScriptChain {
+            collection_pre_request: "collection pre",
+            ..ScriptChain::default()
+        };
+        let prepared = prepare_chain(&host, "global pre", &chain, &mut sent, &scope, None);
+
+        assert_eq!(
+            prepared.outcome.runtime_vars,
+            BTreeMap::from([("token".to_owned(), "runtime".to_owned())])
+        );
+        assert_eq!(
+            prepared.outcome.collection_vars,
+            BTreeMap::from([("tenant".to_owned(), "new".to_owned())])
+        );
+        let inputs = host.inputs.borrow();
+        let collection_input = &inputs[1].1;
+        assert!(
+            collection_input
+                .env
+                .contains(&("token".to_owned(), "runtime".to_owned()))
+        );
+        assert!(
+            collection_input
+                .env
+                .contains(&("tenant".to_owned(), "new".to_owned()))
+        );
+        assert_eq!(prepared.scope.get("token").as_deref(), Some("runtime"));
+        assert_eq!(prepared.scope.get("tenant").as_deref(), Some("new"));
+        assert_eq!(
+            prepared.scope.get("shared").as_deref(),
+            Some("env"),
+            "a collection write stays below the environment layer"
+        );
+        drop(inputs);
+        assert_eq!(
+            sent.resolve_in(&prepared.scope).full_url(),
+            "https://api.test/runtime"
+        );
+    }
+
+    #[test]
+    fn response_writes_flow_to_later_response_scripts_and_runner_control_is_collected() {
+        let host = FakeHost {
+            effects: vec![
+                (
+                    "request post",
+                    vec![
+                        Effect::SetRuntimeVar {
+                            name: "late".into(),
+                            value: "yes".into(),
+                        },
+                        Effect::SetCollectionVar {
+                            name: "tenant".into(),
+                            value: "later".into(),
+                        },
+                        Effect::StopExecution,
+                    ],
+                ),
+                (
+                    "request test",
+                    vec![
+                        Effect::SetNextRequest(Some("Next name".into())),
+                        Effect::SkipRequest,
+                    ],
+                ),
+            ],
+            ..FakeHost::default()
+        };
+        let mut sent = request("", "request test");
+        sent.scripts.post_response = "request post".into();
+        let scope = VariableScope {
+            layers: vec![VariableLayer::Collection(vec![
+                crate::domain::environment::EnvVariable::new("tenant".to_owned(), "old".to_owned()),
+            ])],
+        };
+        let chain = ScriptChain {
+            collection_post_response: "collection post",
+            collection_tests: "collection tests",
+            ..ScriptChain::default()
+        };
+        let done = run_response_chain(
+            &host,
+            "",
+            &chain,
+            &sent,
+            &HttpResponse::default(),
+            &scope,
+            None,
+        );
+        assert!(done.outcome.error.is_none());
+        assert!(done.outcome.stop_execution);
+        assert!(
+            done.outcome.skip_request,
+            "effects are collected whatever the phase"
+        );
+        assert_eq!(
+            done.outcome.next_request,
+            Some(NextRequest::Name("Next name".into()))
+        );
+        assert_eq!(
+            done.outcome.runtime_vars,
+            BTreeMap::from([("late".to_owned(), "yes".to_owned())])
+        );
+        assert_eq!(
+            done.outcome.collection_vars,
+            BTreeMap::from([("tenant".to_owned(), "later".to_owned())])
+        );
+        let inputs = host.inputs.borrow();
+        assert!(
+            inputs[1]
+                .1
+                .env
+                .contains(&("late".to_owned(), "yes".to_owned())),
+            "the request test sees the runtime variable its post script set"
+        );
+        assert!(
+            inputs[1]
+                .1
+                .env
+                .contains(&("tenant".to_owned(), "later".to_owned()))
+        );
+        drop(inputs);
+        assert_eq!(done.scope.get("late").as_deref(), Some("yes"));
+        assert_eq!(done.scope.get("tenant").as_deref(), Some("later"));
+
+        let stop_host = FakeHost {
+            effects: vec![("request test", vec![Effect::SetNextRequest(None)])],
+            ..FakeHost::default()
+        };
+        let stopped = run_response_chain(
+            &stop_host,
+            "",
+            &chain,
+            &sent,
+            &HttpResponse::default(),
+            &scope,
+            None,
+        );
+        assert_eq!(stopped.outcome.next_request, Some(NextRequest::Stop));
+        assert!(!stopped.outcome.stop_execution);
     }
 
     #[test]
@@ -1223,7 +1740,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn post_response_script_runs_after_collection_post_response_and_before_tests() {
+    fn sandwich_flow_runs_request_post_response_before_collection_post_response() {
         let host = FakeHost {
             effects: vec![
                 ("collection post", vec![Effect::Log("c".into())]),
@@ -1258,17 +1775,17 @@ pub(crate) mod tests {
             .iter()
             .map(|(source, _)| source.clone())
             .collect();
-        assert_eq!(sources, ["collection post", "own post", "own test"]);
+        assert_eq!(sources, ["own post", "collection post", "own test"]);
         assert_eq!(
             outcome.logs,
             [
                 ScriptLog {
-                    source: ScriptSource::CollectionPostResponse,
-                    text: "c".into()
-                },
-                ScriptLog {
                     source: ScriptSource::PostResponse,
                     text: "p".into()
+                },
+                ScriptLog {
+                    source: ScriptSource::CollectionPostResponse,
+                    text: "c".into()
                 }
             ]
         );
@@ -1319,5 +1836,68 @@ pub(crate) mod tests {
         assert_eq!(pre.request_name, "List items");
         assert_eq!(pre.tags, ["smoke"]);
         let _ = host;
+    }
+
+    #[test]
+    fn folder_script_errors_use_the_folder_label_and_last_write_wins() {
+        let host = FakeHost {
+            effects: vec![
+                (
+                    "first",
+                    vec![
+                        Effect::SetRuntimeVar {
+                            name: "token".into(),
+                            value: "one".into(),
+                        },
+                        Effect::SetCollectionVar {
+                            name: "tenant".into(),
+                            value: "one".into(),
+                        },
+                    ],
+                ),
+                (
+                    "second",
+                    vec![
+                        Effect::SetRuntimeVar {
+                            name: "token".into(),
+                            value: "two".into(),
+                        },
+                        Effect::SetCollectionVar {
+                            name: "tenant".into(),
+                            value: "two".into(),
+                        },
+                    ],
+                ),
+            ],
+            ..FakeHost::default()
+        };
+        let mut sent = request("second", "");
+        let folders = [folder("first", "", ""), folder("fail", "", "")];
+        let mut chain = ScriptChain {
+            folders: &folders[..1],
+            ..ScriptChain::default()
+        };
+        let prepared = prepare_chain(&host, "", &chain, &mut sent, &VariableScope::empty(), None);
+        assert!(prepared.outcome.error.is_none());
+        assert_eq!(
+            prepared.outcome.runtime_vars,
+            BTreeMap::from([("token".to_owned(), "two".to_owned())])
+        );
+        assert_eq!(
+            prepared.outcome.collection_vars,
+            BTreeMap::from([("tenant".to_owned(), "two".to_owned())])
+        );
+
+        chain.folders = &folders[1..];
+        let failed = prepare_chain(&host, "", &chain, &mut sent, &VariableScope::empty(), None);
+        assert_eq!(
+            failed.outcome.error.as_deref(),
+            Some("Folder pre-request script error: line 1: boom")
+        );
+        assert_eq!(
+            ScriptSource::FolderPostResponse.label(),
+            "Folder post-response script"
+        );
+        assert_eq!(ScriptSource::FolderTest.label(), "Folder test script");
     }
 }

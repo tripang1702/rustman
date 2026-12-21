@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use super::collection::{Collection, CollectionAuth, SavedRequest};
 use super::environment::EnvVariable;
-use super::model::AuthSettings;
+use super::model::{AuthSettings, Scripts};
 
 /// A folder inside a collection. Groups nest to any depth.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -29,6 +29,9 @@ pub struct Group {
     /// Tags inherited by requests in this folder and below.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Folder-level pre-request, post-response and test scripts.
+    #[serde(default, skip_serializing_if = "Scripts::is_empty")]
+    pub scripts: Scripts,
 }
 
 impl Group {
@@ -49,6 +52,7 @@ impl Group {
             variables: Vec::new(),
             auth: None,
             tags: Vec::new(),
+            scripts: Scripts::default(),
         }
     }
 }
@@ -96,6 +100,9 @@ pub struct ImportedGroup {
     /// Tags inherited by requests in this folder and below.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Folder-level pre-request, post-response and test scripts.
+    #[serde(default, skip_serializing_if = "Scripts::is_empty")]
+    pub scripts: Scripts,
 }
 
 impl From<&ImportedGroup> for Group {
@@ -111,6 +118,7 @@ impl From<&ImportedGroup> for Group {
             variables: g.variables.clone(),
             auth: g.auth.clone(),
             tags: g.tags.clone(),
+            scripts: g.scripts.clone(),
         }
     }
 }
@@ -214,6 +222,7 @@ fn subtree(
             variables: g.variables.clone(),
             auth: g.auth.clone(),
             tags: g.tags.clone(),
+            scripts: g.scripts.clone(),
         })
         .collect()
 }
@@ -249,6 +258,7 @@ mod tests {
             variables: Vec::new(),
             auth: None,
             tags: Vec::new(),
+            scripts: Scripts::default(),
         }
     }
 

@@ -280,6 +280,7 @@ fn make_synthetic(dir: &Path) -> String {
             variables: Vec::new(),
             auth: None,
             tags: Vec::new(),
+            scripts: Default::default(),
         };
         storage::create_group(&conn, &group).unwrap();
         for i in (f..SYNTH_REQUESTS).step_by(SYNTH_FOLDERS) {
@@ -544,6 +545,7 @@ fn bench_everyday() {
         tab_id,
         env_id: None,
         request,
+        runtime_vars: Default::default(),
         response,
     };
     round_trip(s, "HttpResponse", &mut state, Message::App(AppMsg::HttpResponse { generation, result: Box::new(result) }));

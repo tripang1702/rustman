@@ -2,19 +2,21 @@
 //! they choose `Inherit`. `Inherit` defers to the parent folder, then the
 //! collection; every other choice, No Auth included, stops the chain here.
 
-use iced::widget::{Space, column, container, pick_list, row, text, text_input};
-use iced::{Alignment, Element, Length, Padding};
+use iced::widget::{Space, column, container, pick_list, row, text, text_editor, text_input};
+use iced::{Alignment, Background, Border, Element, Length, Padding};
 
 use crate::app::AppState;
 use crate::domain::request::AuthType;
 use crate::message::{FolderAuthDialogMsg, Message, SidebarMsg};
-use crate::ui::components::Surface;
+use crate::ui::components::{Surface, field};
 use crate::ui::components::auth_forms::{
     self, AwsV4Form, AwsV4FormMsg, FormStyle, OAuth2Form, OAuth2FormMsg,
 };
 use crate::ui::components::scroll;
 use crate::ui::styles;
-use crate::ui::theme::{SPACE_MD, SPACE_XS, TEXT_CAPTION, TEXT_SM, Tokens};
+use crate::ui::theme::{
+    HAIRLINE, MONO, RADIUS_SM, SPACE_MD, SPACE_XS, TEXT_CAPTION, TEXT_SM, Tokens, UI_FONT_MEDIUM,
+};
 
 use super::{Dialog, cancel, title};
 
@@ -244,7 +246,36 @@ pub(in crate::ui::layout) fn folder_auth_dialog(state: &AppState) -> Element<'_,
     ]
     .spacing(8)
     .align_y(Alignment::Center);
-    let body = column![
+    let scripts = column![
+        text("Scripts")
+            .size(TEXT_SM)
+            .font(UI_FONT_MEDIUM)
+            .color(t.on_raised.text_muted),
+        script_editor(
+            t,
+            "Pre-request",
+            "Runs for every request in this folder and nested folders.",
+            &dialog.pre_request_editor,
+            |action| send(FolderAuthDialogMsg::PreRequestEdited(action)),
+        ),
+        script_editor(
+            t,
+            "Post-response",
+            "Runs after the response arrives, ordered by the collection's script flow.",
+            &dialog.post_response_editor,
+            |action| send(FolderAuthDialogMsg::PostResponseEdited(action)),
+        ),
+        script_editor(
+            t,
+            "Tests",
+            "Runs after post-response scripts; use test(name, condition).",
+            &dialog.tests_editor,
+            |action| send(FolderAuthDialogMsg::TestsEdited(action)),
+        ),
+    ]
+    .spacing(SPACE_MD)
+    .width(Length::Fill);
+    let body_content = column![
         picker,
         Space::new().height(SPACE_XS),
         fields,
@@ -254,13 +285,16 @@ pub(in crate::ui::layout) fn folder_auth_dialog(state: &AppState) -> Element<'_,
             t,
             "Comma-separated; inherited by requests in this folder and used by the collection runner."
         ),
+        Space::new().height(SPACE_MD),
+        scripts,
     ]
     .spacing(SPACE_MD)
-        .width(Length::Fill)
-        .padding(Padding {
-            top: SPACE_MD,
-            ..Padding::ZERO
-        });
+    .width(Length::Fill)
+    .padding(Padding {
+        top: SPACE_MD,
+        ..Padding::ZERO
+    });
+    let body = scroll::vertical(t, body_content).height(Length::Fixed(480.0));
     Dialog {
         width: WIDTH,
         title: title(t, format!("Folder settings · {name}")),
@@ -270,6 +304,47 @@ pub(in crate::ui::layout) fn folder_auth_dialog(state: &AppState) -> Element<'_,
         dismiss: send(FolderAuthDialogMsg::Closed),
     }
     .view(t)
+}
+
+fn script_editor<'a>(
+    t: &'a Tokens,
+    label: &'static str,
+    description: &'static str,
+    content: &'a text_editor::Content,
+    on_action: impl Fn(text_editor::Action) -> Message + 'a,
+) -> Element<'a, Message> {
+    let editor = text_editor(content)
+        .on_action(on_action)
+        .font(MONO)
+        .size(TEXT_SM)
+        .height(Length::Fill)
+        .padding(SPACE_MD)
+        .style(move |_, status| text_editor::Style {
+            background: Background::Color(t.surface),
+            border: Border {
+                color: field::field_border(
+                    t,
+                    Surface::Canvas,
+                    !matches!(status, text_editor::Status::Active | text_editor::Status::Disabled),
+                ),
+                width: HAIRLINE,
+                radius: RADIUS_SM.into(),
+            },
+            placeholder: t.text_subtle,
+            value: t.text,
+            selection: field::selection(t),
+        });
+    column![
+        text(label)
+            .size(TEXT_SM)
+            .font(UI_FONT_MEDIUM)
+            .color(t.on_raised.text_muted),
+        text(description).size(TEXT_CAPTION).color(t.text_subtle),
+        container(editor).height(Length::Fixed(110.0)),
+    ]
+    .spacing(4)
+    .width(Length::Fill)
+    .into()
 }
 
 fn field_label<'a>(t: &'a Tokens, label: &'static str) -> Element<'a, Message> {

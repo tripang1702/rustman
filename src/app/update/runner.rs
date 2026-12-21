@@ -439,6 +439,23 @@ fn finish(state: &mut AppState, outcome: Result<RunnerFinished, String>) {
                     state.write(vec![Change::PutEnvironment(env)]);
                 }
             }
+            let mut collection_changes = Vec::new();
+            for (collection_id, writes) in &report.collection_vars_changed {
+                if let Some(collection) = state
+                    .collections
+                    .iter_mut()
+                    .find(|c| &c.id == collection_id)
+                    && crate::app::scripting::apply_collection_vars(collection, writes)
+                {
+                    collection_changes.push(Change::SetCollectionVariables {
+                        id: collection.id.clone(),
+                        variables: collection.variables.clone(),
+                    });
+                }
+            }
+            if !collection_changes.is_empty() {
+                state.write(collection_changes);
+            }
             let outcomes: Vec<RequestOutcome> = report.outcomes().cloned().collect();
             let runner = &mut state.runner;
             runner.outcomes = outcomes;
@@ -629,6 +646,7 @@ mod tests {
             }],
             passed: status < 400,
             skipped: false,
+            skip_reason: None,
             request: rustman_core::domain::model::Request::from(saved),
             response: None,
         }
@@ -977,6 +995,7 @@ mod tests {
             }],
             cancelled: false,
             env_changed: true,
+            collection_vars_changed: Default::default(),
             secret_values: Vec::new(),
         };
         let _ = send(
@@ -1005,6 +1024,71 @@ mod tests {
             Some("new"),
             "and is written to the store"
         );
+    }
+
+    #[test]
+    fn a_script_collection_variable_change_is_applied_and_persisted_when_the_run_finishes() {
+        let dir = TempDir::new("runner-collection-vars");
+        let mut state = crate::app::boot::load(dir.path().to_path_buf());
+        let mut collection = Collection::new("Shop".into());
+        collection.id = "col".into();
+        collection.variables = vec![EnvVariable::new("tenant".into(), "old".into())];
+        state.write(vec![Change::PutCollection(collection.clone())]);
+        state.collections.push(collection);
+        state.runner.open = true;
+        state.runner.generation = 4;
+        state.runner.phase = RunnerPhase::Running;
+        state.runner.planned_total = 1;
+        let report = RunReport {
+            iterations: vec![IterationReport {
+                iteration: 1,
+                data: Default::default(),
+                outcomes: vec![outcome(1, "One", 200)],
+            }],
+            cancelled: false,
+            env_changed: false,
+            collection_vars_changed: BTreeMap::from([(
+                "col".to_owned(),
+                BTreeMap::from([
+                    ("tenant".to_owned(), "new".to_owned()),
+                    ("fresh".to_owned(), "1".to_owned()),
+                ]),
+            )]),
+            secret_values: Vec::new(),
+        };
+        let _ = send(
+            &mut state,
+            RunnerMsg::Finished {
+                generation: 4,
+                outcome: Ok(RunnerFinished {
+                    report,
+                    env: None,
+                    env_id: None,
+                }),
+            },
+        );
+        assert_eq!(state.runner.phase, RunnerPhase::Done);
+        let value = |rows: &[EnvVariable], key: &str| {
+            rows.iter()
+                .find(|v| v.key == key)
+                .map(|v| (v.value.clone(), v.enabled))
+        };
+        let rows = &state.collections[0].variables;
+        assert_eq!(value(rows, "tenant"), Some(("new".to_owned(), true)));
+        assert_eq!(value(rows, "fresh"), Some(("1".to_owned(), true)));
+        let conn = state.db();
+        let store = rustman_store::SqliteStore::from_connection(conn);
+        let workspace = store.load_workspace().unwrap();
+        let saved = workspace
+            .collections
+            .iter()
+            .find(|c| c.id == "col")
+            .unwrap();
+        assert_eq!(
+            value(&saved.variables, "tenant"),
+            Some(("new".to_owned(), true))
+        );
+        assert_eq!(value(&saved.variables, "fresh"), Some(("1".to_owned(), true)));
     }
 
     #[test]
@@ -1085,6 +1169,7 @@ mod tests {
                         }],
                         cancelled: true,
                         env_changed: false,
+                        collection_vars_changed: Default::default(),
                         secret_values: Vec::new(),
                     },
                     env: None,
