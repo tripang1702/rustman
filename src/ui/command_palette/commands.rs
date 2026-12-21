@@ -43,13 +43,16 @@ const fn suggested(command: Command) -> Command {
     }
 }
 
-pub static COMMANDS: [Command; 22] = [
+pub static COMMANDS: [Command; 23] = [
     suggested(command("New Tab", Some("T"), icons::plus, || Message::Request(RequestMsg::NewTab))),
     command("Send Request", Some("Enter"), icons::send, || Message::Request(RequestMsg::Send)),
     command("Save Request", Some("S"), icons::check, || Message::Request(RequestMsg::SaveRequest)),
     command("Close Tab", Some("W"), icons::close, || Message::Request(RequestMsg::CloseCurrentTab)),
     command("Focus URL Bar", Some("L"), icons::globe, || Message::App(AppMsg::FocusUrlBar)),
     command("Export Request as cURL", Some("E"), icons::curl, || Message::Request(RequestMsg::ExportCurl)),
+    command("Generate Code Snippet", None, icons::code, || {
+        Message::Request(RequestMsg::OpenCodeGenerator)
+    }),
     command("Import cURL / HTTPie Command", None, icons::import, || {
         Message::Request(RequestMsg::OpenImportDialog)
     }),

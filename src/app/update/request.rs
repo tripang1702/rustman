@@ -31,14 +31,17 @@ fn parse_ms(text: &str) -> Option<u64> {
     text.trim().parse::<u64>().ok().filter(|ms| *ms > 0)
 }
 
-/// The active tab as a cURL command. `{{variables}}` are filled from the
-/// active environment, so the command runs as copied, unless the user
-/// asked to keep them. Inherited auth and collection headers are applied
-/// the same way they are when the request is sent.
-fn export_curl(state: &AppState) -> Result<String, String> {
+/// The active tab as code for `target`. `{{variables}}` are filled from the
+/// active environment, so the snippet runs as copied, unless the user asked
+/// to keep them. Inherited auth and collection headers are applied the same
+/// way they are when the request is sent.
+fn export_code(
+    state: &AppState,
+    target: crate::services::codegen::Target,
+) -> Result<String, String> {
     use rustman_core::vars::VariableScope;
     let tab = state.tabs.active_tab();
-    let scope = if state.chrome.curl_keep_variables {
+    let scope = if state.chrome.codegen_keep_variables {
         VariableScope::empty()
     } else {
         state.scope_for_tab(tab, state.active_env())
@@ -55,7 +58,21 @@ fn export_curl(state: &AppState) -> Result<String, String> {
             &state.groups,
         );
     }
-    curl::export(&request.resolve_in(&scope))
+    crate::services::codegen::generate(&request.resolve_in(&scope), target)
+}
+
+/// Opens the code dialog on `target`, showing it only when the request can
+/// be generated (an invalid GraphQL variables document reports a status).
+fn open_codegen(state: &mut AppState, target: crate::services::codegen::Target) -> Task<Message> {
+    state.chrome.codegen_target = target;
+    match export_code(state, target) {
+        Ok(snippet) => {
+            state.codegen_snippet = snippet;
+            state.codegen_open = true;
+        }
+        Err(err) => state.status_message = Some(err),
+    }
+    Task::none()
 }
 
 /// Sends the active tab unless its URL is empty, and records what went out
@@ -1219,27 +1236,36 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
             };
             tab.body_editor.set_indent_style(style);
         }
-        RequestMsg::ExportCurl => match export_curl(state) {
-            Ok(cmd) => {
-                state.curl_modal_command = cmd;
-                state.curl_modal_open = true;
-            }
-            Err(err) => state.status_message = Some(err),
-        },
-        RequestMsg::CurlKeepVariablesToggled => {
-            state.chrome.curl_keep_variables = !state.chrome.curl_keep_variables;
-            match export_curl(state) {
-                Ok(cmd) => state.curl_modal_command = cmd,
+        RequestMsg::ExportCurl => {
+            return open_codegen(state, crate::services::codegen::Target::Curl);
+        }
+        RequestMsg::OpenCodeGenerator => {
+            return open_codegen(state, state.chrome.codegen_target);
+        }
+        RequestMsg::CodegenTargetChanged(target) => {
+            return open_codegen(state, target);
+        }
+        RequestMsg::CodegenKeepVariablesToggled => {
+            state.chrome.codegen_keep_variables = !state.chrome.codegen_keep_variables;
+            match export_code(state, state.chrome.codegen_target) {
+                Ok(snippet) => state.codegen_snippet = snippet,
                 Err(err) => state.status_message = Some(err),
             }
         }
-        RequestMsg::CloseCurlModal => {
-            state.curl_modal_open = false;
+        RequestMsg::CloseCodegenModal => {
+            state.codegen_open = false;
         }
-        RequestMsg::CopyCurlToClipboard => {
-            let cmd = state.curl_modal_command.clone();
-            state.status_message = Some("cURL command copied!".to_owned());
-            return iced::clipboard::write::<Message>(cmd);
+        RequestMsg::CopyCodegenToClipboard => {
+            let snippet = state.codegen_snippet.clone();
+            let target = state.chrome.codegen_target;
+            state.status_message = Some(
+                if target == crate::services::codegen::Target::Curl {
+                    "cURL command copied!".to_owned()
+                } else {
+                    "Code snippet copied!".to_owned()
+                },
+            );
+            return iced::clipboard::write::<Message>(snippet);
         }
         RequestMsg::BodyTypeChanged(b) => {
             if tab.body_type != b {
@@ -1934,7 +1960,7 @@ mod curl_export_tests {
         tab.saved_as = Some(("col".into(), "req".into()));
         tab.auth_type = AuthType::Inherit;
 
-        let cmd = export_curl(&state).unwrap();
+        let cmd = export_code(&state, crate::services::codegen::Target::Curl).unwrap();
         assert!(
             cmd.contains("--header 'Authorization: Bearer collection-token'"),
             "{cmd}"
@@ -1967,7 +1993,7 @@ mod curl_export_tests {
         tab.saved_group_id = Some("folder".into());
         tab.auth_type = AuthType::Inherit;
 
-        let cmd = export_curl(&state).unwrap();
+        let cmd = export_code(&state, crate::services::codegen::Target::Curl).unwrap();
         assert!(cmd.contains("--user u:p"), "{cmd}");
         assert!(!cmd.contains("collection-token"), "{cmd}");
     }
@@ -1982,13 +2008,13 @@ mod curl_export_tests {
             ..CollectionAuth::default()
         };
         let (_dir, mut state) = state_with_collection(settings);
-        state.chrome.curl_keep_variables = true;
+        state.chrome.codegen_keep_variables = true;
         let tab = state.tabs.active_tab_mut();
         tab.set_url("https://x.io".into());
         tab.saved_as = Some(("col".into(), "req".into()));
         tab.auth_type = AuthType::Inherit;
 
-        let cmd = export_curl(&state).unwrap();
+        let cmd = export_code(&state, crate::services::codegen::Target::Curl).unwrap();
         assert!(cmd.contains("--header 'Authorization: Bearer {{token}}'"), "{cmd}");
     }
 
@@ -2009,6 +2035,144 @@ mod curl_export_tests {
         assert_eq!(back.auth_type, AuthType::Bearer);
         assert_eq!(back.bearer_token, "tok");
         assert_eq!(back.body_editor.content(), "{\"a\":1}");
+    }
+
+    use crate::services::codegen::Target;
+
+    #[test]
+    fn code_generator_opens_in_python_and_switches_languages() {
+        let dir = crate::test_support::TempDir::new("codegen-open");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        {
+            let tab = state.tabs.active_tab_mut();
+            tab.method = HttpMethod::Post;
+            tab.set_url("https://api.example.com/items".into());
+            tab.body_type = BodyType::Json;
+            tab.reset_body_editor("{\"name\":\"Rustman\"}");
+            tab.auth_type = AuthType::Bearer;
+            tab.bearer_token = "token-1".into();
+        }
+
+        let _ = handle(&mut state, RequestMsg::OpenCodeGenerator);
+        assert!(state.codegen_open);
+        assert_eq!(state.chrome.codegen_target, Target::Python);
+        assert!(state.codegen_snippet.contains("import requests"), "{}", state.codegen_snippet);
+        assert!(state.codegen_snippet.contains("Bearer token-1"), "{}", state.codegen_snippet);
+        assert!(state.codegen_snippet.contains("https://api.example.com/items"));
+
+        let _ = handle(&mut state, RequestMsg::CodegenTargetChanged(Target::Go));
+        assert!(state.codegen_open);
+        assert_eq!(state.chrome.codegen_target, Target::Go);
+        assert!(state.codegen_snippet.contains("package main"), "{}", state.codegen_snippet);
+
+        let _ = handle(&mut state, RequestMsg::ExportCurl);
+        assert_eq!(state.chrome.codegen_target, Target::Curl);
+        assert!(state.codegen_snippet.starts_with("curl "), "{}", state.codegen_snippet);
+        assert!(state.codegen_snippet.contains("--header 'Authorization: Bearer token-1'"));
+
+        let _ = handle(&mut state, RequestMsg::CloseCodegenModal);
+        assert!(!state.codegen_open);
+    }
+
+    #[test]
+    fn codegen_dialog_messages_are_transient() {
+        for msg in [
+            RequestMsg::ExportCurl,
+            RequestMsg::OpenCodeGenerator,
+            RequestMsg::CodegenTargetChanged(Target::Go),
+            RequestMsg::CodegenKeepVariablesToggled,
+            RequestMsg::CloseCodegenModal,
+            RequestMsg::CopyCodegenToClipboard,
+        ] {
+            assert!(
+                !crate::app::update::marks_session_dirty(&Message::Request(msg)),
+                "opening or using the code dialog must not schedule a save"
+            );
+        }
+    }
+
+    #[test]
+    fn codegen_copy_copies_the_shown_snippet() {
+        fn clipboard_write(task: Task<Message>) -> Option<String> {
+            use futures_util::StreamExt;
+            use iced_runtime::{Action, clipboard::Action as Clipboard};
+            let stream = iced_runtime::task::into_stream(task)?;
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(
+                    stream
+                        .filter_map(|action| async move {
+                            match action {
+                                Action::Clipboard(Clipboard::Write { contents, .. }) => Some(contents),
+                                _ => None,
+                            }
+                        })
+                        .collect::<Vec<_>>(),
+                )
+                .into_iter()
+                .next()
+        }
+
+        let dir = crate::test_support::TempDir::new("codegen-copy");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        state.tabs.active_tab_mut().set_url("https://api.example.com/items".into());
+        let _ = handle(&mut state, RequestMsg::OpenCodeGenerator);
+        let task = handle(&mut state, RequestMsg::CopyCodegenToClipboard);
+        assert_eq!(clipboard_write(task).as_deref(), Some(state.codegen_snippet.as_str()));
+        assert_eq!(state.status_message.as_deref(), Some("Code snippet copied!"));
+
+        let _ = handle(&mut state, RequestMsg::ExportCurl);
+        let task = handle(&mut state, RequestMsg::CopyCodegenToClipboard);
+        assert_eq!(clipboard_write(task).as_deref(), Some(state.codegen_snippet.as_str()));
+        assert_eq!(state.status_message.as_deref(), Some("cURL command copied!"));
+    }
+
+    #[test]
+    fn codegen_applies_inherited_auth_headers_and_variables() {
+        use crate::domain::collection::{CollectionAuth, CollectionSettings};
+        use crate::domain::environment::{AppEnvironment, EnvVariable};
+        let mut settings = CollectionSettings::default();
+        settings.headers = vec![KeyValue {
+            id: "hc".into(),
+            key: "X-Collection".into(),
+            value: "from-collection".into(),
+            enabled: true,
+        }];
+        settings.auth = CollectionAuth {
+            auth_type: AuthType::Bearer,
+            bearer_token: "{{token}}".into(),
+            ..CollectionAuth::default()
+        };
+        let (_dir, mut state) = state_with_collection(settings);
+        state.environments.push(AppEnvironment {
+            id: "env".into(),
+            name: "env".into(),
+            variables: [("base", "https://api.example.com"), ("token", "env-token")]
+                .into_iter()
+                .map(|(k, v)| EnvVariable::new(k.to_owned(), v.to_owned()))
+                .collect(),
+            is_active: true,
+            color: None,
+            parent_id: None,
+        });
+        let tab = state.tabs.active_tab_mut();
+        tab.set_url("{{base}}/items".into());
+        tab.saved_as = Some(("col".into(), "req".into()));
+        tab.auth_type = AuthType::Inherit;
+
+        let _ = handle(&mut state, RequestMsg::OpenCodeGenerator);
+        let snippet = &state.codegen_snippet;
+        assert!(snippet.contains("https://api.example.com/items"), "{snippet}");
+        assert!(snippet.contains("Bearer env-token"), "{snippet}");
+        assert!(snippet.contains("X-Collection"), "{snippet}");
+        assert!(snippet.contains("from-collection"), "{snippet}");
+
+        let _ = handle(&mut state, RequestMsg::CodegenKeepVariablesToggled);
+        let snippet = &state.codegen_snippet;
+        assert!(snippet.contains("{{base}}/items"), "{snippet}");
+        assert!(snippet.contains("Bearer {{token}}"), "{snippet}");
     }
 }
 

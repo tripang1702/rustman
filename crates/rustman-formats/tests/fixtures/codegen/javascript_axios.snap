@@ -1,0 +1,56 @@
+--- json ---
+import axios from "axios";
+
+const url = "https://api.example.com/v1/items?tag=a%20b";
+const headers = {
+  "Authorization": "Bearer secret-token",
+  "Content-Type": "application/json",
+  "X-Trace": "abc123",
+};
+const payload = "{\"name\":\"Rustman\"}";
+const response = await axios.request({
+  method: "post",
+  url,
+  headers,
+  data: payload,
+});
+console.log(response.status);
+console.log(response.data);
+--- urlencoded ---
+import axios from "axios";
+
+const url = "https://api.example.com/login";
+const headers = {
+  "X-Trace": "abc123",
+  "Content-Type": "application/x-www-form-urlencoded",
+};
+const body = new URLSearchParams([
+  ["user", "rustman"],
+  ["note", "a b&c"],
+]);
+const response = await axios.request({
+  method: "post",
+  url,
+  headers,
+  data: body,
+});
+console.log(response.status);
+console.log(response.data);
+--- multipart ---
+import axios from "axios";
+
+const url = "https://api.example.com/upload";
+const headers = {
+  "X-Trace": "abc123",
+};
+const body = new FormData();
+body.append("name", "rustman");
+body.append("avatar", new Blob([/* contents of avatar.png */], { type: "image/png" }), "avatar.png");
+const response = await axios.request({
+  method: "post",
+  url,
+  headers,
+  data: body,
+});
+console.log(response.status);
+console.log(response.data);

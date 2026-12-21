@@ -553,10 +553,13 @@ pub enum RequestMsg {
         file: Option<(String, Result<Vec<u8>, String>)>,
     },
     ExportCurl,
-    /// The cURL dialog's "keep {{variables}}" toggle.
-    CurlKeepVariablesToggled,
-    CloseCurlModal,
-    CopyCurlToClipboard,
+    /// Open the code generator with the last chosen language.
+    OpenCodeGenerator,
+    CodegenTargetChanged(crate::services::codegen::Target),
+    /// The code dialog's "keep {{variables}}" toggle.
+    CodegenKeepVariablesToggled,
+    CloseCodegenModal,
+    CopyCodegenToClipboard,
     FormatBody,
     ToggleBodyIndentStyle,
     CommentToggle,

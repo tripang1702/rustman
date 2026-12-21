@@ -1,0 +1,71 @@
+--- json ---
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+
+val client = OkHttpClient()
+val body = "{\"name\":\"Rustman\"}".toRequestBody("application/json".toMediaType())
+
+val request = Request.Builder()
+    .url("https://api.example.com/v1/items?tag=a%20b")
+    .header("Authorization", "Bearer secret-token")
+    .header("Content-Type", "application/json")
+    .header("X-Trace", "abc123")
+    .method("POST", body)
+    .build()
+
+client.newCall(request).execute().use { response ->
+    println(response.code)
+    println(response.body?.string())
+}
+--- urlencoded ---
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+
+val client = OkHttpClient()
+val body = "user=rustman&note=a+b%26c".toRequestBody("application/x-www-form-urlencoded".toMediaType())
+
+val request = Request.Builder()
+    .url("https://api.example.com/login")
+    .header("X-Trace", "abc123")
+    .header("Content-Type", "application/x-www-form-urlencoded")
+    .method("POST", body)
+    .build()
+
+client.newCall(request).execute().use { response ->
+    println(response.code)
+    println(response.body?.string())
+}
+--- multipart ---
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.RequestBody.Companion.asRequestBody
+import java.io.File
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+
+val client = OkHttpClient()
+val form = MultipartBody.Builder()
+    .setType(MultipartBody.FORM)
+    .addFormDataPart("name", "rustman")
+    .addFormDataPart("avatar", "avatar.png", File("avatar.png").asRequestBody("image/png".toMediaType()))
+    .build()
+val body = form
+
+val request = Request.Builder()
+    .url("https://api.example.com/upload")
+    .header("X-Trace", "abc123")
+    .method("POST", body)
+    .build()
+
+client.newCall(request).execute().use { response ->
+    println(response.code)
+    println(response.body?.string())
+}

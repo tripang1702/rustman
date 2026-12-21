@@ -35,8 +35,10 @@ pub struct Chrome {
     pub window: Option<iced::Size>,
     /// The tab strip's horizontal scroll, for its edge fades.
     pub strip: StripScroll,
-    /// Copy as cURL keeps `{{variables}}` instead of filling them in.
-    pub curl_keep_variables: bool,
+    /// The code generator dialog's selected language.
+    pub codegen_target: crate::services::codegen::Target,
+    /// Copying code keeps `{{variables}}` instead of filling them in.
+    pub codegen_keep_variables: bool,
     /// The unresolved variable whose "create in…" menu is open.
     pub variable_menu_name: Option<String>,
     /// Pointer x over the URL bar while hovering a `{{variable}}` there.
@@ -147,8 +149,8 @@ pub struct AppState {
     pub git_active_repo: String,
     pub git_repo_summaries: Vec<crate::message::RepoSummary>,
     pub git_clone_url: String,
-    pub curl_modal_open: bool,
-    pub curl_modal_command: String,
+    pub codegen_open: bool,
+    pub codegen_snippet: String,
     /// Import-command dialog: clipboard/file import that bypasses text
     /// widgets entirely (pasting megabytes into an input freezes iced's
     /// per-grapheme shaping for minutes — see `URL_GUARD_LEN`).
@@ -249,7 +251,7 @@ impl AppState {
             || self.sidebar.import_clash.is_some()
             || self.refresh.is_some()
             || self.runner.open
-            || self.curl_modal_open
+            || self.codegen_open
             || self.import_dialog_open
             || self.settings_page.is_some()
     }

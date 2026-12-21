@@ -1,0 +1,48 @@
+--- json ---
+require "net/http"
+require "uri"
+
+uri = URI.parse("https://api.example.com/v1/items?tag=a%20b")
+request = Net::HTTP::Post.new(uri)
+request["Authorization"] = "Bearer secret-token"
+request["Content-Type"] = "application/json"
+request["X-Trace"] = "abc123"
+request.body = "{\"name\":\"Rustman\"}"
+
+response = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https") do |http|
+  http.request(request)
+end
+puts response.code
+puts response.body
+--- urlencoded ---
+require "net/http"
+require "uri"
+
+uri = URI.parse("https://api.example.com/login")
+request = Net::HTTP::Post.new(uri)
+request["X-Trace"] = "abc123"
+request["Content-Type"] = "application/x-www-form-urlencoded"
+request.body = "user=rustman&note=a+b%26c"
+
+response = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https") do |http|
+  http.request(request)
+end
+puts response.code
+puts response.body
+--- multipart ---
+require "net/http"
+require "uri"
+
+uri = URI.parse("https://api.example.com/upload")
+request = Net::HTTP::Post.new(uri)
+request["X-Trace"] = "abc123"
+request.set_form([
+  ["name", "rustman"],
+  ["avatar", File.open("avatar.png", "rb")],
+], "multipart/form-data")
+
+response = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https") do |http|
+  http.request(request)
+end
+puts response.code
+puts response.body

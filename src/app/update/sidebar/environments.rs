@@ -309,8 +309,8 @@ mod tests {
         };
         request(&mut state, crate::message::RequestMsg::UrlChanged("{{base}}/users".into()));
         request(&mut state, crate::message::RequestMsg::ExportCurl);
-        assert!(state.curl_modal_command.contains("https://api.example/users"), "{}", state.curl_modal_command);
-        request(&mut state, crate::message::RequestMsg::CurlKeepVariablesToggled);
-        assert!(state.curl_modal_command.contains("{{base}}/users"), "{}", state.curl_modal_command);
+        assert!(state.codegen_snippet.contains("https://api.example/users"), "{}", state.codegen_snippet);
+        request(&mut state, crate::message::RequestMsg::CodegenKeepVariablesToggled);
+        assert!(state.codegen_snippet.contains("{{base}}/users"), "{}", state.codegen_snippet);
     }
 }

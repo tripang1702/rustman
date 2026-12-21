@@ -1,0 +1,109 @@
+--- json ---
+package main
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+)
+
+func main() {
+	body := strings.NewReader("{\"name\":\"Rustman\"}")
+	req, err := http.NewRequest("POST", "https://api.example.com/v1/items?tag=a%20b", body)
+	if err != nil {
+		panic(err)
+	}
+	req.Header.Add("Authorization", "Bearer secret-token")
+	req.Header.Add("Content-Type", "application/json")
+	req.Header.Add("X-Trace", "abc123")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+	responseBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(string(responseBody))
+}
+--- urlencoded ---
+package main
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+)
+
+func main() {
+	form := url.Values{}
+	form.Add("user", "rustman")
+	form.Add("note", "a b&c")
+	body := strings.NewReader(form.Encode())
+	req, err := http.NewRequest("POST", "https://api.example.com/login", body)
+	if err != nil {
+		panic(err)
+	}
+	req.Header.Add("X-Trace", "abc123")
+	req.Header.Add("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+	responseBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(string(responseBody))
+}
+--- multipart ---
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"os"
+)
+
+func main() {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	_ = writer.WriteField("name", "rustman")
+	file, err := os.Open("avatar.png")
+	if err != nil {
+		panic(err)
+	}
+	defer file.Close()
+	part, err := writer.CreateFormFile("avatar", "avatar.png")
+	if err != nil {
+		panic(err)
+	}
+	if _, err := io.Copy(part, file); err != nil {
+		panic(err)
+	}
+	_ = writer.Close()
+	req, err := http.NewRequest("POST", "https://api.example.com/upload", &body)
+	if err != nil {
+		panic(err)
+	}
+	req.Header.Add("X-Trace", "abc123")
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+	responseBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(string(responseBody))
+}

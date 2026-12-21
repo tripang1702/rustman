@@ -129,6 +129,12 @@ pub(crate) fn marks_session_dirty(message: &Message) -> bool {
                 | crate::message::RequestMsg::CloseImportDialog
                 | crate::message::RequestMsg::ImportFromClipboard
                 | crate::message::RequestMsg::ImportFromFile
+                | crate::message::RequestMsg::ExportCurl
+                | crate::message::RequestMsg::OpenCodeGenerator
+                | crate::message::RequestMsg::CodegenTargetChanged(_)
+                | crate::message::RequestMsg::CodegenKeepVariablesToggled
+                | crate::message::RequestMsg::CloseCodegenModal
+                | crate::message::RequestMsg::CopyCodegenToClipboard
         )
         | Message::Import(crate::message::ImportMsg::Url(
             crate::message::UrlMsg::UrlChanged(_)

@@ -1,11 +1,13 @@
 //! The app's dialogs on one raised shell: title row, body, right-aligned
 //! footer. Esc and a click on the scrim dismiss them.
 
-use iced::widget::{Space, Text, column, container, row, text};
+use iced::widget::{Space, Text, column, container, pick_list, row, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::app::AppState;
 use crate::message::{ClashChoice, GitMsg, ImportMsg, Message, RequestMsg, SidebarMsg, UrlMsg};
+use crate::services::codegen::Target;
+use crate::ui::styles;
 use crate::state::sidebar::Clash;
 use crate::ui::components::Surface;
 use crate::ui::components::button::{Size, Variant, button_on, button_with_icon};
@@ -395,17 +397,28 @@ pub(super) fn restore_confirm_dialog(state: &AppState) -> Element<'_, Message> {
     .view(t)
 }
 
-pub(super) fn curl_modal(state: &AppState) -> Element<'_, Message> {
+pub(super) fn codegen_modal(state: &AppState) -> Element<'_, Message> {
     let t = state.tokens();
-    let command = state.curl_modal_command.as_str();
+    let target = state.chrome.codegen_target;
+    let command = state.codegen_snippet.as_str();
+    let language = column![
+        label(t, "Language"),
+        pick_list(Target::ALL, Some(target), move |target| {
+            Message::Request(RequestMsg::CodegenTargetChanged(target))
+        })
+        .text_size(TEXT_SM)
+        .padding([5, 10])
+        .style(styles::pick_list)
+        .width(260),
+    ];
     // A plain text view shapes everything it shows: a huge export gets a
-    // capped preview, while Copy still takes the whole command.
+    // capped preview, while Copy still takes the whole snippet.
     let head = crate::services::format::head_capped(command, crate::consts::EXPORT_PREVIEW_BYTES);
-    let mut body = column![];
+    let mut body = column![language, Space::new().height(SPACE_MD)];
     if head.len() < command.len() {
         body = body.push(
             text(format!(
-                "Showing {} of {}; Copy takes the full command.",
+                "Showing {} of {}; Copy takes the full snippet.",
                 rustman_core::text::human_size(head.len()),
                 rustman_core::text::human_size(command.len()),
             ))
@@ -423,20 +436,28 @@ pub(super) fn curl_modal(state: &AppState) -> Element<'_, Message> {
         "Share the template without your environment's values.",
         crate::ui::settings::switch(
             t,
-            state.chrome.curl_keep_variables,
-            Message::Request(RequestMsg::CurlKeepVariablesToggled),
+            state.chrome.codegen_keep_variables,
+            Message::Request(RequestMsg::CodegenKeepVariablesToggled),
         ),
     );
     body = body.push(panel(t, shown)).push(Space::new().height(SPACE_XL)).push(keep);
     let copy = button_with_icon(t, icons::copy(), "Copy", Variant::Primary, Size::Large)
-        .on_press(Message::Request(RequestMsg::CopyCurlToClipboard));
+        .on_press(Message::Request(RequestMsg::CopyCodegenToClipboard));
+    let dialog_title = if target == Target::Curl {
+        "Copy as cURL"
+    } else {
+        "Code generator"
+    };
     Dialog {
         width: WIDE,
-        title: title(t, "Copy as cURL"),
+        title: title(t, dialog_title),
         subtitle: None,
         body: body.into(),
-        footer: vec![cancel(t, "Close", Message::Request(RequestMsg::CloseCurlModal)), copy.into()],
-        dismiss: Message::Request(RequestMsg::CloseCurlModal),
+        footer: vec![
+            cancel(t, "Close", Message::Request(RequestMsg::CloseCodegenModal)),
+            copy.into(),
+        ],
+        dismiss: Message::Request(RequestMsg::CloseCodegenModal),
     }
     .view(t)
 }

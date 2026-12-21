@@ -1,0 +1,86 @@
+--- json ---
+import Foundation
+
+let url = URL(string: "https://api.example.com/v1/items?tag=a%20b")!
+var request = URLRequest(url: url)
+request.httpMethod = "POST"
+request.setValue("Bearer secret-token", forHTTPHeaderField: "Authorization")
+request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+request.setValue("abc123", forHTTPHeaderField: "X-Trace")
+request.httpBody = Data("{\"name\":\"Rustman\"}".utf8)
+
+let semaphore = DispatchSemaphore(value: 0)
+URLSession.shared.dataTask(with: request) { data, response, error in
+    if let error = error {
+        print(error)
+        semaphore.signal()
+        return
+    }
+    if let httpResponse = response as? HTTPURLResponse {
+        print(httpResponse.statusCode)
+    }
+    if let data = data, let text = String(data: data, encoding: .utf8) {
+        print(text)
+    }
+    semaphore.signal()
+}.resume()
+semaphore.wait()
+--- urlencoded ---
+import Foundation
+
+let url = URL(string: "https://api.example.com/login")!
+var request = URLRequest(url: url)
+request.httpMethod = "POST"
+request.setValue("abc123", forHTTPHeaderField: "X-Trace")
+request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+request.httpBody = Data("user=rustman&note=a+b%26c".utf8)
+
+let semaphore = DispatchSemaphore(value: 0)
+URLSession.shared.dataTask(with: request) { data, response, error in
+    if let error = error {
+        print(error)
+        semaphore.signal()
+        return
+    }
+    if let httpResponse = response as? HTTPURLResponse {
+        print(httpResponse.statusCode)
+    }
+    if let data = data, let text = String(data: data, encoding: .utf8) {
+        print(text)
+    }
+    semaphore.signal()
+}.resume()
+semaphore.wait()
+--- multipart ---
+import Foundation
+
+let url = URL(string: "https://api.example.com/upload")!
+var request = URLRequest(url: url)
+request.httpMethod = "POST"
+request.setValue("abc123", forHTTPHeaderField: "X-Trace")
+let boundary = "----RustmanBoundary"
+var body = Data()
+body.append(Data("------RustmanBoundary\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nrustman\r\n".utf8))
+body.append(Data("------RustmanBoundary\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"avatar.png\"\r\nContent-Type: image/png\r\n\r\n".utf8))
+body.append(try Data(contentsOf: URL(fileURLWithPath: "avatar.png")))
+body.append(Data("\r\n".utf8))
+body.append(Data("------RustmanBoundary--\r\n".utf8))
+request.httpBody = body
+request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+
+let semaphore = DispatchSemaphore(value: 0)
+URLSession.shared.dataTask(with: request) { data, response, error in
+    if let error = error {
+        print(error)
+        semaphore.signal()
+        return
+    }
+    if let httpResponse = response as? HTTPURLResponse {
+        print(httpResponse.statusCode)
+    }
+    if let data = data, let text = String(data: data, encoding: .utf8) {
+        print(text)
+    }
+    semaphore.signal()
+}.resume()
+semaphore.wait()

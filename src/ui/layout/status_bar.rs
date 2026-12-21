@@ -160,6 +160,7 @@ mod tests {
             ("Saved!", Tone::Success),
             ("Copied!", Tone::Success),
             ("cURL command copied!", Tone::Success),
+            ("Code snippet copied!", Tone::Success),
             ("Imported 12 requests", Tone::Success),
             ("Response saved to /tmp/x.bin", Tone::Success),
             ("Parsing 2.0 MB command…", Tone::Progress),

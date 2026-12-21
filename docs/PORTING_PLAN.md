@@ -1158,6 +1158,23 @@ pub enum ProxyMode { Off, On, System, Pac { location: String } }
 
 ## 13. Milestone 10 — Code generator
 
+> **Status (Dec 2026, done):** `rustman-formats::codegen` turns a
+> `ResolvedRequest` into a snippet for any `Target`: cURL (delegating to
+> `curl::export`), Python `requests`/`httpx`, JavaScript `fetch`/`axios`, Go
+> `net/http`, Java `HttpClient`, Rust `reqwest`, PHP cURL, Ruby `Net::HTTP`,
+> C# `HttpClient`, Kotlin OkHttp, Swift `URLSession`, and HAR 1.2. Every
+> generator shares `Prepared`, so the effective URL/query, auth header
+> replacement, default and multipart `Content-Type`s, file fields, GraphQL
+> JSON validation and an AWS SigV4 note match the wire request. Snapshot
+> fixtures in `crates/rustman-formats/tests/fixtures/codegen/` cover JSON,
+> form and multipart bodies for every target, with separate tests for HAR
+> validity, auth query keys and invalid GraphQL variables. In the app, a `</>`
+> button in the URL bar (and the command palette) opens the dialog with a
+> language picker, copyable preview and **Keep {{variables}}**, reusing the
+> cURL modal; Ctrl/Cmd+E still opens it directly on cURL. Inherited
+> collection/folder auth and collection headers are applied, and the
+> environment fills variables unless they are kept.
+
 **Bruno reference:** `send-requests/REST/code-generator.md`.
 
 - Add `crates/rustman-formats/src/codegen/` (or a new crate) with one

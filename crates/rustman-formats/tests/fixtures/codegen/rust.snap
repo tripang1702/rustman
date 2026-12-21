@@ -1,0 +1,55 @@
+--- json ---
+use std::error::Error;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    let client = reqwest::Client::new();
+    let response = client
+        .request(reqwest::Method::POST, "https://api.example.com/v1/items?tag=a%20b")
+        .header("Authorization", "Bearer secret-token")
+        .header("Content-Type", "application/json")
+        .header("X-Trace", "abc123")
+        .body("{\"name\":\"Rustman\"}")
+        .send()
+        .await?;
+    println!("{}", response.status());
+    println!("{}", response.text().await?);
+    Ok(())
+}
+--- urlencoded ---
+use std::error::Error;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    let client = reqwest::Client::new();
+    let response = client
+        .request(reqwest::Method::POST, "https://api.example.com/login")
+        .header("X-Trace", "abc123")
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .form(&[("user", "rustman"), ("note", "a b&c")])
+        .send()
+        .await?;
+    println!("{}", response.status());
+    println!("{}", response.text().await?);
+    Ok(())
+}
+--- multipart ---
+use std::error::Error;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    let client = reqwest::Client::new();
+    let form = reqwest::multipart::Form::new()
+        .text("name", "rustman")
+        .part("avatar", reqwest::multipart::Part::bytes(std::fs::read("avatar.png")?).file_name("avatar.png").mime_str("image/png")?)
+        ;
+    let response = client
+        .request(reqwest::Method::POST, "https://api.example.com/upload")
+        .header("X-Trace", "abc123")
+        .multipart(form)
+        .send()
+        .await?;
+    println!("{}", response.status());
+    println!("{}", response.text().await?);
+    Ok(())
+}

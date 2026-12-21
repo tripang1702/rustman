@@ -13,7 +13,7 @@ use crate::domain::request::HttpMethod;
 use crate::message::{AppMsg, MenuId, Message, RequestMsg, SidebarMsg, SidebarPanel, VariableScopeChoice};
 use crate::state::tabs::{CompletionField, RequestTabState};
 use crate::ui::components::button::{Size, Variant, button};
-use crate::ui::components::icon_button::{IconSize, icon_button_toggled};
+use crate::ui::components::icon_button::{IconSize, icon_button, icon_button_toggled};
 use crate::ui::components::menu::{self, Align, Entry, Item};
 use crate::ui::components::tooltip::shortcut;
 use crate::ui::components::hover_box::hover_box;
@@ -62,6 +62,7 @@ pub fn view<'a>(tab: &'a RequestTabState, state: &'a AppState, t: &'a Tokens) ->
         .padding([SPACE_MD, SPACE_LG]);
     bar = bar.push(if ws { ws_action(tab, t) } else { send_or_cancel(tab, t) });
     if !ws {
+        bar = bar.push(code_button(t));
         bar = bar.push(actions_menu(open_menu == Some(MenuId::UrlActions), t));
     }
     // The environment chip sits a step further out than the other controls.
@@ -234,6 +235,12 @@ fn ws_action<'a>(tab: &'a RequestTabState, t: &'a Tokens) -> Element<'a, Message
         .into()
 }
 
+fn code_button(t: &Tokens) -> Element<'_, Message> {
+    let trigger = icon_button(t, icons::code(), IconSize::Large)
+        .on_press(Message::Request(RequestMsg::OpenCodeGenerator));
+    tooltip(t, trigger, "Generate code", None)
+}
+
 fn actions_menu(open: bool, t: &Tokens) -> Element<'_, Message> {
     let trigger = icon_button_toggled(t, icons::ellipsis(), IconSize::Large, open)
         .on_press(Message::App(AppMsg::MenuToggled(MenuId::UrlActions)));
@@ -244,6 +251,9 @@ fn actions_menu(open: bool, t: &Tokens) -> Element<'_, Message> {
                 Item::new("Import cURL / HTTPie…", Message::Request(RequestMsg::OpenImportDialog))
                     .icon(icons::import())
                     .shortcut(shortcut("I"))
+                    .into(),
+                Item::new("Generate code", Message::Request(RequestMsg::OpenCodeGenerator))
+                    .icon(icons::code())
                     .into(),
                 Item::new("Copy as cURL", Message::Request(RequestMsg::ExportCurl))
                     .icon(icons::curl())
@@ -256,7 +266,7 @@ fn actions_menu(open: bool, t: &Tokens) -> Element<'_, Message> {
     tooltip(
         t,
         menu::popover(trigger, panel, Align::End, Message::App(AppMsg::MenuDismissed)),
-        "Import cURL, copy as cURL",
+        "Import cURL, generate code or copy as cURL",
         None,
     )
 }

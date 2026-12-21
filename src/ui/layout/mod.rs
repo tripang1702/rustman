@@ -74,8 +74,8 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         dialogs::save_example_dialog(state)
     } else if state.runner.open {
         dialogs::runner_dialog(state)
-    } else if state.curl_modal_open {
-        dialogs::curl_modal(state)
+    } else if state.codegen_open {
+        dialogs::codegen_modal(state)
     } else if state.import_dialog_open {
         dialogs::import_dialog(state)
     } else if state.settings_page.is_some() {
@@ -662,6 +662,93 @@ mod undo_key_tests {
         assert!(undoes_request(&typing) && !restores(&typing), "{typing:?}");
         state.sidebar.undo = None;
         assert!(undoes_request(&ctrl_z(&state, None)), "without a deletion, undo is the request's");
+    }
+}
+
+#[cfg(test)]
+mod codegen_ui_tests {
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::{Id, Operation};
+    use iced::{Pixels, Rectangle};
+    use iced_runtime::user_interface::{Cache, UserInterface};
+
+    use crate::app::AppState;
+    use crate::services::codegen::Target;
+    use crate::test_support::TempDir;
+
+    #[derive(Default)]
+    struct Texts(Vec<String>);
+
+    impl Operation for Texts {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+
+        fn text(&mut self, _id: Option<&Id>, _bounds: Rectangle, text: &str) {
+            self.0.push(text.to_owned());
+        }
+    }
+
+    fn rendered_texts(state: &AppState) -> Vec<String> {
+        let mut renderer = iced::futures::executor::block_on(
+            <iced::Renderer as Headless>::new(crate::ui::theme::UI_FONT, Pixels(16.0), Some("tiny-skia")),
+        )
+        .expect("software renderer");
+        let mut ui = UserInterface::build(
+            super::view(state),
+            iced::Size::new(1280.0, 800.0),
+            Cache::default(),
+            &mut renderer,
+        );
+        let mut texts = Texts::default();
+        ui.operate(&renderer, &mut texts);
+        texts.0
+    }
+
+    #[test]
+    fn the_url_bar_shows_the_code_button_and_the_dialog_renders_its_controls() {
+        let dir = TempDir::new("codegen-ui");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        state.tabs.active_tab_mut().set_url("https://api.example.com/items".into());
+
+        let texts = rendered_texts(&state);
+        assert!(texts.iter().any(|t| t == "</>"), "no code button: {texts:?}");
+
+        state.codegen_open = true;
+        state.chrome.codegen_target = Target::Python;
+        state.codegen_snippet = "import requests\n\nresponse = requests.get(url)\n".into();
+        let texts = rendered_texts(&state);
+        let joined = texts.join("\n");
+        for expected in [
+            "Code generator",
+            "Language",
+            "Copy",
+            "Keep {{variables}}",
+        ] {
+            assert!(
+                texts.iter().any(|t| t == expected),
+                "missing {expected:?} in {joined:?}"
+            );
+        }
+        assert!(
+            texts.iter().any(|t| t.contains("import requests")),
+            "snippet not rendered: {joined:?}"
+        );
+
+        state.chrome.codegen_target = Target::JavaScript;
+        state.codegen_snippet = "const url = \"https://api.example.com/items\";\n".into();
+        let texts = rendered_texts(&state);
+        assert!(
+            texts.iter().any(|t| t.contains("const url")),
+            "switched snippet not rendered: {:?}",
+            texts.join("\n")
+        );
+
+        state.chrome.codegen_target = Target::Curl;
+        state.codegen_snippet = "curl https://api.example.com/items".into();
+        let texts = rendered_texts(&state);
+        assert!(texts.iter().any(|t| t == "Copy as cURL"));
+        assert!(texts.iter().any(|t| t.contains("curl https://api.example.com/items")));
     }
 }
 
