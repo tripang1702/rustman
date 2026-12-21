@@ -1,6 +1,6 @@
 //! OAuth 2.0 token requests and the in-memory token cache. Client
 //! Credentials and Password grants are plain token POSTs; Authorization Code
-//! is not sent yet.
+//! builds the browser URL and exchanges the callback code for a token.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -117,11 +117,71 @@ pub async fn fetch_oauth2_token(
         }
         OAuth2Grant::AuthorizationCode => {
             return Err(
-                "OAuth 2.0 Authorization Code flow is not supported yet — use Client Credentials or Password"
+                "OAuth 2.0 Authorization Code needs the app's Get Access Token button to open the browser and catch the callback; paste a token or refresh one from the CLI"
                     .to_owned(),
             );
         }
     }
+    push_extra_params(&mut form, &auth.extra_params);
+    token_request(client, url, &form, now_ms).await
+}
+
+/// The authorization URL for the Authorization Code flow: the configured
+/// authorization endpoint plus `response_type`, `client_id`, `redirect_uri`,
+/// `scope` and `state` (when non-empty).
+pub fn authorization_code_url(
+    auth: &OAuth2Auth<String>,
+    redirect_uri: &str,
+    state: &str,
+) -> Result<String, String> {
+    let endpoint = auth.authorization_url.trim();
+    if endpoint.is_empty() {
+        return Err("OAuth 2.0 authorization URL is empty".to_owned());
+    }
+    if auth.client_id.trim().is_empty() {
+        return Err("OAuth 2.0 client ID is empty".to_owned());
+    }
+    if redirect_uri.trim().is_empty() {
+        return Err("OAuth 2.0 redirect URI is empty".to_owned());
+    }
+    let mut url = reqwest::Url::parse(endpoint)
+        .map_err(|e| format!("Invalid OAuth 2.0 authorization URL: {e}"))?;
+    {
+        let mut query = url.query_pairs_mut();
+        query.append_pair("response_type", "code");
+        query.append_pair("client_id", &auth.client_id);
+        query.append_pair("redirect_uri", redirect_uri);
+        if !auth.scope.is_empty() {
+            query.append_pair("scope", &auth.scope);
+        }
+        if !state.is_empty() {
+            query.append_pair("state", state);
+        }
+    }
+    Ok(url.into())
+}
+
+/// Exchanges an Authorization Code callback's `code` for a token.
+pub async fn exchange_authorization_code(
+    client: &Client,
+    auth: &OAuth2Auth<String>,
+    code: &str,
+    redirect_uri: &str,
+    now_ms: i64,
+) -> Result<OAuth2Token, String> {
+    let url = auth.access_token_url.trim();
+    if url.is_empty() {
+        return Err("OAuth 2.0 access token URL is empty".to_owned());
+    }
+    if code.is_empty() {
+        return Err("OAuth 2.0 authorization code is empty".to_owned());
+    }
+    let mut form: Vec<(String, String)> = Vec::new();
+    push(&mut form, "grant_type", "authorization_code");
+    push(&mut form, "code", code);
+    push(&mut form, "redirect_uri", redirect_uri);
+    push(&mut form, "client_id", &auth.client_id);
+    push(&mut form, "client_secret", &auth.client_secret);
     push_extra_params(&mut form, &auth.extra_params);
     token_request(client, url, &form, now_ms).await
 }
@@ -348,13 +408,50 @@ mod tests {
         );
     }
 
+    #[test]
+    fn authorization_code_url_appends_the_request_parameters() {
+        let mut auth = oauth("", 0);
+        auth.grant = OAuth2Grant::AuthorizationCode;
+        auth.authorization_url = "https://auth.example/authorize?prompt=login".into();
+        auth.client_id = "client id".into();
+        auth.scope = "read write".into();
+        let raw =
+            authorization_code_url(&auth, "http://127.0.0.1:9000/callback", "abc123").unwrap();
+        let url = reqwest::Url::parse(&raw).unwrap();
+        let pairs: BTreeMap<String, String> = url.query_pairs().into_owned().collect();
+        assert_eq!(url.scheme(), "https");
+        assert_eq!(url.host_str(), Some("auth.example"));
+        assert_eq!(url.path(), "/authorize");
+        assert_eq!(
+            pairs,
+            BTreeMap::from([
+                ("prompt".to_owned(), "login".to_owned()),
+                ("response_type".to_owned(), "code".to_owned()),
+                ("client_id".to_owned(), "client id".to_owned()),
+                (
+                    "redirect_uri".to_owned(),
+                    "http://127.0.0.1:9000/callback".to_owned()
+                ),
+                ("scope".to_owned(), "read write".to_owned()),
+                ("state".to_owned(), "abc123".to_owned()),
+            ])
+        );
+
+        auth.authorization_url.clear();
+        assert!(authorization_code_url(&auth, "http://127.0.0.1:9000/callback", "s").is_err());
+        auth.authorization_url = "https://auth.example/authorize".into();
+        auth.client_id.clear();
+        assert!(authorization_code_url(&auth, "http://127.0.0.1:9000/callback", "s").is_err());
+    }
+
     #[tokio::test]
-    async fn authorization_code_is_refused_without_a_request() {
+    async fn authorization_code_is_refused_without_the_browser_flow() {
         let mut auth = oauth("", 0);
         auth.grant = OAuth2Grant::AuthorizationCode;
         let error = fetch_oauth2_token(&Client::new(), &auth, 0)
             .await
             .unwrap_err();
         assert!(error.contains("Authorization Code"), "{error}");
+        assert!(error.contains("Get Access Token"), "{error}");
     }
 }

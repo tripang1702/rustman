@@ -137,9 +137,9 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # HTTP client
 reqwest.workspace = true
 
-# Async runtime (trimmed: task/select/sync/fs only — net, io, signal and
-# process come transitively only if someone actually needs them)
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "fs"] }
+# Async runtime (trimmed: task/select/sync/fs plus net/io for the OAuth 2.0
+# loopback callback — signal and process come transitively only if needed)
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "fs", "net", "io-util"] }
 # Cooperative cancellation for background jobs (CancellationToken)
 tokio-util.workspace = true
 futures-util.workspace = true

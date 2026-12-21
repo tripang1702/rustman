@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose};
 use rustman_core::domain::collection::SavedRequest;
+use rustman_core::domain::model::Auth;
 use rustman_core::domain::proxy::{ProxyEndpoint, ResolvedProxy};
 use rustman_core::domain::request::{
     ApiKeyLocation, AuthType, BodyType, FormField, FormFieldType, HttpMethod, KeyValue,
@@ -15,7 +16,9 @@ use rustman_core::domain::request::{
 };
 use rustman_core::domain::response::{HttpResponse, Redirect};
 use rustman_core::run::{Runner, SendOptions};
-use rustman_http::{ClientPool, ReqwestTransport, TlsOptions, build_client_with};
+use rustman_http::{
+    ClientPool, ReqwestTransport, TlsOptions, build_client_with, exchange_authorization_code,
+};
 
 struct Captured {
     head: String,
@@ -893,6 +896,53 @@ async fn oauth2_authorization_code_is_refused_before_sending() {
     let response = send(&req).await;
     let error = response.error.expect("authorization code is not wired yet");
     assert!(error.contains("Authorization Code"), "{error}");
+}
+
+#[tokio::test]
+async fn oauth2_authorization_code_exchange_posts_code_and_redirect_uri() {
+    let (url, server) = serve_once(ok_saying(
+        r#"{"access_token":"code-tok","refresh_token":"code-refresh","expires_in":3600}"#,
+    ));
+    let mut req = oauth2_request(format!("{url}/resource"));
+    req.oauth2_grant = OAuth2Grant::AuthorizationCode;
+    req.oauth2_access_token_url = format!("{url}/token");
+    req.oauth2_client_id = "client-id".into();
+    req.oauth2_client_secret = "client-secret".into();
+    req.oauth2_extra_params = vec![KeyValue {
+        id: "p".into(),
+        key: "audience".into(),
+        value: "storefront".into(),
+        enabled: true,
+    }];
+    let Auth::OAuth2(auth) = req.resolve(None).auth else {
+        panic!("oauth2 auth");
+    };
+    let client = build_client_with(TlsOptions::default()).unwrap();
+    let token = exchange_authorization_code(
+        &client,
+        &auth,
+        "auth-code",
+        "http://127.0.0.1:9000/callback",
+        1_000_000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(token.access_token, "code-tok");
+    assert_eq!(token.refresh_token, "code-refresh");
+    assert_eq!(token.expires_at, 1_000_000 + 3_600_000);
+
+    let call = server.join().unwrap();
+    assert!(call.head.starts_with("POST /token "), "{}", call.head);
+    let form = call.body_text();
+    assert!(form.contains("grant_type=authorization_code"), "{form}");
+    assert!(form.contains("code=auth-code"), "{form}");
+    assert!(
+        form.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A9000%2Fcallback"),
+        "{form}"
+    );
+    assert!(form.contains("client_id=client-id"), "{form}");
+    assert!(form.contains("client_secret=client-secret"), "{form}");
+    assert!(form.contains("audience=storefront"), "{form}");
 }
 
 #[tokio::test]

@@ -255,7 +255,7 @@ pub fn oauth2_form<'a>(
     if f.grant == OAuth2Grant::AuthorizationCode {
         col = col.push(hint(
             style,
-            "Authorization Code flow is not wired to the browser yet — use Client Credentials or Password.",
+            "Get Access Token opens your browser and listens on the Redirect URI; leave it blank to pick a free localhost port.",
         ));
     }
     col = col
@@ -336,7 +336,7 @@ pub fn oauth2_form<'a>(
             on,
             OAuth2Field::RedirectUri,
             "Redirect URI",
-            "https://example.com/callback",
+            "Blank picks a free localhost port",
             f.redirect_uri,
             false,
         ))

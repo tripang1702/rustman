@@ -134,7 +134,7 @@ impl FromStr for AuthType {
 }
 
 /// The OAuth 2.0 grants Rustman offers. Client Credentials and Password are
-/// sent; Authorization Code is carried in the model for later.
+/// sent directly; Authorization Code runs through the app's browser flow.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OAuth2Grant {
     #[default]
