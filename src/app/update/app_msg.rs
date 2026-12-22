@@ -264,6 +264,20 @@ pub(super) fn handle(state: &mut AppState, msg: AppMsg) -> Task<Message> {
                     }
                 }
         }
+        AppMsg::GraphQlIntrospected {
+            generation,
+            tab_id,
+            result,
+        } => {
+            if let Some(tab) = state.tabs.get_mut(&tab_id)
+                && tab.jobs.is_current(JobKind::Introspection, generation)
+            {
+                match result {
+                    Ok(schema) => tab.graphql.set_schema(schema),
+                    Err(error) => tab.graphql.fail_introspection(error),
+                }
+            }
+        }
         AppMsg::WindowCloseRequested(id) => {
             // Don't let an in-flight collection run hold the runtime open.
             state.runner.cancel();

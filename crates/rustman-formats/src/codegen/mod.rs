@@ -259,14 +259,14 @@ fn prepared_body(body: &ResolvedBody<'_>) -> Result<PreparedBody, String> {
             PreparedBody::None
         }
         ResolvedBody::Json(text) | ResolvedBody::Text(text) => PreparedBody::Raw(text.clone()),
-        ResolvedBody::GraphQl { query, variables }
-            if query.trim().is_empty() && variables.trim().is_empty() =>
-        {
-            PreparedBody::None
-        }
-        ResolvedBody::GraphQl { query, variables } => {
-            PreparedBody::Raw(graphql_body(query, variables)?)
-        }
+        ResolvedBody::GraphQl {
+            query, variables, ..
+        } if query.trim().is_empty() && variables.trim().is_empty() => PreparedBody::None,
+        ResolvedBody::GraphQl {
+            query,
+            variables,
+            operation,
+        } => PreparedBody::Raw(graphql_body(query, variables, operation)?),
         ResolvedBody::Form(fields) => {
             let multipart = is_multipart_form(fields);
             let fields: Vec<PreparedField> = fields

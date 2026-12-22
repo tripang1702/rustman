@@ -90,6 +90,7 @@ pub(crate) fn marks_session_dirty(message: &Message) -> bool {
                 | crate::message::AppMsg::Noop
                 | crate::message::AppMsg::SpinnerTick
                 | crate::message::AppMsg::SseOpened { .. }
+                | crate::message::AppMsg::GraphQlIntrospected { .. }
                 | crate::message::AppMsg::MenuToggled(_)
                 | crate::message::AppMsg::MenuDismissed
                 | crate::message::AppMsg::VariableRevealToggled(_)
@@ -129,6 +130,12 @@ pub(crate) fn marks_session_dirty(message: &Message) -> bool {
         // likewise UI-only until a parse lands.
         | Message::Request(
             crate::message::RequestMsg::CompletionRequested
+                | crate::message::RequestMsg::GraphQlIntrospect
+                | crate::message::RequestMsg::GraphQlBuilderFieldToggled(..)
+                | crate::message::RequestMsg::GraphQlBuilderNodeToggled(..)
+                | crate::message::RequestMsg::GraphQlBuilderOperationSelected(_)
+                | crate::message::RequestMsg::GraphQlCompletionMoved(_)
+                | crate::message::RequestMsg::GraphQlCompletionDismissed
                 | crate::message::RequestMsg::VariableMenuOpened(_)
                 | crate::message::RequestMsg::FormValueExpandToggled(_)
                 | crate::message::RequestMsg::FormValuePagePrev(_)
@@ -356,6 +363,55 @@ mod dirty_tests {
         assert!(marks_session_dirty(&Message::Request(
             RequestMsg::UrlChanged("https://x.test".to_owned())
         )));
+    }
+
+    #[test]
+    fn graphql_builder_and_introspection_state_is_transient() {
+        use crate::message::AppMsg;
+        use crate::message::RequestMsg;
+        use rustman_core::graphql::GraphQlOperation;
+
+        for msg in [
+            RequestMsg::GraphQlIntrospect,
+            RequestMsg::GraphQlBuilderFieldToggled(
+                GraphQlOperation::Query,
+                vec!["user".into()],
+            ),
+            RequestMsg::GraphQlBuilderNodeToggled(
+                GraphQlOperation::Query,
+                vec!["user".into()],
+            ),
+            RequestMsg::GraphQlBuilderOperationSelected(GraphQlOperation::Mutation),
+            RequestMsg::GraphQlCompletionMoved(1),
+            RequestMsg::GraphQlCompletionDismissed,
+        ] {
+            let dirty = marks_session_dirty(&Message::Request(msg.clone()));
+            assert!(
+                !dirty,
+                "{msg:?} only changes transient GraphQL UI state"
+            );
+        }
+        assert!(!marks_session_dirty(&Message::App(
+            AppMsg::GraphQlIntrospected {
+                generation: 1,
+                tab_id: "t".into(),
+                result: Err("nope".into()),
+            }
+        )));
+
+        for msg in [
+            RequestMsg::GraphQlOperationChanged("GetUser".into()),
+            RequestMsg::GraphQlBuilderInsert,
+            RequestMsg::GraphQlBuilderReplace,
+            RequestMsg::GraphQlCompletionAccepted(0),
+            RequestMsg::GraphQlCompletionAcceptedSelected,
+        ] {
+            let dirty = marks_session_dirty(&Message::Request(msg.clone()));
+            assert!(
+                dirty,
+                "{msg:?} changes the saved request"
+            );
+        }
     }
 
     #[test]

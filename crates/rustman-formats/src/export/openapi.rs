@@ -275,7 +275,7 @@ fn export_body(req: &SavedRequest) -> Option<Value> {
         }
         BodyType::FormData => Some(export_form(req)),
         BodyType::GraphQL => {
-            let example = graphql_body(&req.body, &req.graphql_variables)
+            let example = graphql_body(&req.body, &req.graphql_variables, &req.graphql_operation)
                 .ok()
                 .and_then(|text| serde_json::from_str::<Value>(&text).ok())
                 .unwrap_or_else(|| json!({ "query": req.body }));

@@ -657,6 +657,9 @@ pub struct SavedRequest {
     /// GraphQL variables as typed (JSON text); the query itself is `body`.
     #[serde(default)]
     pub graphql_variables: String,
+    /// GraphQL operation to run when the query defines more than one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub graphql_operation: String,
     pub auth_type: AuthType,
     pub bearer_token: String,
     pub basic_user: String,
@@ -854,6 +857,8 @@ pub struct SavedRequestSnapshot {
     pub body: String,
     pub body_type: BodyType,
     pub graphql_variables: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub graphql_operation: String,
     pub auth_type: AuthType,
     pub bearer_token: String,
     pub basic_user: String,
@@ -926,6 +931,7 @@ impl Default for SavedRequestSnapshot {
             body: String::new(),
             body_type: BodyType::None,
             graphql_variables: String::new(),
+            graphql_operation: String::new(),
             auth_type: AuthType::None,
             bearer_token: String::new(),
             basic_user: String::new(),
@@ -995,6 +1001,7 @@ impl From<&SavedRequest> for SavedRequestSnapshot {
             body: request.body.clone(),
             body_type: request.body_type.clone(),
             graphql_variables: request.graphql_variables.clone(),
+            graphql_operation: request.graphql_operation.clone(),
             auth_type: request.auth_type.clone(),
             bearer_token: request.bearer_token.clone(),
             basic_user: request.basic_user.clone(),
@@ -1066,6 +1073,7 @@ impl From<&crate::domain::model::Request> for SavedRequestSnapshot {
             body: body.text.clone(),
             body_type: body.kind.into(),
             graphql_variables: body.graphql_variables.clone(),
+            graphql_operation: body.graphql_operation.clone(),
             auth_type: auth.active.into(),
             bearer_token: auth.bearer.token.clone(),
             basic_user: auth.basic.user.clone(),
@@ -1138,6 +1146,9 @@ impl SavedRequestSnapshot {
         request
             .graphql_variables
             .clone_from(&self.graphql_variables);
+        request
+            .graphql_operation
+            .clone_from(&self.graphql_operation);
         request.auth_type = self.auth_type.clone();
         request.bearer_token.clone_from(&self.bearer_token);
         request.basic_user.clone_from(&self.basic_user);
@@ -1282,6 +1293,7 @@ impl SavedRequest {
             body: String::new(),
             body_type: BodyType::None,
             graphql_variables: String::new(),
+            graphql_operation: String::new(),
             auth_type: AuthType::None,
             bearer_token: String::new(),
             basic_user: String::new(),

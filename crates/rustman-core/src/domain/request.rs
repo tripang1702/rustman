@@ -376,16 +376,20 @@ pub enum FormFieldType {
     File,
 }
 
-/// The JSON document GraphQL servers accept: `{"query": …, "variables": {…}}`.
+/// The JSON document GraphQL servers accept:
+/// `{"query": …, "variables": {…}, "operationName": …}`.
 ///
-/// Blank `variables` are left out. Anything but a JSON object is an error
-/// rather than being sent as a string, which servers reject outright.
-pub fn graphql_body(query: &str, variables: &str) -> Result<String, String> {
+/// Blank `variables` and `operation` are left out. Anything but a variables
+/// JSON object is an error rather than being sent as a string, which servers
+/// reject outright.
+pub fn graphql_body(query: &str, variables: &str, operation: &str) -> Result<String, String> {
     #[derive(Serialize)]
     struct Body<'a> {
         query: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
         variables: Option<serde_json::Value>,
+        #[serde(rename = "operationName", skip_serializing_if = "Option::is_none")]
+        operation: Option<&'a str>,
     }
 
     let variables = variables.trim();
@@ -400,7 +404,15 @@ pub fn graphql_body(query: &str, variables: &str) -> Result<String, String> {
         Some(parsed)
     };
 
-    serde_json::to_string(&Body { query, variables }).map_err(|e| format!("GraphQL body: {e}"))
+    let operation = operation.trim();
+    let operation = (!operation.is_empty()).then_some(operation);
+
+    serde_json::to_string(&Body {
+        query,
+        variables,
+        operation,
+    })
+    .map_err(|e| format!("GraphQL body: {e}"))
 }
 
 #[cfg(test)]
@@ -410,11 +422,11 @@ mod graphql_tests {
     #[test]
     fn query_only_omits_variables() {
         assert_eq!(
-            graphql_body("query { me { id } }", "").unwrap(),
+            graphql_body("query { me { id } }", "", "").unwrap(),
             r#"{"query":"query { me { id } }"}"#
         );
         assert_eq!(
-            graphql_body("{ me }", "  \n ").unwrap(),
+            graphql_body("{ me }", "  \n ", "").unwrap(),
             r#"{"query":"{ me }"}"#
         );
     }
@@ -424,6 +436,7 @@ mod graphql_tests {
         let body = graphql_body(
             "query($id: ID!) { user(id: $id) { name } }",
             r#"{"id": "42"}"#,
+            "",
         )
         .unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -432,10 +445,27 @@ mod graphql_tests {
     }
 
     #[test]
+    fn a_named_operation_is_sent_as_operation_name() {
+        let body = graphql_body("query A { a } query B { b }", "", "B").unwrap();
+        assert_eq!(
+            body,
+            r#"{"query":"query A { a } query B { b }","operationName":"B"}"#
+        );
+        let blank = graphql_body("{ me }", "", "  ").unwrap();
+        assert_eq!(blank, r#"{"query":"{ me }"}"#);
+        assert!(
+            !graphql_body("{ me }", "", " ")
+                .unwrap()
+                .contains("operationName"),
+            "blank operation names are omitted"
+        );
+    }
+
+    #[test]
     fn invalid_variables_json_is_an_error() {
-        let err = graphql_body("{ me }", "{oops").unwrap_err();
+        let err = graphql_body("{ me }", "{oops", "").unwrap_err();
         assert!(err.contains("not valid JSON"), "{err}");
-        assert!(graphql_body("{ me }", "[1, 2]").is_err());
+        assert!(graphql_body("{ me }", "[1, 2]", "").is_err());
     }
 }
 

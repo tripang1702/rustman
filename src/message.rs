@@ -413,6 +413,34 @@ pub enum RequestMsg {
     BodyTypeChanged(crate::domain::request::BodyType),
     BodyEdited(iced_code_editor::Message),
     GraphQLVariablesEdited(iced_code_editor::Message),
+    /// The operation name sent as `operationName` when the query has several.
+    GraphQlOperationChanged(String),
+    /// POST the fixed introspection query to the request URL.
+    GraphQlIntrospect,
+    /// Check/uncheck a field in the schema explorer's query builder.
+    GraphQlBuilderFieldToggled(
+        rustman_core::graphql::GraphQlOperation,
+        Vec<String>,
+    ),
+    /// Expand/collapse a field's nested type in the schema explorer.
+    GraphQlBuilderNodeToggled(
+        rustman_core::graphql::GraphQlOperation,
+        Vec<String>,
+    ),
+    /// Choose which operation section the builder preview targets.
+    GraphQlBuilderOperationSelected(rustman_core::graphql::GraphQlOperation),
+    /// Insert the built query at the end of the editor.
+    GraphQlBuilderInsert,
+    /// Replace the editor with the built query.
+    GraphQlBuilderReplace,
+    /// Move the highlighted GraphQL completion entry by this many rows.
+    GraphQlCompletionMoved(i32),
+    /// Insert GraphQL completion candidate at this index.
+    GraphQlCompletionAccepted(usize),
+    /// Insert the highlighted GraphQL completion entry.
+    GraphQlCompletionAcceptedSelected,
+    /// Dismiss the GraphQL completion popup.
+    GraphQlCompletionDismissed,
     FormFieldAdded,
     FormFieldRemoved(String),
     FormFieldKeyChanged(String, String),
@@ -1100,6 +1128,14 @@ pub enum AppMsg {
         tab_id: String,
         target: FormatTarget,
         text: String,
+    },
+
+    /// A GraphQL introspection request finished: the parsed schema or an
+    /// error worded for the user. Transient state; never persisted.
+    GraphQlIntrospected {
+        generation: u64,
+        tab_id: String,
+        result: Result<rustman_core::graphql::GraphQlSchema, String>,
     },
 
     SpreadsheetPreviewReady {

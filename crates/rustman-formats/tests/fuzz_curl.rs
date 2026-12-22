@@ -836,6 +836,7 @@ fn export_never_panics_and_its_output_parses() {
             0 => ResolvedBody::GraphQl {
                 query: field_text(&mut rng, true),
                 variables: (*rng.pick(&["", "{\"a\": 1}", "[1]", "{oops", "null", " "])).to_owned(),
+                operation: field_text(&mut rng, true),
             },
             1 => ResolvedBody::Form(
                 (0..rng.below(4))

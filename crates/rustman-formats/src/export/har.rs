@@ -153,7 +153,7 @@ fn export_post_data(req: &SavedRequest) -> Option<Value> {
             Some(json!({ "mimeType": mime, "text": req.body }))
         }
         BodyType::GraphQL => {
-            let text = graphql_body(&req.body, &req.graphql_variables)
+            let text = graphql_body(&req.body, &req.graphql_variables, &req.graphql_operation)
                 .unwrap_or_else(|_| json!({ "query": req.body }).to_string());
             Some(json!({ "mimeType": "application/json", "text": text }))
         }

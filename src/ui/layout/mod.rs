@@ -271,6 +271,9 @@ fn main_area<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
     // top of it: Ctrl+Tab must not switch tabs behind an open dialog.
     let modal_open = state.modal_open();
     let completion_open = active_tab.completion.is_some();
+    let graphql_completion_open = active_tab.active_request_tab == RequestTab::Body
+        && active_tab.body_type == crate::domain::request::BodyType::GraphQL
+        && active_tab.graphql.completion.is_some();
     let loading = active_tab.is_loading;
     let shortcuts: Option<crate::ui::widgets::key_guard::ShortcutMap<'_, Message>> = if modal_open {
         None
@@ -280,6 +283,11 @@ fn main_area<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
         None
     } else {
         Some(Box::new(move |key: &iced::keyboard::Key, modifiers| {
+            if graphql_completion_open
+                && let Some(message) = graphql_completion_shortcuts(key, modifiers)
+            {
+                return Some(message);
+            }
             if completion_open
                 && let Some(message) = completion_shortcuts(key, modifiers)
             {
@@ -345,6 +353,33 @@ fn completion_shortcuts(
     }
 }
 
+/// While the GraphQL field-completion popup is open, Tab / Enter insert the
+/// highlighted field, arrows move it and Escape dismisses it.
+fn graphql_completion_shortcuts(
+    key: &iced::keyboard::Key,
+    modifiers: iced::keyboard::Modifiers,
+) -> Option<Message> {
+    use iced::keyboard::{Key, key::Named};
+    if modifiers.command() || modifiers.alt() {
+        return None;
+    }
+    match key.as_ref() {
+        Key::Named(Named::Tab) | Key::Named(Named::Enter) => Some(Message::Request(
+            RequestMsg::GraphQlCompletionAcceptedSelected,
+        )),
+        Key::Named(Named::ArrowDown) => {
+            Some(Message::Request(RequestMsg::GraphQlCompletionMoved(1)))
+        }
+        Key::Named(Named::ArrowUp) => {
+            Some(Message::Request(RequestMsg::GraphQlCompletionMoved(-1)))
+        }
+        Key::Named(Named::Escape) => {
+            Some(Message::Request(RequestMsg::GraphQlCompletionDismissed))
+        }
+        _ => None,
+    }
+}
+
 /// The collection page's only app shortcut: Ctrl/Cmd+S saves its draft. The
 /// request keys stay off while it is open.
 fn collection_shortcuts(key: &iced::keyboard::Key, modifiers: iced::keyboard::Modifiers) -> Option<Message> {
@@ -374,7 +409,11 @@ static UNTRACKED_INPUTS: [iced::widget::Id; 3] = [
 fn app_shortcuts(key: &iced::keyboard::Key, modifiers: iced::keyboard::Modifiers) -> Option<Message> {
     use iced::keyboard::{Key, key::Named};
     use crate::message::{AppMsg, PaletteMsg};
-    if modifiers.alt() && !modifiers.command() && matches!(key.as_ref(), Key::Named(Named::Space)) {
+    if matches!(key.as_ref(), Key::Named(Named::Space))
+        && !modifiers.shift()
+        && ((modifiers.alt() && !modifiers.command())
+            || (modifiers.control() && !modifiers.logo()))
+    {
         return Some(Message::Request(RequestMsg::CompletionRequested));
     }
     if !modifiers.command() || modifiers.alt() {
@@ -591,6 +630,189 @@ mod shortcut_tests {
             collection_shortcuts(&Key::Character("s".into()), cmd() | Modifiers::SHIFT).is_none()
         );
         assert!(collection_shortcuts(&Key::Character("l".into()), cmd()).is_none());
+    }
+
+    #[test]
+    fn graphql_completion_shortcuts_take_tab_enter_arrows_and_escape() {
+        let accepted = |message| {
+            matches!(
+                message,
+                Some(Message::Request(RequestMsg::GraphQlCompletionAcceptedSelected))
+            )
+        };
+        assert!(accepted(graphql_completion_shortcuts(
+            &Key::Named(Named::Tab),
+            Modifiers::empty()
+        )));
+        assert!(accepted(graphql_completion_shortcuts(
+            &Key::Named(Named::Enter),
+            Modifiers::empty()
+        )));
+        assert!(matches!(
+            graphql_completion_shortcuts(&Key::Named(Named::ArrowDown), Modifiers::empty()),
+            Some(Message::Request(RequestMsg::GraphQlCompletionMoved(1)))
+        ));
+        assert!(matches!(
+            graphql_completion_shortcuts(&Key::Named(Named::ArrowUp), Modifiers::empty()),
+            Some(Message::Request(RequestMsg::GraphQlCompletionMoved(-1)))
+        ));
+        assert!(matches!(
+            graphql_completion_shortcuts(&Key::Named(Named::Escape), Modifiers::empty()),
+            Some(Message::Request(RequestMsg::GraphQlCompletionDismissed))
+        ));
+        assert!(
+            graphql_completion_shortcuts(&Key::Named(Named::Tab), cmd()).is_none()
+        );
+        assert!(
+            graphql_completion_shortcuts(&Key::Named(Named::Tab), Modifiers::ALT).is_none()
+        );
+        assert!(
+            graphql_completion_shortcuts(&Key::Character("x".into()), Modifiers::empty())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn ctrl_space_and_alt_space_request_completion() {
+        let space = Key::Named(Named::Space);
+        for modifiers in [Modifiers::CTRL, Modifiers::ALT] {
+            assert!(
+                matches!(
+                    app_shortcuts(&space, modifiers),
+                    Some(Message::Request(RequestMsg::CompletionRequested))
+                ),
+                "{modifiers:?} should request completion"
+            );
+        }
+        assert!(app_shortcuts(&space, Modifiers::CTRL | Modifiers::SHIFT).is_none());
+        assert!(app_shortcuts(&space, Modifiers::ALT | Modifiers::SHIFT).is_none());
+        assert!(app_shortcuts(&space, Modifiers::empty()).is_none());
+    }
+}
+
+#[cfg(test)]
+mod graphql_shortcut_priority_tests {
+    use super::*;
+    use iced::advanced::renderer::Headless;
+    use iced::keyboard::{self, Key, Location, Modifiers, key};
+    use iced::{Event, Pixels, Size, mouse};
+    use iced_runtime::user_interface::{Cache, UserInterface};
+
+    use crate::app::AppState;
+    use crate::domain::request::BodyType;
+    use crate::message::RequestTab;
+    use crate::state::graphql::GraphQlCompletion;
+    use crate::state::tabs::{Completion, CompletionField};
+    use crate::test_support::TempDir;
+    use rustman_core::graphql::CompletionCandidate;
+
+    fn press(state: &AppState, key: Key, physical: key::Code) -> Vec<Message> {
+        let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            crate::ui::theme::UI_FONT,
+            Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .expect("software renderer");
+        let mut ui = UserInterface::build(
+            super::view(state),
+            Size::new(1280.0, 800.0),
+            Cache::default(),
+            &mut renderer,
+        );
+        let event = Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: key::Physical::Code(physical),
+            location: Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: None,
+            repeat: false,
+        });
+        let mut messages = Vec::new();
+        let _ = ui.update(
+            &[event],
+            mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        messages
+    }
+
+    #[test]
+    fn an_open_graphql_popup_owns_tab_and_escape_ahead_of_field_completion() {
+        let dir = TempDir::new("graphql-shortcut-priority");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let tab = state.tabs.active_tab_mut();
+        tab.body_type = BodyType::GraphQL;
+        tab.active_request_tab = RequestTab::Body;
+        tab.graphql.completion = Some(GraphQlCompletion {
+            line: 0,
+            col: 2,
+            prefix: "na".into(),
+            replace_chars: 2,
+            candidates: vec![CompletionCandidate {
+                name: "name".into(),
+                detail: "String".into(),
+                description: None,
+            }],
+            selected: 0,
+        });
+        tab.completion = Some(Completion {
+            field: CompletionField::Url,
+            query: "x".into(),
+            selected: 0,
+        });
+
+        let messages = press(
+            &state,
+            Key::Named(iced::keyboard::key::Named::Tab),
+            key::Code::Tab,
+        );
+        assert!(
+            messages.iter().any(|m| matches!(
+                m,
+                Message::Request(RequestMsg::GraphQlCompletionAcceptedSelected)
+            )),
+            "{messages:?}"
+        );
+        assert!(
+            !messages.iter().any(|m| matches!(
+                m,
+                Message::Request(RequestMsg::CompletionAcceptedSelected)
+            )),
+            "the GraphQL popup wins over the field completion: {messages:?}"
+        );
+
+        let escape = press(
+            &state,
+            Key::Named(iced::keyboard::key::Named::Escape),
+            key::Code::Escape,
+        );
+        assert!(
+            escape.iter().any(|m| matches!(
+                m,
+                Message::Request(RequestMsg::GraphQlCompletionDismissed)
+            )),
+            "{escape:?}"
+        );
+
+        // With the GraphQL popup closed, the request field completion keeps
+        // Tab and Escape.
+        let tab = state.tabs.active_tab_mut();
+        tab.graphql.completion = None;
+        let messages = press(
+            &state,
+            Key::Named(iced::keyboard::key::Named::Tab),
+            key::Code::Tab,
+        );
+        assert!(
+            messages.iter().any(|m| matches!(
+                m,
+                Message::Request(RequestMsg::CompletionAcceptedSelected)
+            )),
+            "{messages:?}"
+        );
     }
 }
 
