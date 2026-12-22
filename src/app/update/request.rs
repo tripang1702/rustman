@@ -243,25 +243,72 @@ fn create_variable(state: &mut AppState, name: &str, scope: crate::message::Vari
     Task::none()
 }
 
-/// The text after the last unclosed `{{`, with its byte offset, if any.
-fn open_placeholder(text: &str) -> Option<(usize, &str)> {
-    let start = text.rfind("{{")?;
-    let after = &text[start + 2..];
+/// Clamp a byte offset to a char boundary within `text`.
+fn clamp_boundary(text: &str, offset: usize) -> usize {
+    let mut offset = offset.min(text.len());
+    while offset > 0 && !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
+}
+
+/// The last unclosed `{{` before `cursor`, with its byte offset and the
+/// query typed since it. Text after the caret is not part of the query, so
+/// typing `{{` in front of an existing path still suggests every variable.
+fn open_placeholder_before(text: &str, cursor: usize) -> Option<(usize, &str)> {
+    let cursor = clamp_boundary(text, cursor);
+    let before = &text[..cursor];
+    let start = before.rfind("{{")?;
+    let after = &before[start + 2..];
     if after.contains("}}") || after.contains('{') || after.contains('}') {
         return None;
     }
     Some((start, after))
 }
 
+/// Where a single-line input's caret lands after `old` became `new`:
+/// after inserted text, or at the deletion point. Text inputs report only
+/// the new value, so the common prefix/suffix locates the edit.
+fn cursor_after_edit(old: &str, new: &str) -> usize {
+    let prefix = old
+        .chars()
+        .zip(new.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum::<usize>();
+    let suffix = old[prefix..]
+        .chars()
+        .rev()
+        .zip(new[prefix..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum::<usize>();
+    new.len() - suffix
+}
+
+/// The URL bar editor's caret as a byte offset into `text`. The bar is
+/// single-line; an editor holding different text (a programmatic message)
+/// falls back to the end of `text`.
+fn url_editor_cursor(text: &str, editor: &iced::widget::text_editor::Content) -> usize {
+    let cursor = editor.cursor();
+    if cursor.position.line == 0 {
+        clamp_boundary(text, cursor.position.column)
+    } else {
+        text.len()
+    }
+}
+
 /// Whether a field edit opens, updates or closes the variable-completion
 /// popup. Runs on every edit of URL and key-value text fields.
-fn track_completion(tab: &mut RequestTabState, field: CompletionField, text: &str) {
-    match open_placeholder(text) {
+fn track_completion(tab: &mut RequestTabState, field: CompletionField, text: &str, cursor: usize) {
+    let cursor = clamp_boundary(text, cursor);
+    match open_placeholder_before(text, cursor) {
         Some((_, query)) => {
             tab.completion = Some(Completion {
                 field: field.clone(),
                 query: query.trim_start().to_owned(),
                 selected: 0,
+                cursor,
             });
         }
         None => tab.completion = None,
@@ -269,17 +316,25 @@ fn track_completion(tab: &mut RequestTabState, field: CompletionField, text: &st
     tab.last_edit_field = Some(field);
 }
 
-/// Replaces an open `{{query` with `{{name}}`, or appends `{{name}}` when
-/// there is none.
-fn insert_completion(text: &str, name: &str) -> String {
-    let mut out = match open_placeholder(text) {
-        Some((start, _)) => text[..start].to_owned(),
-        None => text.to_owned(),
-    };
+fn track_text_field_change(tab: &mut RequestTabState, field: CompletionField, old: &str, new: &str) {
+    let cursor = cursor_after_edit(old, new);
+    track_completion(tab, field, new, cursor);
+}
+
+/// Replaces the open `{{query` ending at `cursor` with `{{name}}`, or
+/// inserts `{{name}}` at `cursor` when there is no placeholder. Returns the
+/// new text and the caret just after the inserted placeholder.
+fn insert_completion_at(text: &str, cursor: usize, name: &str) -> (String, usize) {
+    let cursor = clamp_boundary(text, cursor);
+    let start = open_placeholder_before(text, cursor).map_or(cursor, |(start, _)| start);
+    let mut out = String::with_capacity(text.len() + name.len() + 4);
+    out.push_str(&text[..start]);
     out.push_str("{{");
     out.push_str(name);
     out.push_str("}}");
-    out
+    let caret = out.len();
+    out.push_str(&text[cursor..]);
+    (out, caret)
 }
 
 fn completion_references(completion: &Option<Completion>, id: &str) -> bool {
@@ -294,10 +349,8 @@ fn completion_references(completion: &Option<Completion>, id: &str) -> bool {
     })
 }
 
-/// The query after an open `{{` in `field`, or an empty query when Alt+Space
-/// opens completion on a field with no open placeholder.
-fn field_query(tab: &RequestTabState, field: &CompletionField) -> Option<String> {
-    let text = match field {
+fn field_text<'a>(tab: &'a RequestTabState, field: &CompletionField) -> Option<&'a str> {
+    match field {
         CompletionField::Url => Some(tab.url.as_str()),
         CompletionField::HeaderKey(id) | CompletionField::HeaderValue(id) => tab
             .headers
@@ -323,15 +376,33 @@ fn field_query(tab: &RequestTabState, field: &CompletionField) -> Option<String>
                 CompletionField::RequestVarKey(_) => v.key.as_str(),
                 _ => v.value.as_str(),
             }),
-    }?;
-    Some(open_placeholder(text).map_or(String::new(), |(_, q)| q.trim_start().to_owned()))
+    }
 }
 
-fn apply_completion(tab: &mut RequestTabState, field: &CompletionField, name: &str) {
+/// The query around the caret in `field`, or an empty query when Alt+Space
+/// opens completion on a field with no open placeholder.
+fn field_query(tab: &RequestTabState, field: &CompletionField) -> Option<(String, usize)> {
+    let text = field_text(tab, field)?;
+    let cursor = match field {
+        CompletionField::Url if tab.url_editor.text() == text => {
+            url_editor_cursor(text, &tab.url_editor)
+        }
+        _ => tab
+            .completion
+            .as_ref()
+            .filter(|completion| &completion.field == field)
+            .map_or(text.len(), |completion| clamp_boundary(text, completion.cursor)),
+    };
+    let query = open_placeholder_before(text, cursor)
+        .map_or(String::new(), |(_, q)| q.trim_start().to_owned());
+    Some((query, cursor))
+}
+
+fn apply_completion(tab: &mut RequestTabState, field: &CompletionField, name: &str, cursor: usize) {
     match field {
         CompletionField::Url => {
-            let new_url = insert_completion(&tab.url, name);
-            tab.set_url(new_url);
+            let (new_url, caret) = insert_completion_at(&tab.url, cursor, name);
+            tab.set_url_with_cursor(new_url, caret);
             tab.params = sync_params_from_url(&tab.url, &tab.params);
             tab.modified = true;
             show_rows_in_bulk_editors(tab);
@@ -339,8 +410,12 @@ fn apply_completion(tab: &mut RequestTabState, field: &CompletionField, name: &s
         CompletionField::HeaderKey(id) | CompletionField::HeaderValue(id) => {
             if let Some(header) = row_mut(&mut tab.headers, id) {
                 match field {
-                    CompletionField::HeaderKey(_) => header.key = insert_completion(&header.key, name),
-                    _ => header.value = insert_completion(&header.value, name),
+                    CompletionField::HeaderKey(_) => {
+                        header.key = insert_completion_at(&header.key, cursor, name).0;
+                    }
+                    _ => {
+                        header.value = insert_completion_at(&header.value, cursor, name).0;
+                    }
                 }
                 tab.modified = true;
             }
@@ -349,8 +424,12 @@ fn apply_completion(tab: &mut RequestTabState, field: &CompletionField, name: &s
             let mut changed = false;
             if let Some(param) = row_mut(&mut tab.params, id) {
                 match field {
-                    CompletionField::ParamKey(_) => param.key = insert_completion(&param.key, name),
-                    _ => param.value = insert_completion(&param.value, name),
+                    CompletionField::ParamKey(_) => {
+                        param.key = insert_completion_at(&param.key, cursor, name).0;
+                    }
+                    _ => {
+                        param.value = insert_completion_at(&param.value, cursor, name).0;
+                    }
                 }
                 changed = true;
             }
@@ -361,8 +440,12 @@ fn apply_completion(tab: &mut RequestTabState, field: &CompletionField, name: &s
         CompletionField::RequestVarKey(id) | CompletionField::RequestVarValue(id) => {
             if let Some(variable) = var_mut(&mut tab.request_vars, id) {
                 match field {
-                    CompletionField::RequestVarKey(_) => variable.key = insert_completion(&variable.key, name),
-                    _ => variable.value = insert_completion(&variable.value, name),
+                    CompletionField::RequestVarKey(_) => {
+                        variable.key = insert_completion_at(&variable.key, cursor, name).0;
+                    }
+                    _ => {
+                        variable.value = insert_completion_at(&variable.value, cursor, name).0;
+                    }
                 }
                 tab.modified = true;
             }
@@ -574,8 +657,15 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
         RequestMsg::Pasted(edit) => return handle(state, *edit),
         RequestMsg::UrlChanged(v) => {
             // The bar editor already holds this text; rebuilding it here
-            // would reset the cursor on every keystroke.
-            track_completion(tab, CompletionField::Url, &v);
+            // would reset the cursor on every keystroke. When it does match,
+            // use its real caret so completion works mid-URL; a direct
+            // programmatic UrlChanged falls back to the edit position.
+            let cursor = if tab.url_editor.text() == v {
+                url_editor_cursor(&v, &tab.url_editor)
+            } else {
+                cursor_after_edit(&tab.url, &v)
+            };
+            track_completion(tab, CompletionField::Url, &v, cursor);
             tab.url = v;
             tab.params = sync_params_from_url(&tab.url, &tab.params);
             tab.modified = true;
@@ -775,18 +865,22 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
             }
         }
         RequestMsg::VarKeyChanged(id, v) => {
+            let field = CompletionField::RequestVarKey(id.clone());
+            let old = field_text(tab, &field).unwrap_or_default().to_owned();
             if let Some(row) = var_mut(&mut tab.request_vars, &id) {
                 row.key = v.clone();
                 tab.modified = true;
             }
-            track_completion(tab, CompletionField::RequestVarKey(id), &v);
+            track_text_field_change(tab, field, &old, &v);
         }
         RequestMsg::VarValueChanged(id, v) => {
+            let field = CompletionField::RequestVarValue(id.clone());
+            let old = field_text(tab, &field).unwrap_or_default().to_owned();
             if let Some(row) = var_mut(&mut tab.request_vars, &id) {
                 row.value = v.clone();
                 tab.modified = true;
             }
-            track_completion(tab, CompletionField::RequestVarValue(id), &v);
+            track_text_field_change(tab, field, &old, &v);
         }
         RequestMsg::VarKindChanged(id, kind) => {
             if let Some(row) = var_mut(&mut tab.request_vars, &id) {
@@ -816,11 +910,12 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
                 return Task::none();
             }
             let field = tab.last_edit_field.clone().unwrap_or(CompletionField::Url);
-            let query = field_query(tab, &field).unwrap_or_default();
+            let (query, cursor) = field_query(tab, &field).unwrap_or_default();
             tab.completion = Some(Completion {
                 field,
                 query,
                 selected: 0,
+                cursor,
             });
         }
         RequestMsg::CompletionMoved(delta) => {
@@ -871,15 +966,20 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
             }
         }
         RequestMsg::CompletionAccepted(name) => {
-            let field = tab
-                .completion
-                .as_ref()
-                .map(|c| c.field.clone())
-                .or_else(|| tab.last_edit_field.clone())
-                .unwrap_or(CompletionField::Url);
+            let (field, cursor) = match tab.completion.as_ref() {
+                Some(completion) => (completion.field.clone(), completion.cursor),
+                None => {
+                    let field = tab
+                        .last_edit_field
+                        .clone()
+                        .unwrap_or(CompletionField::Url);
+                    let cursor = field_query(tab, &field).map_or(0, |(_, cursor)| cursor);
+                    (field, cursor)
+                }
+            };
             tab.completion = None;
             tab.last_edit_field = Some(field.clone());
-            apply_completion(tab, &field, &name);
+            apply_completion(tab, &field, &name, cursor);
         }
         RequestMsg::VariableMenuOpened(name) => {
             state.chrome.open_menu = Some(crate::message::MenuId::UndefinedVariable);
@@ -968,18 +1068,22 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
             }
         }
         RequestMsg::HeaderKeyChanged(id, v) => {
+            let field = CompletionField::HeaderKey(id.clone());
+            let old = field_text(tab, &field).unwrap_or_default().to_owned();
             if let Some(header) = row_mut(&mut tab.headers, &id) {
                 header.key = v.clone();
                 tab.modified = true;
             }
-            track_completion(tab, CompletionField::HeaderKey(id), &v);
+            track_text_field_change(tab, field, &old, &v);
         }
         RequestMsg::HeaderValueChanged(id, v) => {
+            let field = CompletionField::HeaderValue(id.clone());
+            let old = field_text(tab, &field).unwrap_or_default().to_owned();
             if let Some(header) = row_mut(&mut tab.headers, &id) {
                 header.value = v.clone();
                 tab.modified = true;
             }
-            track_completion(tab, CompletionField::HeaderValue(id), &v);
+            track_text_field_change(tab, field, &old, &v);
         }
         RequestMsg::ParamAppended(field, text) => {
             let _ = handle(state, RequestMsg::ParamAdded);
@@ -1019,18 +1123,22 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
             }
         }
         RequestMsg::ParamKeyChanged(id, v) => {
+            let field = CompletionField::ParamKey(id.clone());
+            let old = field_text(tab, &field).unwrap_or_default().to_owned();
             if let Some(param) = row_mut(&mut tab.params, &id) {
                 param.key = v.clone();
                 sync_url_to_params(tab);
             }
-            track_completion(tab, CompletionField::ParamKey(id), &v);
+            track_text_field_change(tab, field, &old, &v);
         }
         RequestMsg::ParamValueChanged(id, v) => {
+            let field = CompletionField::ParamValue(id.clone());
+            let old = field_text(tab, &field).unwrap_or_default().to_owned();
             if let Some(param) = row_mut(&mut tab.params, &id) {
                 param.value = v.clone();
                 sync_url_to_params(tab);
             }
-            track_completion(tab, CompletionField::ParamValue(id), &v);
+            track_text_field_change(tab, field, &old, &v);
         }
         RequestMsg::HeadersBulkToggle => {
             toggle_bulk_editor(&mut tab.headers_bulk, &tab.headers, false);
@@ -4020,6 +4128,69 @@ mod variable_tests {
         assert_eq!(completion.query, "tok");
         send(&mut state, RequestMsg::CompletionAccepted("token".into()));
         assert_eq!(state.tabs.active_tab().headers[0].value, "Bearer {{token}}");
+    }
+
+    #[test]
+    fn completion_uses_collection_variables_and_the_caret_inside_the_url() {
+        use iced::widget::text_editor::{Action, Edit, Motion};
+        use rustman_core::vars::VariableScopeKind;
+
+        let (_dir, mut state) = app();
+        let mut collection = Collection::new("API".into());
+        collection.variables = vec![EnvVariable::new(
+            "base".into(),
+            "https://collection.test".into(),
+        )];
+        let collection_id = collection.id.clone();
+        state.collections.push(collection);
+        let mut saved = SavedRequest::new_in(collection_id.clone(), "r".into());
+        saved.url = "/api/mon-h58/get-data-outroute".into();
+        saved.params = sync_params_from_url(&saved.url, &[]);
+        state.requests.entry(collection_id).or_default().push(saved.clone());
+        state.tabs.open_request(&saved);
+
+        // Type `{{` at the start of an existing path: the query is empty,
+        // not the path after the braces, so collection variables show up.
+        send(&mut state, RequestMsg::UrlEdited(Action::Move(Motion::DocumentStart)));
+        send(&mut state, RequestMsg::UrlEdited(Action::Edit(Edit::Insert('{'))));
+        send(&mut state, RequestMsg::UrlEdited(Action::Edit(Edit::Insert('{'))));
+        let tab = state.tabs.active_tab();
+        assert_eq!(tab.url, "{{/api/mon-h58/get-data-outroute");
+        let completion = tab.completion.as_ref().expect("completion opens on {{");
+        assert_eq!(completion.field, CompletionField::Url);
+        assert_eq!(completion.query, "");
+        assert_eq!(completion.cursor, 2);
+        let scope = state.scope_for_tab(tab, state.active_env());
+        let entries = crate::ui::request::completion::matching(tab, &scope);
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.name == "base" && entry.scope == VariableScopeKind::Collection),
+            "{entries:?}"
+        );
+
+        send(&mut state, RequestMsg::CompletionAccepted("base".into()));
+        let tab = state.tabs.active_tab();
+        assert_eq!(tab.url, "{{base}}/api/mon-h58/get-data-outroute");
+        assert_eq!(tab.url_editor.cursor().position.column, "{{base}}".len());
+        assert!(tab.completion.is_none());
+    }
+
+    #[test]
+    fn completion_in_a_table_field_tracks_the_edit_caret() {
+        let (_dir, mut state) = app();
+        send(&mut state, RequestMsg::HeaderAdded);
+        let id = state.tabs.active_tab().headers[0].id.clone();
+        send(&mut state, RequestMsg::HeaderValueChanged(id.clone(), "https://api.test".into()));
+        send(&mut state, RequestMsg::HeaderValueChanged(id.clone(), "{{https://api.test".into()));
+        let completion = state.tabs.active_tab().completion.as_ref().expect("completion");
+        assert_eq!(completion.query, "");
+        assert_eq!(completion.cursor, 2);
+        send(&mut state, RequestMsg::CompletionAccepted("host".into()));
+        assert_eq!(
+            state.tabs.active_tab().headers[0].value,
+            "{{host}}https://api.test"
+        );
     }
 
     #[test]

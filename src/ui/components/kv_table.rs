@@ -120,10 +120,11 @@ fn wrap_completion<'a, M: Clone + 'a>(
     anchor: Element<'a, M>,
     completion: Option<(Element<'a, M>, M)>,
 ) -> Element<'a, M> {
-    match completion {
-        Some((panel, dismiss)) => menu::popover(anchor, Some(panel), Align::Start, dismiss),
-        None => anchor,
-    }
+    let (panel, dismiss) = match completion {
+        Some((panel, dismiss)) => (Some(panel), Some(dismiss)),
+        None => (None, None),
+    };
+    menu::popover_opt(anchor, panel, Align::Start, dismiss)
 }
 
 fn placeholder_row<'a, M: Clone + 'a>(t: &'a Tokens, a: Actions<M>, placeholder: &'a str) -> Element<'a, M> {

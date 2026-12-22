@@ -61,15 +61,13 @@ pub fn panel_for<'a>(
 }
 
 /// Floats `panel` under `anchor` when the popup is open for that field.
-/// Outside presses and Escape dismiss the popup.
+/// Outside presses and Escape dismiss the popup. The popover wrapper stays
+/// in the tree even with no panel, so the anchor keeps its widget state
+/// (focus and caret) when the popup opens or closes.
 pub fn anchored<'a>(
     anchor: impl Into<Element<'a, Message>>,
     panel: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let anchor = anchor.into();
-    if panel.is_none() {
-        return anchor;
-    }
     menu::popover(
         anchor,
         panel,
