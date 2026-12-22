@@ -93,7 +93,7 @@ fn entry_line(entry: &HistorySummary, width: f32) -> EntryLine {
     let status = if code == 0 { "Error".to_owned() } else { code.to_string() };
     let (host, path) = split_url(&entry.url);
     let status_width = Measured::new(status.as_str(), TEXT_SM, Face::Medium).width();
-    let budget = width - 3.0 * SPACE_MD - *METHOD_COLUMN - status_width;
+    let budget = width - 4.0 * SPACE_MD - *METHOD_COLUMN - status_width;
     let (host, path) = fit_url(host, path, budget);
     let time = chrono::DateTime::from_timestamp_millis(entry.timestamp)
         .map(|t| t.with_timezone(&Local).format("%H:%M").to_string())

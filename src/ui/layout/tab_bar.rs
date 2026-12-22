@@ -329,11 +329,14 @@ fn open_tabs_menu<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message
             .iter()
             .enumerate()
             .map(|(i, tab)| {
-                let method = text(method_text(tab))
-                    .font(MONO)
-                    .size(TEXT_CAPTION)
-                    .color(t.on_raised.methods.for_method(method_text(tab)))
-                    .width(*METHOD_COLUMN);
+                let method = container(
+                    text(method_text(tab))
+                        .font(MONO)
+                        .size(TEXT_CAPTION)
+                        .color(t.on_raised.methods.for_method(method_text(tab))),
+                )
+                .width(*METHOD_COLUMN)
+                .align_x(Alignment::End);
                 Item::new(tab_label(tab), Message::Request(RequestMsg::SwitchTab(i)))
                     .lead(method)
                     .dot(has_unsaved_changes(tab).then_some(t.on_raised.text_muted))
@@ -464,10 +467,10 @@ mod tests {
     }
 
     #[test]
-    fn the_open_tabs_menu_fits_every_method_with_a_gap() {
+    fn the_open_tabs_menu_fits_every_method() {
         for method in crate::domain::request::HttpMethod::all() {
             let label = Measured::new(method.as_str(), TEXT_CAPTION, Face::Mono).width();
-            assert!(*METHOD_COLUMN - label >= SPACE_MD, "{} leaves {:.1}px", method.as_str(), *METHOD_COLUMN - label);
+            assert!(label <= *METHOD_COLUMN, "{} overflows by {:.1}px", method.as_str(), label - *METHOD_COLUMN);
         }
     }
 }

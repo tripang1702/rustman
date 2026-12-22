@@ -30,14 +30,15 @@ const INDENT: f32 = DISCLOSURE + SPACE_XS;
 /// Room kept free at the right for the "…" button.
 const ACTIONS: f32 = CONTROL_SM + SPACE_MD;
 
-/// Width of the method column: the widest method label plus a gap, on the
-/// spacing grid, so "OPTIONS" never touches the name after it.
+/// Width of the method column: the widest method label rounded up to the
+/// spacing grid. Methods are right-aligned in it, so every request title sits
+/// a fixed gap after its method instead of after the widest possible method.
 pub static METHOD_COLUMN: LazyLock<f32> = LazyLock::new(|| {
     let widest = HttpMethod::all()
         .iter()
         .map(|m| Measured::new(m.as_str(), TEXT_CAPTION, Face::Mono).width())
         .fold(0.0, f32::max);
-    ((widest + SPACE_MD) / SPACE_XS).ceil() * SPACE_XS
+    (widest / SPACE_XS).ceil() * SPACE_XS
 });
 
 /// What the rows of one frame share.
@@ -211,25 +212,33 @@ fn actions_width(row: &Row) -> f32 {
 
 fn lead_width(row: &Row) -> f32 {
     match row.kind {
-        RowKind::Request { .. } | RowKind::Example { .. } => *METHOD_COLUMN,
+        RowKind::Request { .. } | RowKind::Example { .. } => *METHOD_COLUMN + SPACE_MD,
         _ => INDENT,
     }
 }
 
+fn method_lead<'a>(t: &'a Tokens, label: String, color: iced::Color) -> Element<'a, Message> {
+    row![
+        container(text(label).size(TEXT_CAPTION).font(MONO).color(color))
+            .width(*METHOD_COLUMN)
+            .align_x(Alignment::End),
+        Space::new().width(SPACE_MD),
+    ]
+    .into()
+}
+
 fn body(t: &'static Tokens, line: &Line) -> Element<'static, Message> {
     let lead: Element<'static, Message> = match &line.row.kind {
-        RowKind::Request { method, .. } => text(method.as_str())
-            .size(TEXT_CAPTION)
-            .font(MONO)
-            .color(t.method_color(method.as_str()))
-            .width(*METHOD_COLUMN)
-            .into(),
-        RowKind::Example { status, .. } => text(status.to_string())
-            .size(TEXT_CAPTION)
-            .font(MONO)
-            .color(t.status_color(*status))
-            .width(*METHOD_COLUMN)
-            .into(),
+        RowKind::Request { method, .. } => method_lead(
+            t,
+            method.as_str().to_owned(),
+            t.method_color(method.as_str()),
+        ),
+        RowKind::Example { status, .. } => method_lead(
+            t,
+            status.to_string(),
+            t.status_color(*status),
+        ),
         RowKind::Collection { expanded, .. } | RowKind::Folder { expanded } => {
             let chevron = if *expanded { icons::chevron_down() } else { icons::chevron_right() };
             row![
@@ -328,11 +337,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_method_column_leaves_a_gap_after_the_longest_method() {
+    fn the_method_column_fits_the_widest_method_without_extra_gap() {
+        let widest = HttpMethod::all()
+            .iter()
+            .map(|method| Measured::new(method.as_str(), TEXT_CAPTION, Face::Mono).width())
+            .fold(0.0, f32::max);
         for method in HttpMethod::all() {
             let label = Measured::new(method.as_str(), TEXT_CAPTION, Face::Mono).width();
-            assert!(*METHOD_COLUMN - label >= SPACE_MD, "{} leaves {:.1}px", method.as_str(), *METHOD_COLUMN - label);
+            assert!(label <= *METHOD_COLUMN, "{} overflows by {:.1}px", method.as_str(), label - *METHOD_COLUMN);
         }
+        assert!(*METHOD_COLUMN - widest < SPACE_XS, "column leaves {:.1}px", *METHOD_COLUMN - widest);
         assert_eq!(*METHOD_COLUMN % SPACE_XS, 0.0, "on the spacing grid");
     }
 }

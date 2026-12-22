@@ -80,11 +80,15 @@ fn entry_row(t: &'static Tokens, entry: &model::EntryLine) -> Element<'static, M
         url = url.push(part(host, t.text_muted));
     }
     let content = row![
-        text(entry.method.clone())
-            .size(TEXT_CAPTION)
-            .font(MONO)
-            .color(t.method_color(&entry.method))
-            .width(*METHOD_COLUMN),
+        container(
+            text(entry.method.clone())
+                .size(TEXT_CAPTION)
+                .font(MONO)
+                .color(t.method_color(&entry.method)),
+        )
+        .width(*METHOD_COLUMN)
+        .align_x(Alignment::End),
+        Space::new().width(SPACE_MD),
         container(url).width(Length::Fill).clip(true),
         Space::new().width(SPACE_MD),
         text(entry.status.clone())
