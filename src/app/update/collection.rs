@@ -474,6 +474,24 @@ pub(super) fn handle(state: &mut AppState, msg: CollectionMsg) -> Task<Message> 
                 page.dirty = true;
             }
         }
+        CollectionMsg::AcceptInvalidCertsToggled => {
+            let inherited = state.tls_options.accept_invalid_certs;
+            if let Some(page) = state.collection_page.as_mut() {
+                let effective = page.draft.accept_invalid_certs.unwrap_or(inherited);
+                let next = Some(!effective);
+                if page.draft.accept_invalid_certs != next {
+                    page.draft.accept_invalid_certs = next;
+                    page.dirty = true;
+                }
+            }
+        }
+        CollectionMsg::AcceptInvalidCertsReset => {
+            if let Some(page) = state.collection_page.as_mut()
+                && page.draft.accept_invalid_certs.take().is_some()
+            {
+                page.dirty = true;
+            }
+        }
     }
     Task::none()
 }
@@ -580,6 +598,11 @@ fn save(state: &mut AppState) -> Task<Message> {
     page.dirty = false;
     let id = page.collection_id.clone();
     let stored = (!settings.is_empty()).then(|| Box::new(settings.clone()));
+    let previous_accept_invalid_certs = state
+        .collections
+        .iter()
+        .find(|c| c.id == id)
+        .and_then(|c| c.settings_or_default().accept_invalid_certs);
     let Some(collection) = state.collections.iter_mut().find(|c| c.id == id) else {
         state.collection_page = None;
         return Task::none();
@@ -587,7 +610,7 @@ fn save(state: &mut AppState) -> Task<Message> {
     collection.variables = variables.clone();
     collection.tags = tags.clone();
     collection.settings = stored.clone();
-    state.write(vec![
+    let mut changes = vec![
         Change::SetCollectionVariables {
             id: id.clone(),
             variables,
@@ -596,8 +619,38 @@ fn save(state: &mut AppState) -> Task<Message> {
             id: id.clone(),
             settings: stored,
         },
-        Change::SetCollectionTags { id, tags },
-    ]);
+        Change::SetCollectionTags {
+            id: id.clone(),
+            tags,
+        },
+    ];
+    // A changed collection certificate policy propagates to every request in
+    // the collection (including overrides), saved ones and open tabs alike.
+    let accept_invalid_certs = settings.accept_invalid_certs;
+    if previous_accept_invalid_certs != accept_invalid_certs {
+        if let Some(requests) = state.requests.get_mut(&id) {
+            for request in requests.iter_mut() {
+                if request.accept_invalid_certs != accept_invalid_certs {
+                    request.accept_invalid_certs = accept_invalid_certs;
+                    changes.push(Change::PutRequest(Box::new(request.clone())));
+                }
+            }
+        }
+        for tab in &mut state.tabs.tabs {
+            if tab.collection_id() != Some(id.as_str()) {
+                continue;
+            }
+            tab.accept_invalid_certs = accept_invalid_certs;
+            if let Some((collection_id, request_id)) = tab.saved_as.clone() {
+                let saved = state
+                    .requests
+                    .get(&collection_id)
+                    .and_then(|requests| requests.iter().find(|r| r.id == request_id));
+                tab.modified = !saved.is_some_and(|saved| tab.matches_saved(Some(saved)));
+            }
+        }
+    }
+    state.write(changes);
     state.status_message = Some("Collection saved".to_owned());
     Task::none()
 }
@@ -943,5 +996,139 @@ mod tests {
         drop(state);
         let reloaded = crate::app::boot::load(dir.path().to_path_buf());
         assert!(reloaded.collections[0].settings.is_none());
+    }
+
+    fn push_request(
+        state: &mut AppState,
+        collection_id: &str,
+        name: &str,
+        accept_invalid_certs: Option<bool>,
+    ) -> rustman_core::domain::collection::SavedRequest {
+        let mut request =
+            rustman_core::domain::collection::SavedRequest::new_in(collection_id.into(), name.into());
+        request.url = "https://api.test/data".into();
+        request.accept_invalid_certs = accept_invalid_certs;
+        state.write(vec![Change::PutRequest(Box::new(request.clone()))]);
+        state
+            .requests
+            .entry(collection_id.to_owned())
+            .or_default()
+            .push(request.clone());
+        request
+    }
+
+    #[test]
+    fn saving_a_changed_collection_certificate_policy_propagates_to_requests_and_tabs() {
+        let dir = crate::test_support::TempDir::new("collection-tls-propagate");
+        let mut state = crate::app::boot::load(dir.path().to_path_buf());
+        let id = push_collection(&mut state, "API");
+        let saved = push_request(&mut state, &id, "Override", Some(false));
+        push_request(&mut state, &id, "Inherit", None);
+        state.tabs.open_request(&saved);
+        assert_eq!(state.tabs.active_tab().accept_invalid_certs, Some(false));
+
+        assert!(open_collection(&mut state, &id, Some(CollectionTab::Settings)));
+        assert!(!state.collection_page.as_ref().unwrap().has_settings());
+        send(&mut state, CollectionMsg::AcceptInvalidCertsToggled);
+        assert_eq!(
+            state.collection_page.as_ref().unwrap().draft.accept_invalid_certs,
+            Some(true)
+        );
+        assert!(state.collections[0].settings.is_none(), "still a draft");
+        send(&mut state, CollectionMsg::Saved);
+
+        let settings = state.collections[0].settings.as_ref().expect("settings saved");
+        assert_eq!(settings.accept_invalid_certs, Some(true));
+        assert!(state.requests[&id]
+            .iter()
+            .all(|r| r.accept_invalid_certs == Some(true)));
+        let tab = state
+            .tabs
+            .tabs
+            .iter()
+            .find(|t| t.saved_as.as_ref().is_some_and(|(_, rid)| rid == &saved.id))
+            .unwrap();
+        assert_eq!(tab.accept_invalid_certs, Some(true));
+        assert!(!tab.modified, "the saved request was updated with it");
+
+        drop(state);
+        let reloaded = crate::app::boot::load(dir.path().to_path_buf());
+        assert_eq!(
+            reloaded.collections[0]
+                .settings
+                .as_ref()
+                .unwrap()
+                .accept_invalid_certs,
+            Some(true)
+        );
+        assert!(reloaded.requests[&id]
+            .iter()
+            .all(|r| r.accept_invalid_certs == Some(true)));
+
+        let mut reloaded = reloaded;
+        assert!(open_collection(&mut reloaded, &id, None));
+        send(&mut reloaded, CollectionMsg::AcceptInvalidCertsReset);
+        assert_eq!(
+            reloaded.collection_page.as_ref().unwrap().draft.accept_invalid_certs,
+            None
+        );
+        send(&mut reloaded, CollectionMsg::Saved);
+        assert!(reloaded.collections[0].settings.is_none(), "back to inheriting");
+        assert!(reloaded.requests[&id]
+            .iter()
+            .all(|r| r.accept_invalid_certs.is_none()));
+    }
+
+    #[test]
+    fn saving_unrelated_collection_settings_keeps_request_certificate_overrides() {
+        let dir = crate::test_support::TempDir::new("collection-tls-unchanged");
+        let mut state = crate::app::boot::load(dir.path().to_path_buf());
+        let mut collection = crate::domain::collection::Collection::new("API".into());
+        collection.settings = Some(Box::new(
+            crate::domain::collection::CollectionSettings {
+                accept_invalid_certs: Some(true),
+                ..Default::default()
+            },
+        ));
+        let id = collection.id.clone();
+        state.write(vec![Change::PutCollection(collection.clone())]);
+        state.collections.push(collection);
+        let saved = push_request(&mut state, &id, "Override", Some(false));
+        state.tabs.open_request(&saved);
+
+        assert!(open_collection(&mut state, &id, Some(CollectionTab::Settings)));
+        send(&mut state, CollectionMsg::TagsChanged("smoke".into()));
+        send(&mut state, CollectionMsg::Saved);
+
+        assert_eq!(
+            state.collections[0]
+                .settings
+                .as_ref()
+                .unwrap()
+                .accept_invalid_certs,
+            Some(true)
+        );
+        assert_eq!(state.requests[&id][0].accept_invalid_certs, Some(false));
+        assert_eq!(state.tabs.active_tab().accept_invalid_certs, Some(false));
+    }
+
+    #[test]
+    fn collection_tls_toggle_starts_from_the_effective_global_setting() {
+        let dir = crate::test_support::TempDir::new("collection-tls-global");
+        let mut state = crate::app::boot::load(dir.path().to_path_buf());
+        state.tls_options.accept_invalid_certs = true;
+        let id = push_collection(&mut state, "API");
+        assert!(open_collection(&mut state, &id, Some(CollectionTab::Settings)));
+        send(&mut state, CollectionMsg::AcceptInvalidCertsToggled);
+        assert_eq!(
+            state.collection_page.as_ref().unwrap().draft.accept_invalid_certs,
+            Some(false),
+            "global on → collection override off"
+        );
+        send(&mut state, CollectionMsg::AcceptInvalidCertsReset);
+        assert_eq!(
+            state.collection_page.as_ref().unwrap().draft.accept_invalid_certs,
+            None
+        );
     }
 }

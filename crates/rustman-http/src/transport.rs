@@ -207,14 +207,17 @@ impl Clients {
     fn client_for(&self, options: &SendOptions) -> Result<Client, String> {
         match self {
             Self::Fixed(client) => Ok(client.clone()),
-            Self::Pooled(pool) => pool.client_for(&options.proxy),
+            Self::Pooled(pool) => {
+                pool.client_for_with(&options.proxy, options.accept_invalid_certs)
+            }
         }
     }
 }
 
 /// [`HttpTransport`] over reqwest [`Client`]s, whose cookie stores, pools and
 /// TLS settings every request shares. A fixed client serves every request; a
-/// pooled transport picks a client per [`SendOptions::proxy`].
+/// pooled transport picks a client per [`SendOptions::proxy`] and
+/// [`SendOptions::accept_invalid_certs`].
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
     clients: Clients,
@@ -251,7 +254,7 @@ impl ReqwestTransport {
     }
 
     /// A transport that picks its client from `pool` according to each
-    /// request's effective proxy.
+    /// request's effective proxy and certificate policy.
     pub fn pooled(pool: ClientPool) -> Self {
         Self {
             clients: Clients::Pooled(pool),

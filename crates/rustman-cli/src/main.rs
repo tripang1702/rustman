@@ -121,6 +121,7 @@ fn run(options: &RunOptions) -> Result<usize, String> {
     }
 
     let data = load_data(options)?;
+    let global_insecure = options.insecure || loaded.global_accept_invalid_certs;
     let concurrency = match (options.concurrency, options.parallel) {
         (Some(count), _) => count,
         (None, true) => DEFAULT_CONCURRENCY,
@@ -147,7 +148,7 @@ fn run(options: &RunOptions) -> Result<usize, String> {
         return Err("no requests match the tag filters".to_owned());
     }
 
-    let pool = client_pool(&plan, options.insecure)?;
+    let pool = client_pool(&plan, global_insecure)?;
     let base = SendOptions {
         timeout: options.timeout,
         ..SendOptions::default()
@@ -221,14 +222,13 @@ fn client_pool(plan: &RunPlan, insecure: bool) -> Result<ClientPool, String> {
         else {
             continue;
         };
-        let proxy = collection
-            .collection
-            .settings_or_default()
-            .proxy
-            .resolve(&plan.global_proxy);
-        if !validated.contains(&proxy) {
-            pool.client_for(&proxy)?;
-            validated.push(proxy);
+        let settings = collection.collection.settings_or_default();
+        let proxy = settings.proxy.resolve(&plan.global_proxy);
+        let accept_invalid_certs = saved.accept_invalid_certs.or(settings.accept_invalid_certs);
+        let key = (proxy.clone(), accept_invalid_certs);
+        if !validated.contains(&key) {
+            pool.client_for_with(&proxy, accept_invalid_certs)?;
+            validated.push(key);
         }
     }
     Ok(pool)

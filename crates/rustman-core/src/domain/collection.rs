@@ -56,6 +56,9 @@ pub struct CollectionSettings {
     pub presets: CollectionPresets,
     pub proxy: CollectionProxy,
     pub client_certificates: Vec<ClientCertificate>,
+    /// Per-collection TLS override; `None` inherits the app/CLI setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_invalid_certs: Option<bool>,
     pub request_settings: CollectionRequestSettings,
     /// Optional `.env` file loaded at send time as the lowest-precedence
     /// variable layer. Relative paths resolve against the collection file's
@@ -143,6 +146,12 @@ pub fn merge_collection_headers(headers: &mut Vec<KeyValue>, collection: &[KeyVa
 }
 
 impl CollectionSettings {
+    /// TLS certificate policy for a request: the request's own choice wins,
+    /// then the collection's; `None` leaves the app/CLI default in place.
+    pub fn resolve_accept_invalid_certs(&self, request: Option<bool>) -> Option<bool> {
+        request.or(self.accept_invalid_certs)
+    }
+
     /// Whether nothing has been configured, so the field can be omitted.
     pub fn is_empty(&self) -> bool {
         self.headers
@@ -156,6 +165,7 @@ impl CollectionSettings {
             && self.presets == CollectionPresets::default()
             && self.proxy == CollectionProxy::default()
             && self.client_certificates.is_empty()
+            && self.accept_invalid_certs.is_none()
             && self.request_settings == CollectionRequestSettings::default()
             && self.env_file.trim().is_empty()
             && self.script_flow == ScriptFlow::default()
@@ -764,6 +774,10 @@ pub struct SavedRequest {
     /// Percent-encode the URL before sending (Bruno's `encodeUrl`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encode_url: Option<bool>,
+    /// Per-request TLS certificate policy; `None` inherits the collection's
+    /// setting (and then the app/CLI default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_invalid_certs: Option<bool>,
     /// Variables that apply to this request only (`{{name}}`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub request_vars: Vec<EnvVariable>,
@@ -917,6 +931,8 @@ pub struct SavedRequestSnapshot {
     pub follow_redirects: Option<bool>,
     pub max_redirects: Option<usize>,
     pub encode_url: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_invalid_certs: Option<bool>,
     pub request_vars: Vec<EnvVariable>,
     pub tags: Vec<String>,
 }
@@ -985,6 +1001,7 @@ impl Default for SavedRequestSnapshot {
             follow_redirects: None,
             max_redirects: None,
             encode_url: None,
+            accept_invalid_certs: None,
             request_vars: Vec::new(),
             tags: Vec::new(),
         }
@@ -1055,6 +1072,7 @@ impl From<&SavedRequest> for SavedRequestSnapshot {
             follow_redirects: request.follow_redirects,
             max_redirects: request.max_redirects,
             encode_url: request.encode_url,
+            accept_invalid_certs: request.accept_invalid_certs,
             request_vars: request.request_vars.clone(),
             tags: request.tags.clone(),
         }
@@ -1127,6 +1145,7 @@ impl From<&crate::domain::model::Request> for SavedRequestSnapshot {
             follow_redirects: request.follow_redirects,
             max_redirects: request.max_redirects,
             encode_url: request.encode_url,
+            accept_invalid_certs: request.accept_invalid_certs,
             request_vars: request.request_vars.clone(),
             tags: request.tags.clone(),
         }
@@ -1232,6 +1251,7 @@ impl SavedRequestSnapshot {
         request.follow_redirects = self.follow_redirects;
         request.max_redirects = self.max_redirects;
         request.encode_url = self.encode_url;
+        request.accept_invalid_certs = self.accept_invalid_certs;
         request.request_vars.clone_from(&self.request_vars);
         request.tags.clone_from(&self.tags);
     }
@@ -1347,6 +1367,7 @@ impl SavedRequest {
             follow_redirects: None,
             max_redirects: None,
             encode_url: None,
+            accept_invalid_certs: None,
             request_vars: Vec::new(),
             tags: Vec::new(),
             examples: Vec::new(),
@@ -1442,6 +1463,53 @@ mod tests {
                 bypass_proxy: "localhost".into(),
             })
         );
+    }
+
+    #[test]
+    fn collection_certificate_policy_resolves_request_over_collection() {
+        use super::{CollectionSettings, SavedRequest, SavedRequestSnapshot};
+
+        let settings = CollectionSettings {
+            accept_invalid_certs: Some(true),
+            ..CollectionSettings::default()
+        };
+        assert_eq!(settings.resolve_accept_invalid_certs(None), Some(true));
+        assert_eq!(
+            settings.resolve_accept_invalid_certs(Some(false)),
+            Some(false)
+        );
+        assert!(!settings.is_empty());
+        let inherit = CollectionSettings::default();
+        assert_eq!(inherit.resolve_accept_invalid_certs(None), None);
+        assert_eq!(inherit.resolve_accept_invalid_certs(Some(true)), Some(true));
+        assert!(inherit.is_empty());
+
+        let mut saved = SavedRequest::new_in("col".into(), "r".into());
+        saved.accept_invalid_certs = Some(true);
+        let snapshot = SavedRequestSnapshot::from(&saved);
+        assert_eq!(snapshot.accept_invalid_certs, Some(true));
+        let restored = snapshot.to_saved(
+            saved.id.clone(),
+            saved.collection_id.clone(),
+            saved.group_id.clone(),
+            saved.name.clone(),
+        );
+        assert_eq!(restored.accept_invalid_certs, Some(true));
+        let json = serde_json::to_string(&snapshot).unwrap();
+        assert!(json.contains("\"accept_invalid_certs\":true"), "{json}");
+        let inherit_snapshot = SavedRequestSnapshot::default();
+        let json = serde_json::to_string(&inherit_snapshot).unwrap();
+        assert!(!json.contains("accept_invalid_certs"), "{json}");
+
+        // Older snapshots without the field still read, and `None` is omitted.
+        let legacy: SavedRequestSnapshot = serde_json::from_str(r#"{"url":"x"}"#).unwrap();
+        assert_eq!(legacy.accept_invalid_certs, None);
+        saved.accept_invalid_certs = None;
+        let json = serde_json::to_string(&saved).unwrap();
+        assert!(!json.contains("accept_invalid_certs"), "{json}");
+        saved.accept_invalid_certs = Some(false);
+        let json = serde_json::to_string(&saved).unwrap();
+        assert!(json.contains("\"accept_invalid_certs\":false"), "{json}");
     }
 
     #[test]

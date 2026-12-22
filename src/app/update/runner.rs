@@ -347,8 +347,9 @@ fn start_run(state: &mut AppState) -> Task<Message> {
         ..Scripts::default()
     };
     let global_proxy = state.proxy_settings.resolve();
-    let effective_proxy = collection.settings_or_default().proxy.resolve(&global_proxy);
-    if let Err(error) = state.http_for(&effective_proxy) {
+    let collection_settings = collection.settings_or_default();
+    let effective_proxy = collection_settings.proxy.resolve(&global_proxy);
+    if let Err(error) = state.http_for_with(&effective_proxy, collection_settings.accept_invalid_certs) {
         return fail(state, format!("Couldn't set up the HTTP client: {error}"));
     }
     let plan = RunPlan {

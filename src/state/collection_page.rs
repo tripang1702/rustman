@@ -53,6 +53,7 @@ pub enum CollectionSettingsTab {
     Presets,
     Proxy,
     ClientCertificates,
+    Tls,
     Http,
     Graphql,
 }
@@ -159,6 +160,7 @@ impl CollectionPageState {
             || !self.draft.env_file.trim().is_empty()
             || self.draft.proxy != Default::default()
             || !self.draft.client_certificates.is_empty()
+            || self.draft.accept_invalid_certs.is_some()
             || self.draft.request_settings.is_configured()
     }
 }

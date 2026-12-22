@@ -196,7 +196,9 @@ mod tests {
         assert_eq!(state.proxy_for_collection(Some("missing")), global);
 
         let _ = send(&mut state, SettingsMsg::ProxyHostnameChanged(String::new()));
-        let error = state.http_for(&state.global_proxy()).unwrap_err();
+        let error = state
+            .http_for_with(&state.global_proxy(), None)
+            .unwrap_err();
         assert!(error.contains("proxy hostname is empty"), "{error}");
     }
 }

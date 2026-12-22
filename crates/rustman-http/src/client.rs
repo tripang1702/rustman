@@ -36,12 +36,12 @@ pub enum TlsPin {
     Tls13,
 }
 
-/// One client per resolved proxy and TLS profile, built on first use and
-/// reused afterwards so connection pools survive across requests.
+/// One client per resolved proxy and certificate policy, built on first use
+/// and reused afterwards so connection pools survive across requests.
 #[derive(Debug, Clone)]
 pub struct ClientPool {
     tls: TlsOptions,
-    clients: Arc<Mutex<HashMap<ResolvedProxy, Client>>>,
+    clients: Arc<Mutex<HashMap<(ResolvedProxy, bool), Client>>>,
 }
 
 impl ClientPool {
@@ -52,22 +52,43 @@ impl ClientPool {
         }
     }
 
-    /// The client for `proxy`, building and caching it on first use.
+    /// The client for `proxy` with the pool's global TLS settings, building
+    /// and caching it on first use.
     pub fn client_for(&self, proxy: &ResolvedProxy) -> Result<Client, String> {
+        self.client_for_with(proxy, None)
+    }
+
+    /// The client for `proxy`, overriding whether invalid certificates are
+    /// accepted when `accept_invalid_certs` is set. Clients are cached per
+    /// proxy and effective certificate policy, so a request-level override
+    /// never reuses a connection negotiated with the other policy.
+    pub fn client_for_with(
+        &self,
+        proxy: &ResolvedProxy,
+        accept_invalid_certs: Option<bool>,
+    ) -> Result<Client, String> {
+        let tls = match accept_invalid_certs {
+            Some(value) => TlsOptions {
+                accept_invalid_certs: value,
+                ..self.tls
+            },
+            None => self.tls,
+        };
+        let key = (proxy.clone(), tls.accept_invalid_certs);
         if let Some(client) = self
             .clients
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(proxy)
+            .get(&key)
         {
             return Ok(client.clone());
         }
-        let client = build_client_with_proxy(self.tls, proxy)?;
+        let client = build_client_with_proxy(tls, proxy)?;
         let mut clients = self
             .clients
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(clients.entry(proxy.clone()).or_insert(client).clone())
+        Ok(clients.entry(key).or_insert(client).clone())
     }
 }
 
@@ -328,5 +349,27 @@ mod tests {
             2,
             "failures aren't cached"
         );
+    }
+
+    #[test]
+    fn the_pool_caches_clients_per_certificate_policy() {
+        let pool = ClientPool::new(TlsOptions::default());
+        let off = ResolvedProxy::Off;
+        pool.client_for(&off).unwrap();
+        pool.client_for_with(&off, Some(false)).unwrap();
+        assert_eq!(pool.clients.lock().unwrap().len(), 1);
+        pool.client_for_with(&off, Some(true)).unwrap();
+        pool.client_for_with(&off, Some(true)).unwrap();
+        assert_eq!(pool.clients.lock().unwrap().len(), 2);
+
+        let insecure_base = ClientPool::new(TlsOptions {
+            accept_invalid_certs: true,
+            ..TlsOptions::default()
+        });
+        insecure_base.client_for(&off).unwrap();
+        insecure_base.client_for_with(&off, None).unwrap();
+        assert_eq!(insecure_base.clients.lock().unwrap().len(), 1);
+        insecure_base.client_for_with(&off, Some(false)).unwrap();
+        assert_eq!(insecure_base.clients.lock().unwrap().len(), 2);
     }
 }

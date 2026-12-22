@@ -55,28 +55,32 @@ pub(crate) fn fetch_task(
     target: OAuth2TokenTarget,
 ) -> Task<Message> {
     let key = token_key(&auth);
-    let proxy = match &target {
+    let (proxy, accept_invalid_certs) = match &target {
         OAuth2TokenTarget::Request(tab_id) => {
-            let collection_id = state
-                .tabs
-                .tabs
-                .iter()
-                .find(|tab| &tab.id == tab_id)
-                .and_then(|tab| {
-                    tab.saved_as
-                        .as_ref()
-                        .map(|(collection, _)| collection.clone())
-                        .or_else(|| tab.scope_collection_id.clone())
-                });
-            state.proxy_for_collection(collection_id.as_deref())
+            let tab = state.tabs.tabs.iter().find(|tab| &tab.id == tab_id);
+            let collection_id = tab.and_then(|tab| tab.collection_id()).map(str::to_owned);
+            let collection_id = collection_id.as_deref();
+            (
+                state.proxy_for_collection(collection_id),
+                state.accept_invalid_certs_for(
+                    collection_id,
+                    tab.and_then(|tab| tab.accept_invalid_certs),
+                ),
+            )
         }
-        OAuth2TokenTarget::Collection(id) => state.proxy_for_collection(Some(id)),
+        OAuth2TokenTarget::Collection(id) => (
+            state.proxy_for_collection(Some(id)),
+            state.collection_accept_invalid_certs(Some(id)),
+        ),
         OAuth2TokenTarget::Folder(group_id) => {
             let collection_id = collection_of_group(state, group_id);
-            state.proxy_for_collection(collection_id.as_deref())
+            (
+                state.proxy_for_collection(collection_id.as_deref()),
+                state.collection_accept_invalid_certs(collection_id.as_deref()),
+            )
         }
     };
-    let client = match state.http_for(&proxy) {
+    let client = match state.http_for_with(&proxy, accept_invalid_certs) {
         Ok(client) => client,
         Err(error) => {
             return Task::done(Message::App(AppMsg::OAuth2TokenFetched {

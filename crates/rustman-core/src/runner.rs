@@ -1013,6 +1013,7 @@ where
             CollectionScripts {
                 chain,
                 proxy: Some(&resolved_proxy),
+                accept_invalid_certs: settings.accept_invalid_certs,
             },
             request,
             &scope,

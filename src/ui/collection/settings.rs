@@ -1,7 +1,9 @@
-//! Collection → Settings: Presets, Proxy, Client certificates, HTTP and
+//! Collection → Settings: Presets, Proxy, Client certificates, TLS, HTTP and
 //! GraphQL, grouped under General and Protocols as in Bruno.
 
-use iced::widget::{Space, button, checkbox, column, container, pick_list, row, text, text_input};
+use iced::widget::{
+    Space, button, checkbox, column, container, pick_list, row, text, text_input, toggler,
+};
 use iced::{Alignment, Background, Border, Element, Length, Padding};
 
 use crate::app::AppState;
@@ -24,6 +26,7 @@ use crate::ui::theme::{
 const NAV_WIDTH: f32 = 208.0;
 const FIELD_WIDTH: f32 = 360.0;
 const CHECKBOX: f32 = 14.0;
+const TOGGLE_SIZE: f32 = 18.0;
 const PROXY_PROTOCOLS: &[&str] = &["http", "https", "socks4", "socks5"];
 
 pub(super) fn view<'a>(
@@ -35,6 +38,7 @@ pub(super) fn view<'a>(
         SettingsTab::Presets => presets(page, state, t),
         SettingsTab::Proxy => proxy(page, t),
         SettingsTab::ClientCertificates => certificates(page, t),
+        SettingsTab::Tls => tls(page, state, t),
         SettingsTab::Http => protocols(
             t,
             "HTTP",
@@ -77,6 +81,7 @@ fn nav<'a>(page: &'a CollectionPageState, t: &'a Tokens) -> Element<'a, Message>
             "Client certificates",
             !page.draft.client_certificates.is_empty(),
         ),
+        (SettingsTab::Tls, "TLS", page.draft.accept_invalid_certs.is_some()),
     ];
     let protocols = [
         (
@@ -127,6 +132,7 @@ fn nav_item<'a>(
         SettingsTab::Presets => icons::settings(),
         SettingsTab::Proxy => icons::network(),
         SettingsTab::ClientCertificates => icons::lock(),
+        SettingsTab::Tls => icons::shield_alert(),
         SettingsTab::Http => icons::globe(),
         SettingsTab::Graphql => icons::braces(),
     };
@@ -295,11 +301,11 @@ fn add_button<'a>(t: &'a Tokens, label: &'static str, message: Message) -> Eleme
     .into()
 }
 
-fn note<'a>(t: &'a Tokens, message: &'static str) -> Element<'a, Message> {
+fn note<'a>(t: &'a Tokens, message: impl Into<String>) -> Element<'a, Message> {
     container(
         row![
             icons::info().size(ICON_MD).color(t.text_subtle),
-            text(message).size(TEXT_CAPTION).color(t.text_subtle),
+            text(message.into()).size(TEXT_CAPTION).color(t.text_subtle),
         ]
         .spacing(SPACE_MD)
         .align_y(Alignment::Center),
@@ -683,6 +689,92 @@ fn certificates<'a>(page: &'a CollectionPageState, t: &'a Tokens) -> Element<'a,
     ]
     .spacing(SPACE_MD)
     .into()
+}
+
+fn tls<'a>(
+    page: &'a CollectionPageState,
+    state: &'a AppState,
+    t: &'a Tokens,
+) -> Element<'a, Message> {
+    let global = state.tls_options.accept_invalid_certs;
+    let override_value = page.draft.accept_invalid_certs;
+    let effective = override_value.unwrap_or(global);
+    let mut control = row![switch(
+        t,
+        effective,
+        Message::Collection(CollectionMsg::AcceptInvalidCertsToggled),
+    )]
+    .spacing(SPACE_MD)
+    .align_y(Alignment::Center);
+    if override_value.is_some() {
+        control = control.push(
+            crate::ui::components::button::button(
+                t,
+                "Use app setting",
+                crate::ui::components::button::Variant::Ghost,
+                crate::ui::components::button::Size::Compact,
+            )
+            .on_press(Message::Collection(CollectionMsg::AcceptInvalidCertsReset)),
+        );
+    }
+    let status = match override_value {
+        Some(true) => {
+            "Overrides Settings → Network & TLS for this collection (currently On). Saving propagates it to every request in this collection."
+                .to_owned()
+        }
+        Some(false) => {
+            "Overrides Settings → Network & TLS for this collection (currently Off). Saving propagates it to every request in this collection."
+                .to_owned()
+        }
+        None => format!(
+            "Inheriting Settings → Network & TLS (currently {}).",
+            if global { "On" } else { "Off" }
+        ),
+    };
+    column![
+        heading(
+            t,
+            "TLS",
+            "Control certificate verification for requests in this collection.",
+        ),
+        Space::new().height(SPACE_MD),
+        form_field(
+            t,
+            "Ignore certificate errors",
+            "Accept self-signed, internal-CA and mismatched certificates for requests in this collection, like curl -k.",
+            control,
+        ),
+        note(t, status),
+    ]
+    .into()
+}
+
+fn switch<'a>(t: &'a Tokens, on: bool, message: Message) -> Element<'a, Message> {
+    toggler(on)
+        .on_toggle(move |_| message.clone())
+        .size(TOGGLE_SIZE)
+        .style(move |_, status| {
+            use iced::widget::toggler::Status;
+            let hovered = matches!(status, Status::Hovered { .. });
+            toggler::Style {
+                background: Background::Color(if on { t.accent_fill } else { t.border_strong }),
+                background_border_width: 0.0,
+                background_border_color: t.border,
+                foreground: Background::Color(if on {
+                    t.on_accent
+                } else if hovered {
+                    t.text
+                } else {
+                    t.raised
+                }),
+                foreground_border_width: 0.0,
+                foreground_border_color: t.border,
+                text_color: None,
+                border_radius: None,
+                padding_ratio: 0.1,
+            }
+        })
+        .into()
 }
 
 fn protocols<'a>(

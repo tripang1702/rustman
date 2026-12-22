@@ -41,6 +41,9 @@ pub struct SendOptions {
     /// Which proxy this request goes through, after collection and global
     /// settings have been resolved.
     pub proxy: ResolvedProxy,
+    /// TLS certificate policy override, after request and collection settings
+    /// have been resolved; `None` uses the transport's global TLS settings.
+    pub accept_invalid_certs: Option<bool>,
 }
 
 impl Default for SendOptions {
@@ -52,6 +55,7 @@ impl Default for SendOptions {
             max_redirects: DEFAULT_MAX_REDIRECTS,
             encode_url: false,
             proxy: ResolvedProxy::System,
+            accept_invalid_certs: None,
         }
     }
 }
@@ -67,6 +71,7 @@ pub fn request_options(base: SendOptions, request: &Request) -> SendOptions {
         follow_redirects: request.follow_redirects.unwrap_or(base.follow_redirects),
         max_redirects: request.max_redirects.unwrap_or(base.max_redirects),
         encode_url: request.encode_url.unwrap_or(base.encode_url),
+        accept_invalid_certs: request.accept_invalid_certs.or(base.accept_invalid_certs),
         ..base
     }
 }
@@ -320,6 +325,12 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
         if let Some(proxy) = collection.proxy {
             options.proxy = proxy.clone();
         }
+        // Request setting wins over the collection's, which wins over the
+        // runner/transport default.
+        options.accept_invalid_certs = request
+            .accept_invalid_certs
+            .or(collection.accept_invalid_certs)
+            .or(self.options.accept_invalid_certs);
         let sent = request.resolve_in(&with_env(&scope, env.as_deref()));
         let response = HttpResponse::from(self.execute_with(sent, options).await);
         let tests = run_response_chain(
@@ -343,12 +354,14 @@ impl<T: HttpTransport, C: Clock> Runner<T, C> {
     }
 }
 
-/// The collection-level scripts a request runs around it, and the proxy it
-/// resolves to when the collection overrides the app-wide setting.
+/// The collection-level scripts a request runs around it, the proxy it
+/// resolves to when the collection overrides the app-wide setting, and its
+/// TLS certificate policy override.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CollectionScripts<'a> {
     pub chain: ScriptChain<'a>,
     pub proxy: Option<&'a ResolvedProxy>,
+    pub accept_invalid_certs: Option<bool>,
 }
 
 /// Why a collection run didn't send a request.
@@ -506,6 +519,7 @@ mod tests {
         request.follow_redirects = Some(false);
         request.max_redirects = Some(3);
         request.encode_url = Some(true);
+        request.accept_invalid_certs = Some(true);
 
         let run = block_on(runner.run(&FakeHost::default(), &Scripts::default(), request, None));
 
@@ -518,9 +532,51 @@ mod tests {
                 follow_redirects: false,
                 max_redirects: 3,
                 encode_url: true,
+                accept_invalid_certs: Some(true),
                 ..SendOptions::default()
             }]
         );
+    }
+
+    #[test]
+    fn a_collection_certificate_policy_resolves_request_then_collection_then_default() {
+        fn resolve(
+            request_policy: Option<bool>,
+            collection: Option<bool>,
+            base: Option<bool>,
+        ) -> Option<bool> {
+            let spy = OptionsSpy {
+                seen: Mutex::new(Vec::new()),
+            };
+            let runner = Runner::new(
+                spy,
+                SendOptions {
+                    accept_invalid_certs: base,
+                    ..SendOptions::default()
+                },
+            );
+            let mut request: Request = SavedRequest::new_in("c".into(), "r".into()).into();
+            request.url = "x.io/a".into();
+            request.accept_invalid_certs = request_policy;
+            block_on(runner.run_with_collection_in(
+                &FakeHost::default(),
+                &Scripts::default(),
+                CollectionScripts {
+                    accept_invalid_certs: collection,
+                    ..CollectionScripts::default()
+                },
+                request,
+                &VariableScope::empty(),
+                None,
+            ));
+            runner.transport.seen.lock().unwrap()[0].accept_invalid_certs
+        }
+
+        assert_eq!(resolve(None, None, None), None);
+        assert_eq!(resolve(None, None, Some(true)), Some(true));
+        assert_eq!(resolve(None, Some(false), Some(true)), Some(false));
+        assert_eq!(resolve(Some(true), Some(false), Some(false)), Some(true));
+        assert_eq!(resolve(Some(false), Some(true), Some(true)), Some(false));
     }
 
     #[test]
@@ -786,6 +842,7 @@ mod tests {
         request.follow_redirects = Some(false);
         request.max_redirects = Some(2);
         request.encode_url = Some(true);
+        request.accept_invalid_certs = Some(false);
         assert_eq!(
             request_options(base.clone(), &request),
             SendOptions {
@@ -793,8 +850,24 @@ mod tests {
                 follow_redirects: false,
                 max_redirects: 2,
                 encode_url: true,
+                accept_invalid_certs: Some(false),
                 ..base
             }
+        );
+
+        let mut inherit = Request::from(SavedRequest::new_in("c".into(), "r".into()));
+        let base_with_tls = SendOptions {
+            accept_invalid_certs: Some(true),
+            ..SendOptions::default()
+        };
+        assert_eq!(
+            request_options(base_with_tls.clone(), &inherit).accept_invalid_certs,
+            Some(true)
+        );
+        inherit.accept_invalid_certs = Some(false);
+        assert_eq!(
+            request_options(base_with_tls, &inherit).accept_invalid_certs,
+            Some(false)
         );
     }
 
