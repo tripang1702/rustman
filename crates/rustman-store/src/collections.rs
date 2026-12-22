@@ -8,7 +8,8 @@ use crate::rows::decode;
 
 pub(crate) fn all(conn: &Connection) -> Result<Vec<Collection>, DbError> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, created_at, source, variables, settings, tags, description FROM collections ORDER BY created_at ASC",
+        "SELECT id, name, created_at, source, variables, settings, tags, description FROM collections \
+         ORDER BY sort_order ASC, created_at ASC",
     )?;
     let rows = stmt.query_map([], |r| {
         let id: String = r.get(0)?;
@@ -39,8 +40,9 @@ pub(crate) fn all(conn: &Connection) -> Result<Vec<Collection>, DbError> {
 
 pub(crate) fn insert(conn: &Connection, c: &Collection) -> Result<(), DbError> {
     conn.execute(
-        "INSERT INTO collections (id, name, created_at, source, variables, settings, tags, description) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO collections (id, name, created_at, source, variables, settings, tags, description, sort_order) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, \
+             (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM collections))",
         params![
             c.id,
             c.name,
@@ -55,12 +57,13 @@ pub(crate) fn insert(conn: &Connection, c: &Collection) -> Result<(), DbError> {
     Ok(())
 }
 
-/// Inserts `c`, or renames the collection with its id and sets its source
-/// and variables.
+/// Inserts `c` at the end, or updates the collection with its id in place
+/// (name, source, variables, settings, tags, description).
 pub(crate) fn upsert(conn: &Connection, c: &Collection) -> Result<(), DbError> {
     conn.execute(
-        "INSERT INTO collections (id, name, created_at, source, variables, settings, tags, description) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+        "INSERT INTO collections (id, name, created_at, source, variables, settings, tags, description, sort_order) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, \
+             (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM collections)) \
          ON CONFLICT(id) DO UPDATE SET name = excluded.name, source = excluded.source, \
              variables = excluded.variables, settings = excluded.settings, \
              tags = excluded.tags, description = excluded.description",
@@ -76,6 +79,19 @@ pub(crate) fn upsert(conn: &Connection, c: &Collection) -> Result<(), DbError> {
         ],
     )?;
     Ok(())
+}
+
+/// Sets each collection's `sort_order` to its index in `ids`.
+pub(crate) fn reorder(conn: &Connection, ids: &[String]) -> Result<(), DbError> {
+    atomically(conn, || {
+        let mut stmt =
+            conn.prepare_cached("UPDATE collections SET sort_order = ?1 WHERE id = ?2")?;
+        for (index, id) in ids.iter().enumerate() {
+            let order = i64::try_from(index).unwrap_or(i64::MAX);
+            stmt.execute(params![order, id])?;
+        }
+        Ok(())
+    })
 }
 
 fn source_json(source: Option<&CollectionSource>) -> Result<Option<String>, DbError> {

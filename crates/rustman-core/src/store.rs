@@ -16,7 +16,7 @@ use crate::domain::model::Scripts;
 /// Everything a workspace holds.
 #[derive(Debug, Clone, Default)]
 pub struct Workspace {
-    /// Oldest first.
+    /// By manual order; new collections append.
     pub collections: Vec<Collection>,
     /// By manual order.
     pub groups: Vec<Group>,
@@ -52,6 +52,11 @@ pub enum Change {
     RenameCollection {
         id: String,
         name: String,
+    },
+    /// Sets the manual order of the top-level collections to `ids`, first
+    /// to last.
+    ReorderCollections {
+        ids: Vec<String>,
     },
     /// Deletes a collection with every group and request in it.
     DeleteCollection {

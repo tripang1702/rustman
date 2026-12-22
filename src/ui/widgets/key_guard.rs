@@ -69,8 +69,9 @@ impl<'a, Message, Theme, Renderer> KeyGuard<'a, Message, Theme, Renderer> {
         self
     }
 
-    /// Off while a modal owns the keyboard: every key then passes through
-    /// untouched, so nothing reaches the request behind the modal.
+    /// Off while a modal or page owns the request keys: Cmd+Enter, undo and
+    /// redo then pass through untouched, so nothing reaches the request
+    /// behind it. A `shortcuts` map, if set, still runs.
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
@@ -78,7 +79,9 @@ impl<'a, Message, Theme, Renderer> KeyGuard<'a, Message, Theme, Renderer> {
 
     /// Extra app shortcuts, checked before any child sees the key and
     /// captured when matched — so e.g. Ctrl+L never also lands in an editor.
-    /// Pass `None` to disable them (while a modal owns the keyboard).
+    /// These run even while `enabled` is false, so a page can keep its own
+    /// keys with the request keys off. Pass `None` to disable them (while a
+    /// modal owns the keyboard).
     pub fn shortcuts(mut self, map: Option<ShortcutMap<'a, Message>>) -> Self {
         self.shortcuts = map;
         self
@@ -138,17 +141,18 @@ where
         viewport: &Rectangle,
     ) {
         // A field typed in elsewhere (see `typing_scope`) already took it.
-        if self.enabled
-            && !shell.is_event_captured()
+        if !shell.is_event_captured()
             && let Event::Keyboard(keyboard::Event::KeyPressed { key, physical_key, modifiers, .. }) = event
         {
             use keyboard::key::Named;
             // Always intercept Cmd+Enter so body editors don't also insert a newline.
-            if *key == keyboard::Key::Named(Named::Enter) && modifiers.command() {
+            if self.enabled && *key == keyboard::Key::Named(Named::Enter) && modifiers.command() {
                 shell.publish(self.on_send.clone());
                 shell.capture_event();
                 return;
             }
+            // A page can hand the guard its own shortcut map without enabling
+            // the request keys behind it (e.g. Ctrl+S on the collection page).
             if let Some(map) = &self.shortcuts
                 && let Some(message) = map(key, *modifiers)
             {
@@ -156,7 +160,8 @@ where
                 shell.capture_event();
                 return;
             }
-            if let Some(redo) = history_key(key, *physical_key, *modifiers)
+            if self.enabled
+                && let Some(redo) = history_key(key, *physical_key, *modifiers)
                 && let Some(message) = if redo { &self.on_redo } else { &self.on_undo }
             {
                 let message = match focused_in(&mut self.content, &mut tree.children[0], layout, renderer) {

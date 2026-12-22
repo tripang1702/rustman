@@ -51,7 +51,7 @@ impl From<DbError> for StoreError {
     }
 }
 
-/// Every collection, oldest first.
+/// Every collection, in manual order.
 pub fn get_collections(conn: &Connection) -> Result<Vec<Collection>, String> {
     reported(collections::all(conn))
 }
@@ -64,6 +64,11 @@ pub fn create_collection(conn: &Connection, c: &Collection) -> Result<(), String
 /// Renames a collection.
 pub fn update_collection(conn: &Connection, id: &str, name: &str) -> Result<(), String> {
     reported(collections::rename(conn, id, name))
+}
+
+/// Reorders the collections to the ids' order, first to last.
+pub fn reorder_collections(conn: &Connection, ids: &[String]) -> Result<(), String> {
+    reported(collections::reorder(conn, ids))
 }
 
 /// Replaces a collection's variables.

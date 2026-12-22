@@ -272,21 +272,26 @@ fn main_area<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> {
     let modal_open = state.modal_open();
     let completion_open = active_tab.completion.is_some();
     let loading = active_tab.is_loading;
-    let shortcuts: Option<crate::ui::widgets::key_guard::ShortcutMap<'_, Message>> =
-        (!modal_open && !page_open).then(|| {
-            Box::new(move |key: &iced::keyboard::Key, modifiers| {
-                if completion_open
-                    && let Some(message) = completion_shortcuts(key, modifiers)
-                {
-                    return Some(message);
-                }
-                if loading {
-                    loading_shortcuts(key, modifiers)
-                } else {
-                    app_shortcuts(key, modifiers)
-                }
-            }) as crate::ui::widgets::key_guard::ShortcutMap<'_, Message>
-        });
+    let shortcuts: Option<crate::ui::widgets::key_guard::ShortcutMap<'_, Message>> = if modal_open {
+        None
+    } else if collection_open {
+        Some(Box::new(collection_shortcuts))
+    } else if page_open {
+        None
+    } else {
+        Some(Box::new(move |key: &iced::keyboard::Key, modifiers| {
+            if completion_open
+                && let Some(message) = completion_shortcuts(key, modifiers)
+            {
+                return Some(message);
+            }
+            if loading {
+                loading_shortcuts(key, modifiers)
+            } else {
+                app_shortcuts(key, modifiers)
+            }
+        }) as crate::ui::widgets::key_guard::ShortcutMap<'_, Message>)
+    };
 
     let content: Element<'_, Message> = if collection_open {
         crate::ui::collection::view(state, t)
@@ -336,6 +341,21 @@ fn completion_shortcuts(
         Key::Named(Named::ArrowDown) => Some(Message::Request(RequestMsg::CompletionMoved(1))),
         Key::Named(Named::ArrowUp) => Some(Message::Request(RequestMsg::CompletionMoved(-1))),
         Key::Named(Named::Escape) => Some(Message::Request(RequestMsg::CompletionDismissed)),
+        _ => None,
+    }
+}
+
+/// The collection page's only app shortcut: Ctrl/Cmd+S saves its draft. The
+/// request keys stay off while it is open.
+fn collection_shortcuts(key: &iced::keyboard::Key, modifiers: iced::keyboard::Modifiers) -> Option<Message> {
+    use iced::keyboard::Key;
+    if !modifiers.command() || modifiers.alt() || modifiers.shift() {
+        return None;
+    }
+    match key.as_ref() {
+        Key::Character(c) if c.eq_ignore_ascii_case("s") => {
+            Some(Message::Collection(crate::message::CollectionMsg::Saved))
+        }
         _ => None,
     }
 }
@@ -558,6 +578,101 @@ mod shortcut_tests {
             app_shortcuts(&Key::Character("k".into()), cmd()),
             Some(Message::Palette(crate::message::PaletteMsg::Open))
         ));
+    }
+
+    #[test]
+    fn ctrl_s_on_the_collection_page_saves_the_collection() {
+        assert!(matches!(
+            collection_shortcuts(&Key::Character("s".into()), cmd()),
+            Some(Message::Collection(crate::message::CollectionMsg::Saved))
+        ));
+        assert!(collection_shortcuts(&Key::Character("s".into()), Modifiers::empty()).is_none());
+        assert!(
+            collection_shortcuts(&Key::Character("s".into()), cmd() | Modifiers::SHIFT).is_none()
+        );
+        assert!(collection_shortcuts(&Key::Character("l".into()), cmd()).is_none());
+    }
+}
+
+#[cfg(test)]
+mod collection_page_shortcut_tests {
+    use super::*;
+    use iced::advanced::renderer::Headless;
+    use iced::keyboard::{self, Key, Location, Modifiers, key};
+    use iced::{Event, Pixels, Size, mouse};
+    use iced_runtime::user_interface::{Cache, UserInterface};
+
+    use crate::app::AppState;
+    use crate::domain::collection::Collection;
+    use crate::message::{CollectionMsg, Message};
+    use crate::test_support::TempDir;
+
+    fn cmd() -> Modifiers {
+        if cfg!(target_os = "macos") {
+            Modifiers::LOGO
+        } else {
+            Modifiers::CTRL
+        }
+    }
+
+    fn press(state: &AppState, character: &str, modifiers: Modifiers) -> Vec<Message> {
+        let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            crate::ui::theme::UI_FONT,
+            Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .expect("software renderer");
+        let mut ui = UserInterface::build(
+            super::view(state),
+            Size::new(1280.0, 800.0),
+            Cache::default(),
+            &mut renderer,
+        );
+        let event = Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Character(character.into()),
+            modified_key: Key::Character(character.into()),
+            physical_key: key::Physical::Code(key::Code::KeyS),
+            location: Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        });
+        let mut messages = Vec::new();
+        let _ = ui.update(
+            &[event],
+            mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        messages
+    }
+
+    #[test]
+    fn ctrl_s_on_the_open_collection_page_publishes_save() {
+        let dir = TempDir::new("collection-page-ctrl-s");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let collection = Collection::new("API".into());
+        state.collections.push(collection.clone());
+        state.collection_page = Some(crate::state::collection_page::CollectionPageState::load(
+            &collection,
+        ));
+        state.collection_page.as_mut().unwrap().tags_text = "smoke".into();
+        state.collection_page.as_mut().unwrap().dirty = true;
+
+        let messages = press(&state, "s", cmd());
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Message::Collection(CollectionMsg::Saved))),
+            "{messages:?}"
+        );
+        assert!(
+            !messages
+                .iter()
+                .any(|m| matches!(m, Message::Request(RequestMsg::SaveRequest))),
+            "the request save must stay off the collection page"
+        );
     }
 }
 

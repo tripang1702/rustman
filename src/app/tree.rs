@@ -208,7 +208,11 @@ pub fn drop_zones(
             sibling: false,
             inside: true,
         },
-        // Collections have no persisted order, so they are not draggable.
+        // Collections reorder among the top-level collections only.
+        (NodeKind::Collection, NodeKind::Collection) => DropZones {
+            sibling: true,
+            inside: false,
+        },
         _ => DropZones::default(),
     }
 }
@@ -240,6 +244,9 @@ pub struct DropPlan {
     /// Root collection of the new parent.
     pub collection_id: String,
     pub anchor: DropAnchor,
+    /// This drop reorders the top-level collections instead of moving a
+    /// folder or request into a parent.
+    pub reorders_collections: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,8 +258,8 @@ pub enum DropAnchor {
 }
 
 /// Resolve a drop of `dragged` onto `target` at `position`, or `None` when
-/// that drop is not allowed (onto itself, a folder into its own subtree, a
-/// collection, …).
+/// that drop is not allowed (onto itself, a folder into its own subtree, an
+/// incompatible row kind, …).
 pub fn plan_drop(
     collections: &[Collection],
     groups: &[Group],
@@ -308,6 +315,7 @@ pub fn plan_drop(
         parent_is_collection,
         collection_id,
         anchor,
+        reorders_collections: dragged_kind == NodeKind::Collection,
     })
 }
 
@@ -323,6 +331,8 @@ pub struct DropOutcome {
     /// tabs linked to them must follow, or a later save would write the
     /// request back into its old collection.
     pub moved_collection: Vec<(String, String)>,
+    /// The top-level collection order changed.
+    pub reordered_collections: bool,
 }
 
 /// Ordered ids with `item` inserted at `anchor` (removed first if present).
@@ -343,12 +353,32 @@ fn insert_at_anchor(mut ids: Vec<String>, item: &str, anchor: &DropAnchor) -> Ve
 /// Apply `plan` to the in-memory tree (no DB access — see `DropOutcome`).
 /// Siblings at the destination are renumbered 0..n in their new order.
 pub fn apply_drop(
+    collections: &mut [Collection],
     groups: &mut [Group],
     requests: &mut HashMap<String, Vec<SavedRequest>>,
     dragged: &str,
     plan: &DropPlan,
 ) -> DropOutcome {
     let mut outcome = DropOutcome::default();
+    if plan.reorders_collections {
+        if !collections.iter().any(|c| c.id == dragged) {
+            return outcome;
+        }
+        let ids: Vec<String> = collections.iter().map(|c| c.id.clone()).collect();
+        let order = insert_at_anchor(ids, dragged, &plan.anchor);
+        let changed = order.len() != collections.len()
+            || order.iter().zip(collections.iter()).any(|(id, c)| id != &c.id);
+        if changed {
+            let position: HashMap<&str, usize> = order
+                .iter()
+                .enumerate()
+                .map(|(i, id)| (id.as_str(), i))
+                .collect();
+            collections.sort_by_key(|c| position.get(c.id.as_str()).copied().unwrap_or(usize::MAX));
+            outcome.reordered_collections = true;
+        }
+        return outcome;
+    }
     let new_group_id = (!plan.parent_is_collection).then(|| plan.parent_id.clone());
 
     if groups.iter().any(|g| g.id == dragged) {
@@ -529,7 +559,11 @@ mod drop_tests {
 
         fn drop(&mut self, dragged: &str, target: &str, pos: DropPosition) -> DropOutcome {
             let plan = self.plan(dragged, target, pos).expect("drop allowed");
-            apply_drop(&mut self.groups, &mut self.requests, dragged, &plan)
+            apply_drop(&mut self.collections, &mut self.groups, &mut self.requests, dragged, &plan)
+        }
+
+        fn collection_order(&self) -> Vec<String> {
+            self.collections.iter().map(|c| c.id.clone()).collect()
         }
 
         fn req(&self, id: &str) -> &SavedRequest {
@@ -602,12 +636,32 @@ mod drop_tests {
     fn invalid_slots_are_rejected() {
         let f = fixture();
         // Requests have no inside; folders don't land among requests;
-        // collections are not draggable; nothing drops onto itself.
+        // collections only reorder among collections; nothing drops onto
+        // itself.
         assert!(f.plan("r1", "r2", DropPosition::Inside).is_none());
         assert!(f.plan("g2", "r1", DropPosition::Before).is_none());
-        assert!(f.plan("c1", "c2", DropPosition::Before).is_none());
+        assert!(f.plan("c1", "c2", DropPosition::Inside).is_none());
+        assert!(f.plan("c1", "g1", DropPosition::Before).is_none());
+        assert!(f.plan("c1", "r1", DropPosition::After).is_none());
         assert!(f.plan("r1", "r1", DropPosition::Before).is_none());
         assert!(f.plan("r1", "c1", DropPosition::Before).is_none());
+    }
+
+    #[test]
+    fn reorders_collections_among_themselves() {
+        let mut f = fixture();
+        let out = f.drop("c2", "c1", DropPosition::Before);
+        assert_eq!(f.collection_order(), vec!["c2", "c1"]);
+        assert!(out.reordered_collections);
+        assert!(out.requests.is_empty() && out.groups.is_empty());
+
+        let out = f.drop("c2", "c1", DropPosition::After);
+        assert_eq!(f.collection_order(), vec!["c1", "c2"]);
+        assert!(out.reordered_collections);
+
+        let out = f.drop("c2", "c1", DropPosition::After);
+        assert_eq!(f.collection_order(), vec!["c1", "c2"]);
+        assert!(!out.reordered_collections, "dropping back in place changes nothing");
     }
 
     #[test]

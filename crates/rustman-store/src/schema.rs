@@ -22,6 +22,7 @@ const MIGRATIONS: &[Migration] = &[
     collection_settings,
     collection_tags,
     collection_description,
+    collection_sort_order,
 ];
 
 /// Opens (creating if needed) `rustman.db` in `data_dir` and brings its
@@ -178,6 +179,17 @@ fn collection_tags(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 /// A collection's description, shown in generated docs.
 fn collection_description(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     add_column(tx, "collections", "description", "TEXT")
+}
+
+/// A collection's position in the sidebar; existing collections keep their
+/// old created-at order behind the shared default.
+fn collection_sort_order(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    add_column(
+        tx,
+        "collections",
+        "sort_order",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
 }
 
 /// Adds a column unless it is already there, which it is in databases that

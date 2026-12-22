@@ -562,6 +562,9 @@ fn save(state: &mut AppState) -> Task<Message> {
     let Some(page) = state.collection_page.as_mut() else {
         return Task::none();
     };
+    if !page.dirty {
+        return Task::none();
+    }
     page.sync_scripts_from_editors();
     let mut settings = page.draft.clone();
     settings.headers = clean_headers(settings.headers);

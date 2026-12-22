@@ -60,7 +60,7 @@ fn full_session() -> Session {
 }
 
 #[test]
-fn collections_round_trip_in_creation_order() {
+fn collections_round_trip_in_manual_order() {
     let (_dir, conn) = db();
     let newer = Collection {
         description: String::new(),
@@ -86,11 +86,57 @@ fn collections_round_trip_in_creation_order() {
     create_collection(&conn, &older).unwrap();
 
     let got = get_collections(&conn).unwrap();
-    assert_eq!(as_written(&got), as_written(&vec![older, newer]));
+    assert_eq!(
+        as_written(&got),
+        as_written(&vec![newer, older]),
+        "new collections append"
+    );
+    assert_eq!(
+        get_collections(&conn)
+            .unwrap()
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect::<Vec<_>>(),
+        ["b", "a"]
+    );
 
     update_collection(&conn, "a", "Renamed").unwrap();
-    assert_eq!(get_collections(&conn).unwrap()[0].name, "Renamed");
+    let renamed = get_collections(&conn).unwrap();
+    assert_eq!(renamed[0].id, "b");
+    assert_eq!(renamed[1].name, "Renamed");
     assert!(create_collection(&conn, &got[0]).is_err(), "ids are unique");
+}
+
+#[test]
+fn collections_can_be_reordered_and_new_ones_append() {
+    let (_dir, conn) = db();
+    let collection = |id: &str| Collection {
+        description: String::new(),
+        id: id.into(),
+        name: id.into(),
+        created_at: 0,
+        source: None,
+        variables: Vec::new(),
+        settings: None,
+        tags: Vec::new(),
+    };
+    for id in ["a", "b", "c"] {
+        create_collection(&conn, &collection(id)).unwrap();
+    }
+    let ids = |conn: &Connection| -> Vec<String> {
+        get_collections(conn)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect()
+    };
+    assert_eq!(ids(&conn), ["a", "b", "c"]);
+
+    reorder_collections(&conn, &["c".into(), "a".into(), "b".into()]).unwrap();
+    assert_eq!(ids(&conn), ["c", "a", "b"]);
+
+    create_collection(&conn, &collection("d")).unwrap();
+    assert_eq!(ids(&conn), ["c", "a", "b", "d"]);
 }
 
 #[test]
@@ -851,6 +897,73 @@ fn opening_fails_when_the_data_dir_cannot_be_created() {
     std::fs::write(&blocked, "").unwrap();
     let err = open(&blocked.join("data")).unwrap_err();
     assert!(err.to_string().contains("cannot create"), "{err}");
+}
+
+#[test]
+fn a_pre_order_database_gains_sort_order_and_keeps_its_creation_order() {
+    let dir = TempDir::new("order-migration");
+    let path = dir.path().join("rustman.db");
+    {
+        let conn = open(dir.path()).expect("fresh db");
+        for (id, created_at) in [("newer", 20), ("older", 10)] {
+            create_collection(
+                &conn,
+                &Collection {
+                    description: String::new(),
+                    id: id.into(),
+                    name: id.into(),
+                    created_at,
+                    source: None,
+                    variables: Vec::new(),
+                    settings: None,
+                    tags: Vec::new(),
+                },
+            )
+            .unwrap();
+        }
+        conn.execute_batch(
+            "ALTER TABLE collections DROP COLUMN sort_order; PRAGMA user_version = 11;",
+        )
+        .unwrap();
+    }
+    assert!(path.is_file());
+    let conn = open(dir.path()).expect("migrates");
+    let ids = |conn: &Connection| -> Vec<String> {
+        get_collections(conn)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect()
+    };
+    assert_eq!(
+        ids(&conn),
+        ["older", "newer"],
+        "old rows keep created-at order via the default"
+    );
+    let sort_order_column: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('collections') WHERE name = 'sort_order'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(sort_order_column, 1);
+
+    create_collection(
+        &conn,
+        &Collection {
+            description: String::new(),
+            id: "appended".into(),
+            name: "appended".into(),
+            created_at: 1,
+            source: None,
+            variables: Vec::new(),
+            settings: None,
+            tags: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(ids(&conn), ["older", "newer", "appended"]);
 }
 
 #[test]

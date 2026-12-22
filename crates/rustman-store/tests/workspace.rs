@@ -61,6 +61,65 @@ fn a_workspace_written_as_changes_loads_back() {
 }
 
 #[test]
+fn collections_keep_manual_order_across_upserts_and_reorders() {
+    let mut store = store();
+    let sample = sample_collection().collection;
+    let with_id = |id: &str, created_at: i64| {
+        let mut collection = sample.clone();
+        collection.id = id.into();
+        collection.name = id.into();
+        collection.created_at = created_at;
+        collection
+    };
+    let mut a = with_id("a", 30);
+    let b = with_id("b", 10);
+    let c = with_id("c", 20);
+    let collection_ids = |store: &SqliteStore| -> Vec<String> {
+        store
+            .load_workspace()
+            .unwrap()
+            .collections
+            .into_iter()
+            .map(|c| c.id)
+            .collect()
+    };
+
+    store
+        .apply(&[
+            Change::PutCollection(a.clone()),
+            Change::PutCollection(b.clone()),
+        ])
+        .unwrap();
+    assert_eq!(collection_ids(&store), ["a", "b"]);
+
+    a.name = "Renamed".into();
+    store.apply(&[Change::PutCollection(a.clone())]).unwrap();
+    assert_eq!(
+        collection_ids(&store),
+        ["a", "b"],
+        "an upsert keeps its place"
+    );
+    assert_eq!(
+        store.load_workspace().unwrap().collections[0].name,
+        "Renamed"
+    );
+
+    store.apply(&[Change::PutCollection(c.clone())]).unwrap();
+    assert_eq!(
+        collection_ids(&store),
+        ["a", "b", "c"],
+        "a new collection appends"
+    );
+
+    store
+        .apply(&[Change::ReorderCollections {
+            ids: vec!["c".into(), "a".into(), "b".into()],
+        }])
+        .unwrap();
+    assert_eq!(collection_ids(&store), ["c", "a", "b"]);
+}
+
+#[test]
 fn a_collection_source_is_stored_set_and_cleared_with_the_collection() {
     let mut store = store();
     let mut collection = sample_collection().collection;

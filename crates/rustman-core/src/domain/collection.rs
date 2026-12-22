@@ -21,7 +21,7 @@ pub struct Collection {
     /// What the collection is for; shown in the docs generator.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
-    /// Milliseconds since the Unix epoch; collections list oldest first.
+    /// Milliseconds since the Unix epoch.
     pub created_at: i64,
     /// Where the collection was imported from, for collections that can be
     /// fetched again.
