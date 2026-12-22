@@ -54,6 +54,8 @@ fn fail_before_sending(state: &mut AppState, error: String) {
     tab.jobs.cancel(JobKind::Request);
     tab.sse.stop();
     tab.is_loading = false;
+    tab.reset_response_preview();
+    tab.viewer_processing = false;
     tab.response = Some(HttpResponse {
         error: Some(error),
         ..Default::default()
@@ -171,6 +173,8 @@ pub(crate) fn send_request(state: &mut AppState) -> Task<Message> {
     let tab = state.tabs.active_tab_mut();
     tab.is_loading = true;
     tab.response = None;
+    tab.reset_response_preview();
+    tab.viewer_processing = false;
     let (generation, cancel) = tab.jobs.start(JobKind::Request);
     tab.sse.begin(generation);
     let sse_slot: SseReceiverSlot = tab.sse.receiver_slot();

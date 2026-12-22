@@ -167,14 +167,16 @@ impl WsFeed {
 }
 
 /// A rich preview for a binary response body, populated asynchronously once
-/// the response arrives (see `AppMsg::SpreadsheetPreviewReady`). `None` means
-/// either the response isn't binary, the binary type has no richer preview,
-/// or the preview hasn't finished parsing yet.
+/// the response arrives (see `AppMsg::SpreadsheetPreviewReady` and
+/// `AppMsg::ImagePreviewReady`). `None` means either the response isn't
+/// binary, the binary type has no richer preview, or the preview hasn't
+/// finished parsing yet.
 #[derive(Default)]
 pub enum ResponsePreview {
     #[default]
     None,
     Spreadsheet(Result<crate::services::spreadsheet::ParsedSheet, String>),
+    Image(Result<crate::services::image::DecodedImage, String>),
 }
 
 /// One `test(name, condition)` call's outcome from a test script run.
@@ -322,6 +324,9 @@ pub struct RequestTabState {
     /// Readable-text rendering of an HTML body (`None` for non-HTML).
     /// Set alongside the viewer content; cleared on every new response.
     pub html_fallback_text: Option<String>,
+    /// Whether an HTML response body is shown as readable preview or raw
+    /// source. Transient viewer UI; reset when a new response arrives.
+    pub html_view: crate::message::HtmlViewMode,
     /// Currently shown page into `viewer_page_starts`.
     pub viewer_page: usize,
     /// Find bar over the whole of `viewer_full` (not just the shown page).
@@ -857,6 +862,7 @@ impl RequestTabState {
             viewer_full: String::new(),
             viewer_page_starts: Vec::new(),
             html_fallback_text: None,
+            html_view: crate::message::HtmlViewMode::default(),
             viewer_page: 0,
             viewer_search: crate::services::format::BodySearch::default(),
             viewer_full_is_json: false,
@@ -1161,14 +1167,22 @@ impl RequestTabState {
         self.console_editor = text_editor::Content::with_text(&super::console::shown_text(&self.script_logs));
     }
 
+    /// Clears the rich preview and HTML mode derived from the previous
+    /// response. Called whenever a tab gets a different response, so a new
+    /// body never renders with the old one's preview or view mode.
+    pub fn reset_response_preview(&mut self) {
+        self.response_preview = ResponsePreview::None;
+        self.html_fallback_text = None;
+        self.html_view = crate::message::HtmlViewMode::default();
+    }
+
     /// Show the headers of an SSE response; its body will arrive as events
     /// appended through [`Self::append_sse_text`].
     pub fn start_sse_response(&mut self, resp: HttpResponse, timeout_ms: u64) {
         self.set_response(resp, timeout_ms);
         self.set_viewer_content(String::new(), false);
-        self.html_fallback_text = None;
+        self.reset_response_preview();
         self.viewer_processing = false;
-        self.response_preview = ResponsePreview::None;
     }
 
     /// Append streamed SSE text to the response body and the viewer without
@@ -1592,6 +1606,7 @@ impl RequestTabState {
         self.viewer_full = old.viewer_full;
         self.viewer_page_starts = old.viewer_page_starts;
         self.html_fallback_text = old.html_fallback_text;
+        self.html_view = old.html_view;
         self.viewer_page = old.viewer_page;
         self.viewer_search = old.viewer_search;
         self.viewer_full_is_json = old.viewer_full_is_json;

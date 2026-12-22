@@ -1,18 +1,21 @@
 use std::fmt::Write as _;
 
 use iced::{
-    Alignment, Background, Border, Element, Length,
-    widget::{Space, button, column, container, row, text, text_input},
+    Alignment, Background, Border, ContentFit, Element, Length,
+    widget::{Space, button, column, container, image as image_widget, row, text, text_input},
 };
 
 use crate::{
-    domain::response::HttpResponse,
-    message::{Message, ResponseMsg},
+    domain::response::{BinaryPreviewKind, HttpResponse},
+    message::{HtmlViewMode, Message, ResponseMsg},
     services::spreadsheet::ParsedSheet,
     state::tabs::{RequestTabState, ResponsePreview},
     ui::{
         icons,
-        theme::{MONO, Palette, SPACE_LG, SPACE_XS, TEXT_CAPTION, TEXT_LG, TEXT_SM},
+        theme::{
+            MONO, Palette, SPACE_LG, SPACE_XS, TEXT_CAPTION, TEXT_LG, TEXT_SM, UI_FONT,
+            UI_FONT_MEDIUM,
+        },
     },
 };
 
@@ -35,19 +38,138 @@ pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
         return match &tab.response_preview {
             ResponsePreview::Spreadsheet(Ok(sheet)) => spreadsheet_view(sheet),
             ResponsePreview::Spreadsheet(Err(err)) => binary_view_with_note(resp, err),
-            ResponsePreview::None => binary_view(resp),
+            ResponsePreview::Image(Ok(image)) => image_view(resp, image),
+            ResponsePreview::Image(Err(err)) => binary_view_with_note(resp, err),
+            ResponsePreview::None => {
+                if tab.viewer_processing
+                    && matches!(resp.binary_preview_kind(), BinaryPreviewKind::Image)
+                {
+                    binary_view_with_note(resp, "Rendering image preview…")
+                } else {
+                    binary_view(resp)
+                }
+            }
         };
     }
 
-    // HTML has no rendered preview: show the readable-text conversion, with
-    // the raw source still available via Save or Copy.
-    if resp.is_html()
-        && let Some(rendered) = tab.html_fallback_text.as_deref()
-    {
-        return simple_html_view(rendered, !resp.body_stored);
+    if resp.is_html() {
+        return html_body(tab, resp);
     }
 
     text_body(tab, resp)
+}
+
+/// An HTML response body: a preview/raw mode toggle above either the
+/// readable-text rendering or the raw source in the response viewer.
+fn html_body<'a>(tab: &'a RequestTabState, resp: &'a HttpResponse) -> Element<'a, Message> {
+    let toolbar = html_toolbar(tab.html_view, !resp.body_stored);
+    let content: Element<'a, Message> = match tab.html_view {
+        HtmlViewMode::Preview => {
+            if tab.viewer_processing {
+                container(text("Parsing…").size(TEXT_SM).color(Palette::text_subtle()))
+                    .padding([8, 12])
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            } else {
+                html_preview_content(tab.html_fallback_text.as_deref().unwrap_or(""))
+            }
+        }
+        HtmlViewMode::Raw => text_body(tab, resp),
+    };
+    column![toolbar, content].height(Length::Fill).into()
+}
+
+fn html_toolbar<'a>(mode: HtmlViewMode, full_body: bool) -> Element<'a, Message> {
+    let (open_action, save_action): (Element<'a, Message>, Element<'a, Message>) = if full_body {
+        (open_in_browser_button(), save_text_button())
+    } else {
+        (Space::new().width(0).into(), Space::new().width(0).into())
+    };
+    let note = match mode {
+        HtmlViewMode::Preview => {
+            "HTML shown as readable text. Switch to Raw for the source, or open it in your browser."
+        }
+        HtmlViewMode::Raw => "Raw HTML source. Switch to Preview for readable text.",
+    };
+    container(
+        row![
+            html_view_toggle(mode),
+            text(note).size(TEXT_CAPTION).color(Palette::text_subtle()),
+            Space::new().width(Length::Fill),
+            open_action,
+            save_action,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([8, 12])
+    .width(Length::Fill)
+    .into()
+}
+
+fn html_view_toggle(current: HtmlViewMode) -> Element<'static, Message> {
+    let option = |label: &'static str, mode: HtmlViewMode| {
+        let active = current == mode;
+        button(
+            text(label)
+                .size(TEXT_SM)
+                .font(if active { UI_FONT_MEDIUM } else { UI_FONT }),
+        )
+        .on_press(Message::Response(ResponseMsg::HtmlViewModeSelected(mode)))
+        .padding([4, 10])
+        .style(move |_t, status| {
+            let hovered = matches!(status, iced::widget::button::Status::Hovered);
+            iced::widget::button::Style {
+                background: if active {
+                    Some(Background::Color(Palette::accent_soft()))
+                } else if hovered {
+                    Some(Background::Color(Palette::hover()))
+                } else {
+                    None
+                },
+                text_color: if active {
+                    Palette::accent()
+                } else {
+                    Palette::text_muted()
+                },
+                border: Border {
+                    radius: 6.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        })
+    };
+    container(row![
+        option("Preview", HtmlViewMode::Preview),
+        option("Raw", HtmlViewMode::Raw),
+    ])
+    .padding(2)
+    .style(|_t| iced::widget::container::Style {
+        background: Some(Background::Color(Palette::surface_high())),
+        border: Border {
+            color: Palette::border_subtle(),
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+fn html_preview_content(rendered: &str) -> Element<'_, Message> {
+    container(
+        crate::ui::components::scroll::vertical(
+            crate::ui::theme::Palette::tokens(),
+            text(rendered).size(TEXT_SM).color(Palette::text()),
+        )
+        .height(Length::Fill),
+    )
+    .padding([8, 12])
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
 fn text_body<'a>(tab: &'a RequestTabState, resp: &'a HttpResponse) -> Element<'a, Message> {
@@ -359,37 +481,41 @@ impl iced::advanced::Widget<Message, iced::Theme, iced::Renderer> for FindKeys<'
     }
 }
 
-/// Readable-text HTML rendering. Borrows the pre-rendered fallback (computed
-/// once per response, not per frame). The raw source stays one Open or Save
-/// away, both of which need the complete body.
-fn simple_html_view<'a>(rendered: &'a str, full_body: bool) -> Element<'a, Message> {
-    let (open_action, save_action): (Element<Message>, Element<Message>) = if full_body {
-        (open_in_browser_button(), save_text_button())
+/// Inline image preview: a decoded handle in an interactive viewer (wheel to
+/// zoom, drag to pan) with the format, dimensions and size above it.
+fn image_view<'a>(
+    resp: &'a HttpResponse,
+    image: &'a crate::services::image::DecodedImage,
+) -> Element<'a, Message> {
+    let save_action: Element<'a, Message> = if resp.binary_data.is_some() {
+        save_text_button()
     } else {
-        (Space::new().width(0).into(), Space::new().width(0).into())
+        Space::new().width(0).into()
     };
-
-    container(
-        column![
-            row![
-                text("HTML shown as readable text. Open or save the response for the full source.")
-                    .size(TEXT_CAPTION)
-                    .color(Palette::text_subtle()),
-                Space::new().width(Length::Fill),
-                open_action,
-                save_action,
-            ]
-            .align_y(Alignment::Center),
-            crate::ui::components::scroll::vertical(crate::ui::theme::Palette::tokens(), text(rendered).size(TEXT_SM).color(Palette::text()))
-                .height(Length::Fill),
-        ]
-        .spacing(4)
-        .height(Length::Fill),
-    )
-    .padding([8, 12])
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+    let header = row![
+        text(format!(
+            "{} · {} × {} px · {}",
+            image.format,
+            image.width,
+            image.height,
+            human_bytes(resp.body_size),
+        ))
+        .size(TEXT_CAPTION)
+        .color(Palette::text_subtle()),
+        Space::new().width(Length::Fill),
+        save_action,
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let viewer = image_widget::viewer(image.handle.clone())
+        .content_fit(ContentFit::ScaleDown)
+        .width(Length::Fill)
+        .height(Length::Fill);
+    container(column![header, viewer].spacing(4).height(Length::Fill))
+        .padding([8, 12])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 /// Compact "Save" action matching the toolbar's Copy button. Writes the
@@ -448,10 +574,13 @@ fn binary_view(resp: &HttpResponse) -> Element<'static, Message> {
         name.eq_ignore_ascii_case("content-type")
             && value.to_ascii_lowercase().contains("pdf")
     });
+    let is_image = matches!(resp.binary_preview_kind(), BinaryPreviewKind::Image);
     binary_view_with_note(
         resp,
         if is_pdf {
             "PDFs aren't rendered in the app — save the response and open it in your PDF viewer."
+        } else if is_image {
+            "This image couldn't be previewed in the app. Save it to open it with the right app."
         } else {
             "This response isn't valid text, so it can't be shown in the editor. Save it to open it with the right app."
         },
@@ -474,11 +603,16 @@ fn binary_view_with_note(resp: &HttpResponse, note: &str) -> Element<'static, Me
         format!("{:.1} MB", resp.body_size as f64 / (1024.0 * 1024.0))
     };
 
+    let title = if matches!(resp.binary_preview_kind(), BinaryPreviewKind::Image) {
+        "Image response"
+    } else {
+        "Binary response"
+    };
     let mut content = column![
-        text("Binary response")
+        text(title)
             .size(TEXT_LG)
             .color(Palette::text())
-            .font(crate::ui::theme::UI_FONT_MEDIUM),
+            .font(UI_FONT_MEDIUM),
         Space::new().height(4),
         text(format!("{content_type} · {size_str}"))
             .size(TEXT_SM)
@@ -547,4 +681,143 @@ fn spreadsheet_view(sheet: &ParsedSheet) -> Element<'_, Message> {
     ]
     .height(Length::Fill)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::{Id, Operation};
+    use iced::{Pixels, Rectangle};
+    use iced_runtime::user_interface::{Cache, UserInterface};
+
+    #[derive(Default)]
+    struct Texts(Vec<String>);
+
+    impl Operation for Texts {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+
+        fn text(&mut self, _id: Option<&Id>, _bounds: Rectangle, text: &str) {
+            self.0.push(text.to_owned());
+        }
+    }
+
+    fn render_texts(element: Element<'_, Message>) -> Vec<String> {
+        let mut renderer = iced::futures::executor::block_on(
+            <iced::Renderer as Headless>::new(
+                crate::ui::theme::UI_FONT,
+                Pixels(16.0),
+                Some("tiny-skia"),
+            ),
+        )
+        .expect("software renderer");
+        let mut ui = UserInterface::build(
+            element,
+            iced::Size::new(900.0, 700.0),
+            Cache::default(),
+            &mut renderer,
+        );
+        let mut texts = Texts::default();
+        ui.operate(&renderer, &mut texts);
+        texts.0
+    }
+
+    fn has(texts: &[String], expected: &str) -> bool {
+        texts.iter().any(|text| text == expected)
+    }
+
+    fn html_tab() -> RequestTabState {
+        let mut tab = RequestTabState::new();
+        tab.response = Some(HttpResponse {
+            status: 200,
+            headers: std::collections::HashMap::from([(
+                "Content-Type".to_owned(),
+                "text/html; charset=utf-8".to_owned(),
+            )]),
+            body: "<p>Hello <b>world</b></p>".into(),
+            body_size: 25,
+            ..Default::default()
+        });
+        tab.set_viewer_content("<p>Hello <b>world</b></p>".into(), false);
+        tab.html_fallback_text = Some("Hello world".into());
+        tab
+    }
+
+    #[test]
+    fn an_html_response_offers_preview_and_raw_modes() {
+        let mut tab = html_tab();
+        let preview = render_texts(view(&tab));
+        for expected in ["Preview", "Raw", "Hello world"] {
+            assert!(
+                has(&preview, expected),
+                "missing {expected:?} in {}",
+                preview.join(" | ")
+            );
+        }
+        assert!(preview.iter().any(|text| text.contains("Switch to Raw")));
+
+        tab.html_view = HtmlViewMode::Raw;
+        let raw = render_texts(view(&tab));
+        assert!(has(&raw, "Preview"));
+        assert!(has(&raw, "Raw"));
+        assert!(has(&raw, "Raw HTML source. Switch to Preview for readable text."));
+    }
+
+    fn png_bytes() -> Vec<u8> {
+        let pixels = image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(pixels)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .expect("encode test png");
+        bytes.into_inner()
+    }
+
+    #[test]
+    fn an_image_preview_renders_its_format_dimensions_and_size() {
+        let bytes = png_bytes();
+        let image = crate::services::image::decode_preview(&bytes).expect("valid png");
+        let mut tab = RequestTabState::new();
+        tab.response = Some(HttpResponse {
+            status: 200,
+            headers: std::collections::HashMap::from([(
+                "Content-Type".to_owned(),
+                "image/png".to_owned(),
+            )]),
+            is_binary: true,
+            body_size: bytes.len(),
+            binary_data: Some(bytes),
+            ..Default::default()
+        });
+        tab.response_preview = ResponsePreview::Image(Ok(image));
+        let texts = render_texts(view(&tab));
+        assert!(
+            texts.iter().any(|text| text.starts_with("PNG · 2 × 2 px")),
+            "{}",
+            texts.join(" | ")
+        );
+        assert!(has(&texts, "Save"));
+    }
+
+    #[test]
+    fn a_failed_image_preview_falls_back_to_the_binary_card() {
+        let mut tab = RequestTabState::new();
+        tab.response = Some(HttpResponse {
+            status: 200,
+            headers: std::collections::HashMap::from([(
+                "Content-Type".to_owned(),
+                "image/png".to_owned(),
+            )]),
+            is_binary: true,
+            body_size: 4,
+            binary_data: Some(vec![1, 2, 3, 4]),
+            ..Default::default()
+        });
+        tab.response_preview = ResponsePreview::Image(Err("Couldn't decode this image".into()));
+        let texts = render_texts(view(&tab));
+        assert!(has(&texts, "Image response"));
+        assert!(has(&texts, "Couldn't decode this image"));
+        assert!(has(&texts, "Save response…"));
+    }
 }

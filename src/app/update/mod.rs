@@ -90,6 +90,9 @@ pub(crate) fn marks_session_dirty(message: &Message) -> bool {
                 | crate::message::AppMsg::Noop
                 | crate::message::AppMsg::SpinnerTick
                 | crate::message::AppMsg::SseOpened { .. }
+                | crate::message::AppMsg::ViewerReady { .. }
+                | crate::message::AppMsg::SpreadsheetPreviewReady { .. }
+                | crate::message::AppMsg::ImagePreviewReady { .. }
                 | crate::message::AppMsg::GraphQlIntrospected { .. }
                 | crate::message::AppMsg::MenuToggled(_)
                 | crate::message::AppMsg::MenuDismissed
@@ -167,6 +170,7 @@ pub(crate) fn marks_session_dirty(message: &Message) -> bool {
                 | crate::message::ResponseMsg::BodySaved(_)
                 | crate::message::ResponseMsg::OpenBodyInBrowser
                 | crate::message::ResponseMsg::BodyOpened(_)
+                | crate::message::ResponseMsg::HtmlViewModeSelected(_)
                 | crate::message::ResponseMsg::SearchOpen
                 | crate::message::ResponseMsg::SearchClose
                 | crate::message::ResponseMsg::SearchQueryChanged(_)

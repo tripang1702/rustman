@@ -132,7 +132,7 @@ ttf-parser = "0.25"
 # Full-featured code editor widget (line numbers, syntect highlight, selection,
 # undo). The rust-man-org fork is pinned by tag in [patch.crates-io] below.
 iced-code-editor = "0.3.13"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 
 # HTTP client
 reqwest.workspace = true

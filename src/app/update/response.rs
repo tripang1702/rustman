@@ -2,7 +2,7 @@ use iced::{Task, clipboard};
 
 use crate::app::AppState;
 use crate::domain::response::HttpResponse;
-use crate::message::{Message, ResponseMsg, ResponseTab};
+use crate::message::{HtmlViewMode, Message, ResponseMsg, ResponseTab};
 use crate::services::format::{self, BodySearch};
 use crate::state::tabs::{RequestTabState, editor_message_edits_content};
 
@@ -10,6 +10,9 @@ pub(super) fn handle(state: &mut AppState, msg: ResponseMsg) -> Task<Message> {
     match msg {
         ResponseMsg::TabSelected(t) => {
             state.tabs.active_tab_mut().active_response_tab = t;
+        }
+        ResponseMsg::HtmlViewModeSelected(mode) => {
+            state.tabs.active_tab_mut().html_view = mode;
         }
         ResponseMsg::SaveExample => return super::examples::open_save_response(state),
         ResponseMsg::CopyBody => {
@@ -213,6 +216,11 @@ pub(super) fn handle(state: &mut AppState, msg: ResponseMsg) -> Task<Message> {
                 return Task::none();
             }
             tab.active_response_tab = ResponseTab::Body;
+            // Search scans the raw body; showing the readable preview would
+            // hide both the find bar and the highlighted match.
+            if tab.response.as_ref().is_some_and(HttpResponse::is_html) {
+                tab.html_view = HtmlViewMode::Raw;
+            }
             return open_search(tab);
         }
         ResponseMsg::SearchClose => return close_search(state.tabs.active_tab_mut()),
@@ -566,6 +574,7 @@ mod body_search_tests {
     #[test]
     fn search_messages_do_not_dirty_the_session() {
         for msg in [
+            ResponseMsg::HtmlViewModeSelected(HtmlViewMode::Raw),
             ResponseMsg::SearchOpen,
             ResponseMsg::SearchClose,
             ResponseMsg::SearchQueryChanged("x".into()),
@@ -656,6 +665,75 @@ mod body_search_tests {
             send(&mut state, ResponseMsg::ViewerEdited(msg.clone()));
             assert_eq!(state.tabs.active_tab().response_editor.content(), shown, "{msg:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod html_view_tests {
+    use super::*;
+    use crate::message::HtmlViewMode;
+    use crate::test_support::TempDir;
+
+    fn html_state() -> (AppState, TempDir) {
+        let dir = TempDir::new("html-view");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let tab = state.tabs.active_tab_mut();
+        tab.response = Some(HttpResponse {
+            status: 200,
+            headers: std::collections::HashMap::from([(
+                "Content-Type".to_owned(),
+                "text/html; charset=utf-8".to_owned(),
+            )]),
+            body: "<p>Hello</p>".into(),
+            body_size: 12,
+            ..Default::default()
+        });
+        tab.set_viewer_content("<p>Hello</p>".into(), false);
+        tab.html_fallback_text = Some("Hello".into());
+        (state, dir)
+    }
+
+    #[test]
+    fn selecting_the_html_view_mode_switches_between_preview_and_raw() {
+        let (mut state, _dir) = html_state();
+        assert_eq!(state.tabs.active_tab().html_view, HtmlViewMode::Preview);
+
+        let _ = handle(&mut state, ResponseMsg::HtmlViewModeSelected(HtmlViewMode::Raw));
+        assert_eq!(state.tabs.active_tab().html_view, HtmlViewMode::Raw);
+
+        let _ = handle(&mut state, ResponseMsg::HtmlViewModeSelected(HtmlViewMode::Preview));
+        assert_eq!(state.tabs.active_tab().html_view, HtmlViewMode::Preview);
+    }
+
+    #[test]
+    fn searching_an_html_response_switches_to_its_raw_source() {
+        let (mut state, _dir) = html_state();
+        let _ = handle(&mut state, ResponseMsg::SearchOpen);
+        let tab = state.tabs.active_tab();
+        assert!(tab.viewer_search.open);
+        assert_eq!(tab.html_view, HtmlViewMode::Raw);
+    }
+
+    #[test]
+    fn searching_a_non_html_response_keeps_the_html_mode_untouched() {
+        let (mut state, _dir) = html_state();
+        let response = state.tabs.active_tab_mut().response.as_mut().unwrap();
+        response.headers.clear();
+        response.headers.insert("Content-Type".into(), "application/json".into());
+        let _ = handle(&mut state, ResponseMsg::SearchOpen);
+        let tab = state.tabs.active_tab();
+        assert!(tab.viewer_search.open);
+        assert_eq!(tab.html_view, HtmlViewMode::Preview);
+    }
+
+    #[test]
+    fn a_new_response_resets_the_html_view_mode() {
+        let (mut state, _dir) = html_state();
+        let _ = handle(&mut state, ResponseMsg::HtmlViewModeSelected(HtmlViewMode::Raw));
+        assert_eq!(state.tabs.active_tab().html_view, HtmlViewMode::Raw);
+        let tab = state.tabs.active_tab_mut();
+        tab.start_sse_response(HttpResponse::default(), 30_000);
+        assert_eq!(tab.html_view, HtmlViewMode::Preview);
     }
 }
 

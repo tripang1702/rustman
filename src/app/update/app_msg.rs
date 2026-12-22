@@ -13,13 +13,13 @@ use crate::domain::response::{BinaryPreviewKind, HttpResponse};
 use crate::jobs::JobKind;
 use crate::message::{AppMsg, FormatTarget, Message};
 use crate::services::http::HttpResult;
-use crate::state::tabs::TestResult;
+use crate::state::tabs::{ResponsePreview, TestResult};
 
 /// Largest binary response, in bytes, we will try to render a rich preview for.
 ///
-/// The spreadsheet path decodes the entire document in one go, so an oversized
-/// download would tie up a blocking worker and can exhaust memory. Past this
-/// the UI shows the plain "too large to preview" note instead.
+/// The spreadsheet and image paths decode the entire document in one go, so an
+/// oversized download would tie up a blocking worker and can exhaust memory.
+/// Past this the UI shows the plain "too large to preview" note instead.
 const PREVIEW_BYTE_LIMIT: usize = 32 * 1024 * 1024;
 
 /// What a response shows besides its raw body.
@@ -28,19 +28,25 @@ enum Preview {
     Text,
     /// A spreadsheet small enough to parse for a preview.
     Spreadsheet,
-    /// Binary with no preview: an image, a PDF, an archive, or a spreadsheet
-    /// past [`PREVIEW_BYTE_LIMIT`].
+    /// An image small enough to decode for an inline preview.
+    Image,
+    /// Binary with no preview: a PDF, an archive, or a preview past
+    /// [`PREVIEW_BYTE_LIMIT`].
     Nothing,
 }
 
 impl Preview {
     fn of(resp: &HttpResponse) -> Self {
         if !resp.is_binary {
-            Preview::Text
-        } else if matches!(resp.binary_preview_kind(), BinaryPreviewKind::Spreadsheet) && resp.body_size <= PREVIEW_BYTE_LIMIT {
-            Preview::Spreadsheet
-        } else {
-            Preview::Nothing
+            return Preview::Text;
+        }
+        if resp.body_size > PREVIEW_BYTE_LIMIT {
+            return Preview::Nothing;
+        }
+        match resp.binary_preview_kind() {
+            BinaryPreviewKind::Spreadsheet => Preview::Spreadsheet,
+            BinaryPreviewKind::Image => Preview::Image,
+            BinaryPreviewKind::Other => Preview::Nothing,
         }
     }
 }
@@ -110,6 +116,9 @@ pub(super) fn handle(state: &mut AppState, msg: AppMsg) -> Task<Message> {
             let (status, duration_ms) = (response.status, response.duration_ms);
             let preview = Preview::of(&response);
             tab.set_response(response, timeout_ms);
+            // A new response resets viewer chrome derived from the old one;
+            // the preview task started below fills its own state when ready.
+            tab.reset_response_preview();
 
             let global_test_script = state.global_test_editor.text();
             let script_chain = RequestScripts::load(state, &request);
@@ -165,12 +174,12 @@ pub(super) fn handle(state: &mut AppState, msg: AppMsg) -> Task<Message> {
             let body = match preview {
                 Preview::Text => t.response.as_ref().map(|r| r.body.clone()).unwrap_or_default(),
                 Preview::Nothing => {
-                    t.response_preview = crate::state::tabs::ResponsePreview::None;
+                    t.response_preview = ResponsePreview::None;
                     t.viewer_processing = false;
                     return Task::none();
                 }
                 Preview::Spreadsheet => {
-                    t.response_preview = crate::state::tabs::ResponsePreview::None;
+                    t.response_preview = ResponsePreview::None;
                     t.viewer_processing = false;
                     let Some(bytes) = t.response.as_ref().and_then(|r| r.binary_data.clone()) else {
                         return Task::none();
@@ -186,6 +195,33 @@ pub(super) fn handle(state: &mut AppState, msg: AppMsg) -> Task<Message> {
                                 }) => match parsed {
                                     Ok(result) => AppMsg::SpreadsheetPreviewReady { generation, tab_id, result },
                                     Err(_) => AppMsg::Noop,
+                                },
+                            }
+                        },
+                        Message::App,
+                    );
+                }
+                Preview::Image => {
+                    t.response_preview = ResponsePreview::None;
+                    let Some(bytes) = t.response.as_ref().and_then(|r| r.binary_data.clone()) else {
+                        t.viewer_processing = false;
+                        return Task::none();
+                    };
+                    let (generation, cancel) = t.jobs.start(JobKind::Parse);
+                    return Task::perform(
+                        async move {
+                            tokio::select! {
+                                biased;
+                                () = cancel.cancelled() => AppMsg::Noop,
+                                decoded = tokio::task::spawn_blocking(move || {
+                                    crate::services::image::decode_preview(&bytes)
+                                }) => match decoded {
+                                    Ok(result) => AppMsg::ImagePreviewReady { generation, tab_id, result },
+                                    Err(error) => AppMsg::ImagePreviewReady {
+                                        generation,
+                                        tab_id,
+                                        result: Err(format!("Image preview failed: {error}")),
+                                    },
                                 },
                             }
                         },
@@ -243,7 +279,19 @@ pub(super) fn handle(state: &mut AppState, msg: AppMsg) -> Task<Message> {
             if let Some(tab) = state.tabs.get_mut(&tab_id)
                 && tab.jobs.is_current(JobKind::Parse, generation)
             {
-                tab.response_preview = crate::state::tabs::ResponsePreview::Spreadsheet(result);
+                tab.response_preview = ResponsePreview::Spreadsheet(result);
+            }
+        }
+        AppMsg::ImagePreviewReady {
+            generation,
+            tab_id,
+            result,
+        } => {
+            if let Some(tab) = state.tabs.get_mut(&tab_id)
+                && tab.jobs.is_current(JobKind::Parse, generation)
+            {
+                tab.response_preview = ResponsePreview::Image(result);
+                tab.viewer_processing = false;
             }
         }
         AppMsg::Formatted {
@@ -478,6 +526,7 @@ mod response_tests {
     use super::*;
     use rustman_core::script::run_tests_in;
     use crate::domain::environment::AppEnvironment;
+    use crate::message::HtmlViewMode;
     use crate::state::tabs::make_code_editor;
     use crate::test_support::TempDir;
 
@@ -691,6 +740,132 @@ mod response_tests {
         assert_eq!(newer.url, "https://sent.example/a");
         assert_ne!(newer.id, older.id);
         assert_ne!(newer.id, state.tabs.active_tab().id);
+    }
+
+    fn png_bytes() -> Vec<u8> {
+        let pixels = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(pixels)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .expect("encode test png");
+        bytes.into_inner()
+    }
+
+    fn deliver(state: &mut AppState, response: HttpResponse) {
+        let (generation, request) = send(state);
+        let result = HttpResult {
+            tab_id: state.tabs.active_tab().id.clone(),
+            env_id: None,
+            request,
+            runtime_vars: Default::default(),
+            response,
+        };
+        let task = handle(state, AppMsg::HttpResponse { generation, result: Box::new(result) });
+        crate::app::settle(state, task);
+    }
+
+    #[test]
+    fn an_image_response_is_decoded_for_inline_preview() {
+        let dir = TempDir::new("response-image");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let bytes = png_bytes();
+        deliver(
+            &mut state,
+            HttpResponse {
+                status: 200,
+                headers: std::collections::HashMap::from([(
+                    "Content-Type".to_owned(),
+                    "image/png".to_owned(),
+                )]),
+                is_binary: true,
+                body_size: bytes.len(),
+                binary_data: Some(bytes),
+                ..Default::default()
+            },
+        );
+        let tab = state.tabs.active_tab();
+        assert!(!tab.viewer_processing);
+        match &tab.response_preview {
+            ResponsePreview::Image(Ok(image)) => {
+                assert_eq!((image.width, image.height), (2, 2));
+                assert_eq!(image.format, "PNG");
+            }
+            _ => panic!("expected an image preview"),
+        }
+    }
+
+    #[test]
+    fn an_undecodable_image_falls_back_to_an_error_note() {
+        let dir = TempDir::new("response-image-bad");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        deliver(
+            &mut state,
+            HttpResponse {
+                status: 200,
+                headers: std::collections::HashMap::from([(
+                    "Content-Type".to_owned(),
+                    "image/png".to_owned(),
+                )]),
+                is_binary: true,
+                body_size: 12,
+                binary_data: Some(b"not an image".to_vec()),
+                ..Default::default()
+            },
+        );
+        let tab = state.tabs.active_tab();
+        assert!(!tab.viewer_processing);
+        assert!(matches!(
+            tab.response_preview,
+            ResponsePreview::Image(Err(_))
+        ));
+    }
+
+    #[test]
+    fn an_oversized_image_is_not_sent_to_the_decoder() {
+        let dir = TempDir::new("response-image-large");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        deliver(
+            &mut state,
+            HttpResponse {
+                status: 200,
+                headers: std::collections::HashMap::from([(
+                    "Content-Type".to_owned(),
+                    "image/png".to_owned(),
+                )]),
+                is_binary: true,
+                body_size: PREVIEW_BYTE_LIMIT + 1,
+                binary_data: Some(png_bytes()),
+                ..Default::default()
+            },
+        );
+        let tab = state.tabs.active_tab();
+        assert!(!tab.viewer_processing);
+        assert!(matches!(tab.response_preview, ResponsePreview::None));
+    }
+
+    #[test]
+    fn a_new_response_resets_the_html_view_mode_and_preview() {
+        let dir = TempDir::new("response-html-reset");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let tab = state.tabs.active_tab_mut();
+        tab.html_view = HtmlViewMode::Raw;
+        tab.html_fallback_text = Some("old preview".into());
+        deliver(
+            &mut state,
+            HttpResponse {
+                status: 200,
+                headers: std::collections::HashMap::from([(
+                    "Content-Type".to_owned(),
+                    "text/plain".to_owned(),
+                )]),
+                body: "ok".into(),
+                body_size: 2,
+                ..Default::default()
+            },
+        );
+        let tab = state.tabs.active_tab();
+        assert_eq!(tab.html_view, HtmlViewMode::Preview);
+        assert_eq!(tab.html_fallback_text, None);
     }
 }
 

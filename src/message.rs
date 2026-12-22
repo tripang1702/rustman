@@ -685,6 +685,8 @@ pub enum ExampleMsg {
 #[derive(Debug, Clone)]
 pub enum ResponseMsg {
     TabSelected(ResponseTab),
+    /// Show an HTML response body as its readable preview or its raw source.
+    HtmlViewModeSelected(HtmlViewMode),
     /// Open the "Save response" name dialog for the active tab.
     SaveExample,
     CopyBody,
@@ -752,6 +754,16 @@ pub enum ResponseTab {
     Headers,
     Cookies,
     Tests,
+}
+
+/// How an HTML response body is shown in the response Body tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HtmlViewMode {
+    /// Readable text rendered from the HTML.
+    #[default]
+    Preview,
+    /// The raw HTML source in the response viewer.
+    Raw,
 }
 
 // ── WebSocket ─────────────────────────────────────────────────────────────────
@@ -1142,6 +1154,13 @@ pub enum AppMsg {
         generation: u64,
         tab_id: String,
         result: Result<crate::services::spreadsheet::ParsedSheet, String>,
+    },
+
+    /// An image response body finished decoding on a blocking worker.
+    ImagePreviewReady {
+        generation: u64,
+        tab_id: String,
+        result: Result<crate::services::image::DecodedImage, String>,
     },
 
     FocusNextField,

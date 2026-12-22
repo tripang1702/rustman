@@ -58,12 +58,13 @@ The app makes no network call you didn't ask for. The one you can turn on is the
 - **Settings pages.** General (title bar, request timeout, global scripts), Appearance (theme, layout, zoom), Network & TLS, Git, Shortcuts, and About (version and updates).
 - **Themes.** Violet, Amber, Midnight, Nord, Dracula, Kanagawa, Solarized and Light, picked from preview cards in Settings → Appearance.
 - **Sessions.** Open tabs, unsaved edits included, are saved in the background 1.5 s after you stop typing and come back on the next launch, with the layout, split, zoom and sidebar.
-- **Portable Linux build.** No WebKitGTK, GTK or pdfium dependency, so one binary runs on Debian, Arch, NixOS, immutable distros and minimal systems. HTML responses show as readable text.
+- **Portable Linux build.** No WebKitGTK, GTK or pdfium dependency, so one binary runs on Debian, Arch, NixOS, immutable distros and minimal systems. HTML responses show as readable text with a raw-source toggle, and raster images preview inline.
 
 ### Requests and responses
 
 - **HTTP through reqwest.** No browser CORS limits. gzip, deflate, brotli and zstd responses are decoded, and the response keeps its real `Content-Encoding`, `Content-Length` and size on the wire. The response header shows how many redirects were followed.
 - **Large responses.** Bodies up to 10 MB are kept; past that, the first 10 MB is shown. The viewer pages through the body, and search covers all of it.
+- **Response previews.** HTML responses have a **Preview** / **Raw** toggle: readable text or the source in the viewer (searching switches to Raw). PNG, JPEG, GIF, WebP, BMP and ICO responses render inline with zoom and pan, alongside the format, dimensions and size; spreadsheets show the first sheet as a table. Anything undecodable or too large falls back to the saveable binary-response summary.
 - **Network & TLS.** Send HTTP/1.1 only, ignore certificate errors (the status bar shows a **TLS checks off** chip while that is on), or force TLS 1.2 or 1.3.
 - **Timeout.** Settings → General → Request timeout applies to every request. The default is 30 s.
 - **Auth.** Bearer, Basic, API key (header or query), Cookie, JWT (HS256), WSSE, AWS SigV4, OAuth 2.0 (Client Credentials, Password and Authorization Code with token caching), Digest (MD5/SHA-256), NTLMv2 and inherited folder/collection auth. Authorization Code's **Get Access Token** opens the system browser and listens for the callback on the Redirect URI (a free localhost port when left blank); the CLI uses saved or cached tokens. A cached or saved OAuth 2.0 token is available as `{{$oauth2.<token_id>.access_token}}`.
@@ -203,7 +204,7 @@ Grab the latest build from the [releases page](https://github.com/rust-man-org/r
 
 From 0.4.0 on, each release also has a `SHA256SUMS` file for checking the downloads.
 
-The Windows setup.exe installs the binary with Start Menu and uninstall entries (`packaging/windows/rustman.iss`). The zip is still what the in-app updater downloads. The Linux AppImage holds the binary, icon, desktop entry, `libz`, `X-AppImage-*` metadata and AppImageUpdate info, and ships with a matching `.zsync` file; make it executable and run it (it needs FUSE 2, or `--appimage-extract-and-run` where FUSE is unavailable). The tarball holds the binary, its icon and desktop entry, and `install-desktop-entry.sh`, which installs the last two for your user so the app shows its own icon. The binary has no WebKitGTK, GTK or PDF runtime dependency. HTML responses show as readable text, and PDFs as a binary-response summary.
+The Windows setup.exe installs the binary with Start Menu and uninstall entries (`packaging/windows/rustman.iss`). The zip is still what the in-app updater downloads. The Linux AppImage holds the binary, icon, desktop entry, `libz`, `X-AppImage-*` metadata and AppImageUpdate info, and ships with a matching `.zsync` file; make it executable and run it (it needs FUSE 2, or `--appimage-extract-and-run` where FUSE is unavailable). The tarball holds the binary, its icon and desktop entry, and `install-desktop-entry.sh`, which installs the last two for your user so the app shows its own icon. The binary has no WebKitGTK, GTK or PDF runtime dependency. HTML responses show as readable text with a raw-source toggle, raster images preview inline, and PDFs as a binary-response summary.
 
 ### Debian
 
