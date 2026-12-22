@@ -559,6 +559,8 @@
         <tr><td>jwt_decode(token)</td><td>(string) → object</td><td>Reads the claims without checking the signature. Accepts a bare token or <code>"Bearer &lt;token&gt;"</code>. Returns <code>{ header, payload }</code>; <code>payload</code> is <code>null</code> when the token is malformed.</td></tr>
         <tr><td>json_parse(s)</td><td>(string) → any</td><td>Parses JSON text. <code>null</code> on invalid JSON.</td></tr>
         <tr><td>json_stringify(value)</td><td>(any) → string</td><td>Real JSON, with quoted keys and strings: the inverse of <code>json_parse</code>.</td></tr>
+        <tr><td>md5(s) / sha1(s) / sha256(s) / sha512(s)</td><td>(string) → string</td><td>Lowercase hex digest of the UTF-8 bytes of <code>s</code>.</td></tr>
+        <tr><td>hmac_md5(text, key) / hmac_sha1(text, key) / hmac_sha256(text, key) / hmac_sha512(text, key)</td><td>(string, string) → string</td><td>Lowercase hex HMAC of <code>text</code> with <code>key</code> (any length, empty allowed). Text comes first and key second, like <code>aes_encrypt</code>.</td></tr>
         <tr><td>aes_encrypt(text, key)</td><td>(string, string) → string</td><td>AES-256-GCM, keyed by the SHA-256 hash of <code>key</code>, so any string works. Returns <code>base64(nonce || ciphertext)</code>, with a new random nonce each call.</td></tr>
         <tr><td>aes_decrypt(text, key)</td><td>(string, string) → string</td><td>Reverses <code>aes_encrypt</code>. <code>null</code> if the key is wrong or the input is malformed.</td></tr>
       </table>
@@ -758,6 +760,13 @@
     <span class="fn">test</span>(<span class="st">"order id present"</span>, <span class="fn">json_parse</span>(plaintext).order_id != <span class="kw">null</span>)
 }</pre>
 
+    <h3>Sign the outgoing body with HMAC-SHA256</h3>
+    <pre><span class="cm">// pre-request script</span>
+<span class="fn">set_header</span>(<span class="st">"X-Signature"</span>, <span class="fn">hmac_sha256</span>(<span class="fn">body</span>(), <span class="fn">env</span>(<span class="st">"webhook_secret"</span>)))</pre>
+    <pre><span class="cm">// test script: verify a response signature</span>
+<span class="kw">let</span> expected = <span class="fn">hmac_sha256</span>(response.<span class="fn">text</span>(), <span class="fn">env</span>(<span class="st">"webhook_secret"</span>))
+<span class="fn">test</span>(<span class="st">"signature matches"</span>, <span class="fn">header</span>(<span class="st">"X-Signature"</span>) == expected)</pre>
+
     <h2 id="bruno">Migrating from Bruno scripts</h2>
     <p>
       Bruno runs JavaScript with <code>pm.*</code> and Chai. Rustman runs this language instead, so
@@ -780,6 +789,7 @@
         <tr><td><code>pm.test(name, () =&gt; expect(a).to.eql(b))</code></td><td><code>test(name, a == b)</code></td></tr>
         <tr><td><code>expect(x).to.include(y)</code>, <code>.have.length</code></td><td><code>contains(x, y)</code>, <code>len(x)</code></td></tr>
         <tr><td><code>expect(x).to.match(/re/)</code></td><td><code>regex_match("re", x)</code></td></tr>
+        <tr><td><code>require("crypto").createHash(...)</code>, <code>createHmac(...)</code></td><td><code>sha256(x)</code>, <code>hmac_sha256(x, key)</code></td></tr>
       </table>
     </div>
     <p>
@@ -920,6 +930,12 @@ BUILT-IN FUNCTIONS:
                                            null if the token is malformed)
   json_parse(s) -&gt; value                 (null on invalid JSON)
   json_stringify(value) -&gt; string
+  md5(s) / sha1(s) / sha256(s) / sha512(s) -&gt; string
+                                         (lowercase hex digest of s's UTF-8 bytes)
+  hmac_md5(text, key) / hmac_sha1(text, key) /
+  hmac_sha256(text, key) / hmac_sha512(text, key) -&gt; string
+                                         (lowercase hex HMAC of text with key;
+                                           text first, key second; key may be empty)
   aes_encrypt(text, key) / aes_decrypt(text, key)   (AES-256-GCM, key is any
                                            string, SHA-256 derived,
                                            base64(nonce||ciphertext); decrypt
@@ -934,9 +950,9 @@ RESPONSE (post-response and test scripts only; null in a pre-request script):
   To check a cookie the server set: contains(header("Set-Cookie"), "name=").
 
 ARGUMENTS: arguments named string (env, header, cookie, set_env/set_var/
-set_collection_var/set_header names, set_method, base64_*, jwt_decode,
-json_parse, aes_*, regex_*, interpolate, test name) must be strings: null is a
-runtime error, so check with `!= null` first. set_env, set_var,
+set_collection_var/set_header names, set_method, base64_*, md5/sha1/sha256/
+sha512, hmac_*, jwt_decode, json_parse, aes_*, regex_*, interpolate, test name)
+must be strings: null is a runtime error, so check with `!= null` first. set_env, set_var,
 set_collection_var, set_header, set_body, set_url and print accept any value:
 objects and lists become JSON, anything else its plain text form.
 contains and len accept any value; keys and values require an object.

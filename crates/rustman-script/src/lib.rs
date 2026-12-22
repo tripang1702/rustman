@@ -177,6 +177,34 @@ mod tests {
     }
 
     #[test]
+    fn hash_and_hmac_builtins_run_through_the_host() {
+        let input = ScriptInput {
+            env: vec![("secret".into(), "key".into())],
+            body: "The quick brown fox jumps over the lazy dog".into(),
+            ..ScriptInput::default()
+        };
+        let effects = Engine
+            .run(
+                "test(\"sha256\", sha256(\"abc\") == \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\")\ntest(\"hmac\", hmac_sha256(body(), env(\"secret\")) == \"f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8\")\nset_header(\"X-Signature\", hmac_sha256(body(), env(\"secret\")))",
+                input,
+            )
+            .unwrap();
+        assert!(
+            effects[..2]
+                .iter()
+                .all(|e| matches!(e, Effect::Test { passed: true, .. })),
+            "{effects:?}"
+        );
+        assert_eq!(
+            effects[2],
+            Effect::SetHeader {
+                name: "X-Signature".into(),
+                value: "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8".into()
+            }
+        );
+    }
+
+    #[test]
     fn a_broken_script_is_an_error_worded_for_the_user() {
         let err = Engine.run("set_env(", ScriptInput::default()).unwrap_err();
         assert!(!err.to_string().is_empty());

@@ -736,7 +736,7 @@ client credentials/password, (c) Digest/NTLM, (d) OAuth2 auth code.
 
 ## 7. Milestone 4 — Scripting: request/response API, post-response phase, loops
 
-> **Status (Dec 2026, engine v0.3.0, M4 part 1 + part 2 landed):**
+> **Status (Dec 2026, engine v0.4.0, M4 complete):**
 > `rustman-engine` v0.2.0 adds `while`/`for` loops, `fn`/`return` functions,
 > `break`/`continue`, `else if`, `* / %` and unary `-`, indexing,
 > `len`/`keys`/`values`, `regex_match`/`regex_replace`, request reads
@@ -763,8 +763,13 @@ client credentials/password, (c) Digest/NTLM, (d) OAuth2 auth code.
 > carries runtime/collection writes by iteration, reports gain an optional
 > `skip_reason` (`SSE`/`script`), and OpenCollection imports/exports folder
 > scripts. `docs/scripting.html`, its LLM prompt, the README and
-> `DEVELOPMENT.md` are updated. Still open for M4: standalone hash/HMAC
-> built-ins.
+> `DEVELOPMENT.md` are updated.
+>
+> `rustman-engine` v0.4.0 adds standalone lowercase-hex hash built-ins
+> (`md5`, `sha1`, `sha256`, `sha512`) and HMAC built-ins (`hmac_md5`,
+> `hmac_sha1`, `hmac_sha256`, `hmac_sha512`, text first and key second like
+> `aes_encrypt`), with the built-in table, LLM prompt and worked example in
+> `docs/scripting.html`. M4 is complete.
 
 **Bruno reference:** `testing/script/javascript-reference.md`,
 `script-flow.md`, `inbuilt-libraries.md`, `dynamic-variables.md`.
