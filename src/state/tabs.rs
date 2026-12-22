@@ -198,14 +198,18 @@ pub enum CompletionField {
     RequestVarValue(String),
 }
 
-/// The open variable-completion popup: which field it belongs to and what
-/// has been typed after the opening `{{`.
+/// The open variable-completion popup: which field it belongs to, what has
+/// been typed after the opening `{{`, and where the caret was in that field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Completion {
     pub field: CompletionField,
     pub query: String,
     /// The highlighted suggestion, indexing into the matching entries.
     pub selected: usize,
+    /// Caret byte offset in the field text when the popup was opened or
+    /// last tracked. The query only scans before it and accepting replaces
+    /// the open placeholder up to it, preserving any text after the caret.
+    pub cursor: usize,
 }
 
 pub struct RequestTabState {
@@ -902,6 +906,21 @@ impl RequestTabState {
     pub fn set_url(&mut self, url: String) {
         self.url = url;
         self.url_editor = text_editor::Content::with_text(&self.url);
+    }
+
+    /// Set the URL and leave the bar caret at `cursor` (a byte offset into
+    /// the URL), e.g. after accepting a variable in the middle of the bar.
+    pub fn set_url_with_cursor(&mut self, url: String, cursor: usize) {
+        let mut column = cursor.min(url.len());
+        while column > 0 && !url.is_char_boundary(column) {
+            column -= 1;
+        }
+        self.url = url;
+        self.url_editor = text_editor::Content::with_text(&self.url);
+        self.url_editor.move_to(text_editor::Cursor {
+            position: text_editor::Position { line: 0, column },
+            selection: None,
+        });
     }
 
     /// Capture the request fields for the undo history, with what `keeps`

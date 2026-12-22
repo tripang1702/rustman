@@ -74,6 +74,7 @@ mod tests {
                 field: CompletionField::Url,
                 query: String::new(),
                 selected: 0,
+                cursor: 0,
             });
         }
         let tab = state.tabs.active_tab();

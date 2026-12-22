@@ -250,10 +250,11 @@ fn wrap_completion<'a>(
     anchor: Element<'a, Message>,
     completion: Option<VarCompletion<'a>>,
 ) -> Element<'a, Message> {
-    match completion {
-        Some(c) => menu::popover(anchor, Some(c.panel), Align::Start, c.dismiss),
-        None => anchor,
-    }
+    let (panel, dismiss) = match completion {
+        Some(c) => (Some(c.panel), Some(c.dismiss)),
+        None => (None, None),
+    };
+    menu::popover_opt(anchor, panel, Align::Start, dismiss)
 }
 
 fn enabled_box<'a>(t: &'a Tokens, variable: &'a EnvVariable, actions: &VarActions) -> Element<'a, Message> {

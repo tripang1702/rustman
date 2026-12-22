@@ -762,6 +762,7 @@ mod graphql_shortcut_priority_tests {
             field: CompletionField::Url,
             query: "x".into(),
             selected: 0,
+            cursor: 0,
         });
 
         let messages = press(
@@ -1090,3 +1091,119 @@ mod codegen_ui_tests {
     }
 }
 
+#[cfg(test)]
+mod completion_focus_tests {
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::Operation as _;
+    use iced::advanced::widget::operation::{self, Outcome, focusable};
+    use iced::{Pixels, Size};
+    use iced_runtime::user_interface::{Cache, UserInterface};
+
+    use crate::app::AppState;
+    use crate::domain::request::KeyValue;
+    use crate::message::{KvField, Message, RequestTab};
+    use crate::state::tabs::{Completion, CompletionField};
+    use crate::test_support::TempDir;
+
+    fn renderer() -> iced::Renderer {
+        iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            crate::ui::theme::UI_FONT,
+            Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .expect("software renderer")
+    }
+
+    fn is_focused(
+        ui: &mut UserInterface<'_, Message, iced::Theme, iced::Renderer>,
+        renderer: &iced::Renderer,
+        id: iced::widget::Id,
+    ) -> bool {
+        let mut probe = focusable::is_focused(id);
+        ui.operate(renderer, &mut operation::black_box(&mut probe));
+        matches!(probe.finish(), Outcome::Some(true))
+    }
+
+    fn build<'a>(
+        state: &'a AppState,
+        renderer: &mut iced::Renderer,
+        cache: Cache,
+    ) -> UserInterface<'a, Message, iced::Theme, iced::Renderer> {
+        UserInterface::build(super::view(state), Size::new(1280.0, 800.0), cache, renderer)
+    }
+
+    fn url_completion() -> Completion {
+        Completion {
+            field: CompletionField::Url,
+            query: String::new(),
+            selected: 0,
+            cursor: 2,
+        }
+    }
+
+    #[test]
+    fn opening_and_closing_completion_keeps_the_url_editor_focused() {
+        let dir = TempDir::new("completion-focus-url");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        state.tabs.reveal_active();
+        state
+            .tabs
+            .active_tab_mut()
+            .set_url("/api/mon-h58/get-data-outroute".into());
+        let id = iced::widget::Id::from(crate::ui::request::url_bar::URL_EDITOR_ID);
+        let mut renderer = renderer();
+
+        let mut ui = build(&state, &mut renderer, Cache::default());
+        ui.operate(&renderer, &mut focusable::focus(id.clone()));
+        assert!(is_focused(&mut ui, &renderer, id.clone()));
+        let cache = ui.into_cache();
+
+        state.tabs.active_tab_mut().completion = Some(url_completion());
+        let mut ui = build(&state, &mut renderer, cache);
+        assert!(
+            is_focused(&mut ui, &renderer, id.clone()),
+            "opening the popup must not recreate the URL editor"
+        );
+        let cache = ui.into_cache();
+
+        state.tabs.active_tab_mut().completion = None;
+        let mut ui = build(&state, &mut renderer, cache);
+        assert!(
+            is_focused(&mut ui, &renderer, id),
+            "closing the popup must not recreate the URL editor"
+        );
+    }
+
+    #[test]
+    fn opening_completion_keeps_a_table_cell_focused() {
+        let dir = TempDir::new("completion-focus-header");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        state.tabs.reveal_active();
+        let tab = state.tabs.active_tab_mut();
+        tab.active_request_tab = RequestTab::Headers;
+        let mut header = KeyValue::new_empty();
+        header.id = "h1".into();
+        header.key = "X-Test".into();
+        header.value = "{{".into();
+        tab.headers.push(header);
+        let id = crate::ui::components::kv_table::input_id("h1", KvField::Value);
+        let mut renderer = renderer();
+
+        let mut ui = build(&state, &mut renderer, Cache::default());
+        ui.operate(&renderer, &mut focusable::focus(id.clone()));
+        assert!(is_focused(&mut ui, &renderer, id.clone()));
+        let cache = ui.into_cache();
+
+        state.tabs.active_tab_mut().completion = Some(Completion {
+            field: CompletionField::HeaderValue("h1".into()),
+            query: String::new(),
+            selected: 0,
+            cursor: 2,
+        });
+        let mut ui = build(&state, &mut renderer, cache);
+        assert!(
+            is_focused(&mut ui, &renderer, id),
+            "opening the popup must not recreate the table cell"
+        );
+    }
+}

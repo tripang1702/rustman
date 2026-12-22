@@ -256,6 +256,18 @@ pub fn popover<'a, M: Clone + 'a>(
     align: Align,
     on_dismiss: M,
 ) -> Element<'a, M> {
+    popover_opt(anchor, panel, align, Some(on_dismiss))
+}
+
+/// [`popover`] for callers that keep the wrapper around an anchor while no
+/// panel exists yet. Keeping the wrapper in place means opening or closing
+/// the panel does not replace the anchor's widget state (focus/caret).
+pub fn popover_opt<'a, M: Clone + 'a>(
+    anchor: impl Into<Element<'a, M>>,
+    panel: Option<Element<'a, M>>,
+    align: Align,
+    on_dismiss: Option<M>,
+) -> Element<'a, M> {
     Element::new(Popover {
         anchor: anchor.into(),
         panel,
@@ -284,7 +296,7 @@ struct Popover<'a, M> {
     anchor: Element<'a, M>,
     panel: Option<Element<'a, M>>,
     align: Align,
-    on_dismiss: M,
+    on_dismiss: Option<M>,
 }
 
 impl<M: Clone> Popover<'_, M> {
@@ -416,7 +428,7 @@ struct PanelOverlay<'a, 'b, M> {
     tree: &'b mut Tree,
     anchor: Rectangle,
     align: Align,
-    on_dismiss: M,
+    on_dismiss: Option<M>,
 }
 
 impl<M: Clone> overlay::Overlay<M, iced::Theme, iced::Renderer> for PanelOverlay<'_, '_, M> {
@@ -455,23 +467,26 @@ impl<M: Clone> overlay::Overlay<M, iced::Theme, iced::Renderer> for PanelOverlay
             self.tree, event, layout, cursor, renderer, clipboard, shell, &bounds,
         );
         let over_panel = cursor.is_over(bounds);
+        let Some(on_dismiss) = self.on_dismiss.as_ref() else {
+            return;
+        };
         match event {
             // The trigger toggles the menu itself; dismissing on it too would
             // close and immediately reopen the menu.
             Event::Mouse(mouse::Event::ButtonPressed(_))
                 if !over_panel && !cursor.is_over(self.anchor) =>
             {
-                shell.publish(self.on_dismiss.clone());
+                shell.publish(on_dismiss.clone());
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if over_panel => {
-                shell.publish(self.on_dismiss.clone());
+                shell.publish(on_dismiss.clone());
             }
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key: keyboard::Key::Named(keyboard::key::Named::Escape),
                 ..
             }) => {
-                shell.publish(self.on_dismiss.clone());
+                shell.publish(on_dismiss.clone());
                 shell.capture_event();
             }
             _ => {}
