@@ -1,5 +1,7 @@
 pub use rustman_core::text::{head_capped, pretty_json};
-pub use rustman_formats::html::html_preview_text;
+pub use rustman_formats::html_preview::{
+    html_preview_document, HtmlAlign, HtmlBlock, HtmlDocument, HtmlListMarker, HtmlSpan,
+};
 
 // ── Response body search ──────────────────────────────────────────────────────
 //

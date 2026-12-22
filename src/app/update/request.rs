@@ -377,9 +377,94 @@ fn var_mut<'a>(
     rows.iter_mut().find(|v| v.id == id)
 }
 
+/// Editor messages that move the caret without changing text, so the
+/// schema-aware completion popup follows the cursor.
+fn editor_message_moves_cursor(message: &iced_code_editor::Message) -> bool {
+    use iced_code_editor::Message as EditorMessage;
+    matches!(
+        message,
+        EditorMessage::ArrowKey(..)
+            | EditorMessage::PageUp
+            | EditorMessage::PageDown
+            | EditorMessage::Home(_)
+            | EditorMessage::End(_)
+            | EditorMessage::CtrlHome
+            | EditorMessage::CtrlEnd
+            | EditorMessage::MouseClick(_)
+            | EditorMessage::ShiftClick(_)
+            | EditorMessage::DoubleClick(_)
+            | EditorMessage::TripleClick(_)
+            | EditorMessage::GotoPosition(..)
+    )
+}
+
+/// Put the query builder's generated document into the body editor, either
+/// replacing what is there or appending it after the existing query.
+fn apply_graphql_builder(tab: &mut RequestTabState, replace: bool) -> Task<Message> {
+    let built = {
+        let Some(schema) = tab.graphql.schema.as_ref() else {
+            return Task::none();
+        };
+        let operation = tab.graphql.operation;
+        rustman_core::graphql::build_query(
+            schema,
+            operation,
+            tab.graphql.selection(operation),
+            &tab.graphql_operation,
+        )
+    };
+    let Some(built) = built else {
+        return Task::none();
+    };
+    let existing = tab.body_editor.content();
+    let text = if replace || existing.trim().is_empty() {
+        built
+    } else {
+        format!("{}\n\n{}", existing.trim_end(), built)
+    };
+    tab.modified = true;
+    let tab_id = tab.id.clone();
+    for_tab(&tab_id, tab.replace_body_text(text), RequestMsg::BodyEdited)
+}
+
+/// Replace the typed prefix before the cursor with the chosen schema field.
+fn accept_graphql_completion(tab: &mut RequestTabState, index: usize) -> Task<Message> {
+    let Some(completion) = tab.graphql.completion.clone() else {
+        return Task::none();
+    };
+    let Some(candidate) = completion.candidates.get(index).cloned() else {
+        return Task::none();
+    };
+    let query = tab.body_editor.content();
+    let Some((new_query, line, col)) = rustman_core::graphql::apply_completion(
+        &query,
+        completion.line,
+        completion.col,
+        completion.replace_chars,
+        &candidate.name,
+    ) else {
+        return Task::none();
+    };
+    tab.graphql.completion = None;
+    tab.modified = true;
+    let tab_id = tab.id.clone();
+    let replace_task = tab.replace_body_text(new_query);
+    let goto_task = tab
+        .body_editor
+        .update(&iced_code_editor::Message::GotoPosition(line, col));
+    for_tab(
+        &tab_id,
+        Task::batch([replace_task, goto_task]),
+        RequestMsg::BodyEdited,
+    )
+}
+
 pub(super) fn handle(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
     if let RequestMsg::VariableCreated { name, scope } = msg {
         return create_variable(state, &name, scope);
+    }
+    if matches!(msg, RequestMsg::GraphQlIntrospect) {
+        return crate::app::request_ops::introspect_graphql(state);
     }
     let (tab, edit) = match &msg {
         RequestMsg::ForTab(tab_id, edit) => (state.tabs.get_mut(tab_id), &**edit),
@@ -552,6 +637,7 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
         RequestMsg::TabSelected(t) => {
             tab.active_request_tab = t;
             tab.completion = None;
+            tab.graphql.dismiss_completion();
             tab.last_edit_field = None;
         }
         RequestMsg::BodyEdited(msg) => {
@@ -586,6 +672,13 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
                 tab.body_editor.set_syntax(syntax);
                 tab.refresh_body_json_error();
             }
+            if tab.body_type == BodyType::GraphQL {
+                if content_changed || editor_message_moves_cursor(&msg) {
+                    tab.update_graphql_completion(false);
+                } else if matches!(msg, iced_code_editor::Message::CanvasFocusLost) {
+                    tab.graphql.dismiss_completion();
+                }
+            }
             return for_tab(&tab.id, task, RequestMsg::BodyEdited);
         }
         RequestMsg::GraphQLVariablesEdited(msg) => {
@@ -596,6 +689,49 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
             tab.graphql_variables_editor.set_syntax("json");
             let task = tab.graphql_variables_editor.update(&msg);
             return for_tab(&tab.id, task, RequestMsg::GraphQLVariablesEdited);
+        }
+        RequestMsg::GraphQlOperationChanged(v) => {
+            if tab.graphql_operation != v {
+                tab.graphql_operation = v;
+                tab.modified = true;
+            }
+        }
+        RequestMsg::GraphQlIntrospect => {}
+        RequestMsg::GraphQlBuilderFieldToggled(operation, path) => {
+            let path: Vec<&str> = path.iter().map(String::as_str).collect();
+            tab.graphql.toggle_field(operation, &path);
+        }
+        RequestMsg::GraphQlBuilderNodeToggled(operation, path) => {
+            let path: Vec<&str> = path.iter().map(String::as_str).collect();
+            tab.graphql.toggle_expanded(operation, &path);
+        }
+        RequestMsg::GraphQlBuilderOperationSelected(operation) => {
+            tab.graphql.operation = operation;
+        }
+        RequestMsg::GraphQlBuilderInsert => return apply_graphql_builder(tab, false),
+        RequestMsg::GraphQlBuilderReplace => return apply_graphql_builder(tab, true),
+        RequestMsg::GraphQlCompletionMoved(delta) => {
+            if let Some(completion) = tab.graphql.completion.as_mut() {
+                let len = completion.candidates.len();
+                if len == 0 {
+                    completion.selected = 0;
+                } else {
+                    let current = completion.selected.min(len - 1) as i32;
+                    completion.selected = (current + delta).rem_euclid(len as i32) as usize;
+                }
+            }
+        }
+        RequestMsg::GraphQlCompletionAccepted(index) => {
+            return accept_graphql_completion(tab, index);
+        }
+        RequestMsg::GraphQlCompletionAcceptedSelected => {
+            let Some(completion) = tab.graphql.completion.as_ref() else {
+                return Task::none();
+            };
+            return accept_graphql_completion(tab, completion.selected);
+        }
+        RequestMsg::GraphQlCompletionDismissed => {
+            tab.graphql.dismiss_completion();
         }
         RequestMsg::PreRequestScriptEdited(msg) => {
             if editor_message_edits_content(&msg) {
@@ -671,6 +807,14 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
             }
         }
         RequestMsg::CompletionRequested => {
+            if tab.active_request_tab == crate::message::RequestTab::Body
+                && tab.body_type == BodyType::GraphQL
+                && tab.body_editor.has_keyboard_focus()
+                && tab.graphql.schema.is_some()
+            {
+                tab.update_graphql_completion(true);
+                return Task::none();
+            }
             let field = tab.last_edit_field.clone().unwrap_or(CompletionField::Url);
             let query = field_query(tab, &field).unwrap_or_default();
             tab.completion = Some(Completion {
@@ -1300,6 +1444,7 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
                 // The editor's syntax is fixed at construction; re-language it
                 // so switching to JSON highlights an existing buffer.
                 tab.body_editor.set_syntax(body_syntax(&tab.body_type));
+                tab.graphql.dismiss_completion();
                 tab.modified = true;
                 tab.refresh_body_json_error();
             }
@@ -1581,7 +1726,36 @@ fn edit_class(tab: &RequestTabState, msg: &RequestMsg) -> EditClass {
             picked(v.parse::<ApiKeyLocation>().is_ok_and(|l| l != tab.api_key_location), Keeps::Fields)
         }
         M::BodyTypeChanged(b) => picked(tab.body_type != *b, Keeps::Fields),
+        M::GraphQlOperationChanged(v) => field(&tab.graphql_operation, v, K::GraphQlOperation),
         M::BodyEdited(m) | M::GraphQLVariablesEdited(m) if editor_message_edits_content(m) => EditClass::BodyText,
+        M::GraphQlBuilderInsert | M::GraphQlBuilderReplace => {
+            let ready = tab.graphql.schema.as_ref().is_some_and(|schema| {
+                rustman_core::graphql::build_query(
+                    schema,
+                    tab.graphql.operation,
+                    tab.graphql.selection(tab.graphql.operation),
+                    &tab.graphql_operation,
+                )
+                .is_some()
+            });
+            if ready { EditClass::BodyText } else { Skip }
+        }
+        M::GraphQlCompletionAccepted(index) => {
+            let ready = tab
+                .graphql
+                .completion
+                .as_ref()
+                .is_some_and(|completion| *index < completion.candidates.len());
+            if ready { EditClass::BodyText } else { Skip }
+        }
+        M::GraphQlCompletionAcceptedSelected => {
+            let ready = tab
+                .graphql
+                .completion
+                .as_ref()
+                .is_some_and(|completion| !completion.candidates.is_empty());
+            if ready { EditClass::BodyText } else { Skip }
+        }
         M::FormatBody => EditClass::BodyText,
         M::CommentToggle
             if tab.active_request_tab == crate::message::RequestTab::Body && tab.body_editor.has_keyboard_focus() =>
@@ -4374,5 +4548,323 @@ mod auth_form_tests {
         let undo_len = state.tabs.active_tab().undo.len();
         send(&mut state, RequestMsg::OAuth2ClearCache);
         assert_eq!(state.tabs.active_tab().undo.len(), undo_len, "clearing an empty cache changes nothing");
+    }
+}
+
+#[cfg(test)]
+mod graphql_tests {
+    use super::*;
+    use crate::domain::request::BodyType;
+    use crate::message::{Message, RequestMsg, RequestTab};
+    use crate::state::tabs::{RequestTabState, TabSnapshot, make_code_editor};
+    use crate::test_support::{TempDir, graphql_schema};
+    use iced_code_editor::Message as EditorMessage;
+    use rustman_core::domain::request::graphql_body;
+    use rustman_core::domain::resolved::ResolvedBody;
+    use rustman_core::graphql::{GraphQlOperation, is_selected};
+
+    fn app(name: &str) -> (TempDir, AppState) {
+        let dir = TempDir::new(name);
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let tab = state.tabs.active_tab_mut();
+        tab.body_type = BodyType::GraphQL;
+        tab.active_request_tab = RequestTab::Body;
+        tab.reset_body_editor("");
+        tab.graphql.set_schema(graphql_schema());
+        tab.modified = false;
+        tab.undo.clear();
+        tab.redo.clear();
+        tab.last_edit = None;
+        tab.last_edit_field = None;
+        state.session_dirty = false;
+        (dir, state)
+    }
+
+    fn deliver(state: &mut AppState, msg: Message) {
+        let task = crate::app::update::update(state, msg);
+        crate::app::settle(state, task);
+    }
+
+    fn send(state: &mut AppState, msg: RequestMsg) {
+        deliver(state, Message::Request(msg));
+    }
+
+    fn focus(editor: &mut iced_code_editor::CodeEditor) {
+        editor.request_focus();
+        let _ = editor.update(&EditorMessage::CanvasFocusGained);
+        assert!(editor.has_keyboard_focus());
+    }
+
+    fn put_cursor(tab: &mut RequestTabState, line: usize, col: usize) {
+        let _ = tab
+            .body_editor
+            .update(&EditorMessage::GotoPosition(line, col));
+        assert_eq!(tab.body_editor.cursor_position(), (line, col));
+    }
+
+    #[test]
+    fn the_operation_name_travels_to_requests_snapshots_and_undo() {
+        let (_dir, mut state) = app("graphql-operation");
+
+        send(&mut state, RequestMsg::GraphQlOperationChanged("GetUser".into()));
+        send(&mut state, RequestMsg::GraphQlOperationChanged("GetUserById".into()));
+        let tab = state.tabs.active_tab();
+        assert_eq!(tab.graphql_operation, "GetUserById");
+        assert!(tab.modified);
+        assert_eq!(tab.undo.len(), 1, "typing into the field coalesces");
+
+        let snapshot = TabSnapshot::from(tab);
+        assert_eq!(snapshot.graphql_operation, "GetUserById");
+        let value = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(value["graphql_operation"], "GetUserById");
+        assert!(value.get("graphql").is_none(), "schema state stays transient");
+        let restored = RequestTabState::from_snapshot(snapshot);
+        assert_eq!(restored.graphql_operation, "GetUserById");
+        assert!(restored.graphql.schema.is_none());
+
+        send(&mut state, RequestMsg::Undo);
+        assert_eq!(state.tabs.active_tab().graphql_operation, "");
+        let blank = serde_json::to_value(TabSnapshot::from(state.tabs.active_tab())).unwrap();
+        assert!(
+            blank.get("graphql_operation").is_none(),
+            "blank names stay out of saved files"
+        );
+        send(&mut state, RequestMsg::Redo);
+        assert_eq!(state.tabs.active_tab().graphql_operation, "GetUserById");
+
+        let tab = state.tabs.active_tab_mut();
+        tab.reset_body_editor("query A { a } query B { b }");
+        tab.graphql_variables_editor = make_code_editor("{\"id\": 1}", "json");
+        tab.graphql_operation = "B".into();
+        let model = tab.to_request();
+        let resolved = model.resolve(None);
+        let ResolvedBody::GraphQl {
+            query,
+            variables,
+            operation,
+        } = &resolved.body
+        else {
+            panic!("expected a GraphQL body");
+        };
+        assert_eq!(operation, "B");
+        let body = graphql_body(query, variables, operation).unwrap();
+        let sent: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(sent["operationName"], "B");
+        assert_eq!(sent["variables"]["id"], 1);
+    }
+
+    #[test]
+    fn the_query_builder_edits_are_transient_and_insert_or_replace_the_body() {
+        let (_dir, mut state) = app("graphql-builder");
+        let query_op = GraphQlOperation::Query;
+        let mutation_op = GraphQlOperation::Mutation;
+        {
+            let tab = state.tabs.active_tab_mut();
+            tab.reset_body_editor("query Old { old }");
+            tab.graphql_operation = "GetUser".into();
+        }
+        state.session_dirty = false;
+
+        send(
+            &mut state,
+            RequestMsg::GraphQlBuilderFieldToggled(query_op, vec!["user".into(), "name".into()]),
+        );
+        let tab = state.tabs.active_tab();
+        assert!(is_selected(tab.graphql.selection(query_op), &["user"]));
+        assert!(is_selected(tab.graphql.selection(query_op), &["user", "name"]));
+        send(
+            &mut state,
+            RequestMsg::GraphQlBuilderNodeToggled(query_op, vec!["user".into()]),
+        );
+        assert!(state.tabs.active_tab().graphql.is_expanded(query_op, &["user"]));
+        send(
+            &mut state,
+            RequestMsg::GraphQlBuilderOperationSelected(mutation_op),
+        );
+        assert_eq!(state.tabs.active_tab().graphql.operation, mutation_op);
+        send(
+            &mut state,
+            RequestMsg::GraphQlBuilderOperationSelected(query_op),
+        );
+        let tab = state.tabs.active_tab();
+        assert!(!tab.modified, "explorer checkboxes and expansion edit no request");
+        assert!(tab.undo.is_empty());
+        assert!(!state.session_dirty, "schema builder UI is transient");
+
+        send(&mut state, RequestMsg::GraphQlBuilderInsert);
+        let expected = "query GetUser {\n  user {\n    name\n  }\n}";
+        let tab = state.tabs.active_tab();
+        assert_eq!(
+            tab.body_editor.content(),
+            format!("query Old {{ old }}\n\n{expected}")
+        );
+        assert!(tab.modified);
+        assert!(state.session_dirty);
+
+        send(&mut state, RequestMsg::GraphQlBuilderReplace);
+        assert_eq!(state.tabs.active_tab().body_editor.content(), expected);
+
+        // Empty bodies get the query without leading blank lines.
+        state.tabs.active_tab_mut().reset_body_editor("  \n");
+        send(&mut state, RequestMsg::GraphQlBuilderInsert);
+        assert_eq!(state.tabs.active_tab().body_editor.content(), expected);
+
+        // A mutation builds its own operation keyword and shared name.
+        send(
+            &mut state,
+            RequestMsg::GraphQlBuilderOperationSelected(mutation_op),
+        );
+        send(
+            &mut state,
+            RequestMsg::GraphQlBuilderFieldToggled(mutation_op, vec!["deleteUser".into()]),
+        );
+        {
+            let tab = state.tabs.active_tab_mut();
+            tab.graphql_operation = "Remove".into();
+            tab.reset_body_editor("  ");
+        }
+        send(&mut state, RequestMsg::GraphQlBuilderInsert);
+        assert_eq!(
+            state.tabs.active_tab().body_editor.content(),
+            "mutation Remove {\n  deleteUser\n}"
+        );
+
+        // With no checked field, Insert does nothing and records no undo step.
+        send(
+            &mut state,
+            RequestMsg::GraphQlBuilderFieldToggled(mutation_op, vec!["deleteUser".into()]),
+        );
+        let tab = state.tabs.active_tab();
+        let (body, undo) = (tab.body_editor.content(), tab.undo.len());
+        let modified = tab.modified;
+        send(&mut state, RequestMsg::GraphQlBuilderInsert);
+        let tab = state.tabs.active_tab();
+        assert_eq!(tab.body_editor.content(), body);
+        assert_eq!(tab.undo.len(), undo);
+        assert_eq!(tab.modified, modified);
+    }
+
+    #[test]
+    fn explicit_completion_opens_on_an_empty_prefix_moves_and_accepts() {
+        let (_dir, mut state) = app("graphql-completion-root");
+        {
+            let tab = state.tabs.active_tab_mut();
+            tab.reset_body_editor("query {\n  \n}");
+            put_cursor(tab, 1, 2);
+            focus(&mut tab.body_editor);
+        }
+        state.session_dirty = false;
+
+        send(&mut state, RequestMsg::CompletionRequested);
+        let completion = state
+            .tabs
+            .active_tab()
+            .graphql
+            .completion
+            .clone()
+            .expect("Ctrl+Space opens completion with an empty prefix");
+        assert_eq!(completion.prefix, "");
+        assert_eq!(completion.replace_chars, 0);
+        let names: Vec<&str> = completion
+            .candidates
+            .iter()
+            .map(|candidate| candidate.name.as_str())
+            .collect();
+        assert_eq!(names, ["user", "health", "__typename"]);
+        assert!(state.tabs.active_tab().completion.is_none());
+        assert!(!state.session_dirty);
+
+        send(&mut state, RequestMsg::GraphQlCompletionDismissed);
+        assert!(state.tabs.active_tab().graphql.completion.is_none());
+        assert!(!state.session_dirty);
+
+        send(&mut state, RequestMsg::CompletionRequested);
+        send(&mut state, RequestMsg::GraphQlCompletionMoved(1));
+        assert_eq!(
+            state.tabs.active_tab().graphql.completion.as_ref().unwrap().selected,
+            1
+        );
+        send(&mut state, RequestMsg::GraphQlCompletionMoved(-1));
+        assert_eq!(
+            state.tabs.active_tab().graphql.completion.as_ref().unwrap().selected,
+            0
+        );
+        send(&mut state, RequestMsg::GraphQlCompletionMoved(-1));
+        assert_eq!(
+            state.tabs.active_tab().graphql.completion.as_ref().unwrap().selected,
+            2,
+            "moving up from the first entry wraps to the last"
+        );
+        send(&mut state, RequestMsg::GraphQlCompletionMoved(-1));
+        assert!(!state.session_dirty, "moving through suggestions is transient");
+
+        send(&mut state, RequestMsg::GraphQlCompletionAcceptedSelected);
+        let tab = state.tabs.active_tab();
+        assert_eq!(tab.body_editor.content(), "query {\n  health\n}");
+        assert_eq!(tab.body_editor.cursor_position(), (1, 8));
+        assert!(tab.graphql.completion.is_none());
+        assert!(tab.modified);
+        assert!(state.session_dirty);
+    }
+
+    #[test]
+    fn typing_filters_schema_completion_and_accepting_moves_the_cursor() {
+        let (_dir, mut state) = app("graphql-completion-typed");
+        {
+            let tab = state.tabs.active_tab_mut();
+            tab.reset_body_editor("query {\n  user {\n    na\n  }\n}");
+            put_cursor(tab, 2, 6);
+            focus(&mut tab.body_editor);
+        }
+
+        send(
+            &mut state,
+            RequestMsg::BodyEdited(EditorMessage::CharacterInput('m')),
+        );
+        let tab = state.tabs.active_tab();
+        assert_eq!(tab.body_editor.content(), "query {\n  user {\n    nam\n  }\n}");
+        let completion = tab
+            .graphql
+            .completion
+            .as_ref()
+            .expect("typing a prefix opens completion");
+        assert_eq!(completion.prefix, "nam");
+        assert_eq!(completion.replace_chars, 3);
+        assert_eq!(completion.candidates.len(), 1);
+        assert_eq!(completion.candidates[0].name, "name");
+        assert_eq!(completion.candidates[0].detail, "String");
+        assert_eq!(
+            completion.candidates[0].description.as_deref(),
+            Some("Display name")
+        );
+
+        send(&mut state, RequestMsg::GraphQlCompletionAcceptedSelected);
+        let tab = state.tabs.active_tab();
+        assert_eq!(tab.body_editor.content(), "query {\n  user {\n    name\n  }\n}");
+        assert_eq!(tab.body_editor.cursor_position(), (2, 8));
+        assert!(tab.graphql.completion.is_none());
+
+        // Clicking a suggestion accepts it by index; an index past the end is
+        // ignored without changing the query.
+        {
+            let tab = state.tabs.active_tab_mut();
+            tab.reset_body_editor("query {\n  he\n}");
+            put_cursor(tab, 1, 4);
+            focus(&mut tab.body_editor);
+        }
+        send(
+            &mut state,
+            RequestMsg::BodyEdited(EditorMessage::CharacterInput('a')),
+        );
+        let before = state.tabs.active_tab().body_editor.content();
+        send(&mut state, RequestMsg::GraphQlCompletionAccepted(99));
+        assert_eq!(state.tabs.active_tab().body_editor.content(), before);
+        assert!(state.tabs.active_tab().graphql.completion.is_some());
+        send(&mut state, RequestMsg::GraphQlCompletionAccepted(0));
+        assert_eq!(
+            state.tabs.active_tab().body_editor.content(),
+            "query {\n  health\n}"
+        );
+        assert!(state.tabs.active_tab().graphql.completion.is_none());
     }
 }

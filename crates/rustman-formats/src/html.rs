@@ -1,5 +1,5 @@
-//! Readable text from HTML bodies. There is no embedded web engine, so the
-//! response viewer shows this instead of tag soup.
+//! Plain-text extraction from HTML bodies (used for search/fallbacks).
+//! The rendered preview tree lives in [`crate::html_preview`].
 
 use std::iter::Peekable;
 use std::str::Chars;
@@ -197,7 +197,7 @@ impl Converter<'_> {
     }
 }
 
-fn decode_entity(name: &str) -> Option<char> {
+pub(crate) fn decode_entity(name: &str) -> Option<char> {
     match name {
         "amp" => Some('&'),
         "lt" => Some('<'),
@@ -205,6 +205,29 @@ fn decode_entity(name: &str) -> Option<char> {
         "quot" => Some('"'),
         "apos" => Some('\''),
         "nbsp" => Some(' '),
+        "ndash" => Some('–'),
+        "mdash" => Some('—'),
+        "hellip" => Some('…'),
+        "copy" => Some('©'),
+        "reg" => Some('®'),
+        "trade" => Some('™'),
+        "raquo" => Some('»'),
+        "laquo" => Some('«'),
+        "lsquo" => Some('‘'),
+        "rsquo" => Some('’'),
+        "ldquo" => Some('“'),
+        "rdquo" => Some('”'),
+        "bull" => Some('•'),
+        "middot" => Some('·'),
+        "times" => Some('×'),
+        "divide" => Some('÷'),
+        "deg" => Some('°'),
+        "euro" => Some('€'),
+        "pound" => Some('£'),
+        "yen" => Some('¥'),
+        "cent" => Some('¢'),
+        "sect" => Some('§'),
+        "para" => Some('¶'),
         _ => {
             let code = name.strip_prefix('#')?;
             let value = match code.strip_prefix(['x', 'X']) {

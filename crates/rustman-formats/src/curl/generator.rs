@@ -97,11 +97,15 @@ fn body_args(body: &ResolvedBody<'_>) -> Result<Vec<String>, String> {
     Ok(match body {
         ResolvedBody::None => Vec::new(),
         ResolvedBody::Json(text) | ResolvedBody::Text(text) => raw(text),
-        ResolvedBody::GraphQl { query, variables } => {
+        ResolvedBody::GraphQl {
+            query,
+            variables,
+            operation,
+        } => {
             if query.trim().is_empty() && variables.trim().is_empty() {
                 Vec::new()
             } else {
-                raw(&graphql_body(query, variables)?)
+                raw(&graphql_body(query, variables, operation)?)
             }
         }
         ResolvedBody::Form(fields) => form_args(fields),
@@ -332,6 +336,7 @@ mod tests {
         let body = ResolvedBody::GraphQl {
             query: "{ me }".into(),
             variables: "{\"id\": 1}".into(),
+            operation: String::new(),
         };
         let cmd = export(&resolved(Auth::None, body)).unwrap();
         assert!(
@@ -342,6 +347,7 @@ mod tests {
         let bad = ResolvedBody::GraphQl {
             query: "{ me }".into(),
             variables: "[1]".into(),
+            operation: String::new(),
         };
         assert!(export(&resolved(Auth::None, bad)).is_err());
     }

@@ -39,6 +39,7 @@ pub enum ResolvedBody<'a> {
     GraphQl {
         query: String,
         variables: String,
+        operation: String,
     },
 }
 
@@ -168,9 +169,14 @@ fn resolve_body<'a>(body: Body<'a>, scope: &VariableScope) -> ResolvedBody<'a> {
         Body::None => ResolvedBody::None,
         Body::Json(text) => ResolvedBody::Json(sub(text)),
         Body::Text(text) => ResolvedBody::Text(sub(text)),
-        Body::GraphQl { query, variables } => ResolvedBody::GraphQl {
+        Body::GraphQl {
+            query,
+            variables,
+            operation,
+        } => ResolvedBody::GraphQl {
             query: sub(query),
             variables: sub(variables),
+            operation: sub(operation),
         },
         Body::Form(fields) => ResolvedBody::Form(
             fields
@@ -213,9 +219,11 @@ impl ResolvedBody<'_> {
         match self {
             ResolvedBody::None | ResolvedBody::Form(_) => String::new(),
             ResolvedBody::Json(text) | ResolvedBody::Text(text) => text.clone(),
-            ResolvedBody::GraphQl { query, variables } => {
-                graphql_body(query, variables).unwrap_or_else(|_| query.clone())
-            }
+            ResolvedBody::GraphQl {
+                query,
+                variables,
+                operation,
+            } => graphql_body(query, variables, operation).unwrap_or_else(|_| query.clone()),
         }
     }
 }

@@ -90,6 +90,8 @@ pub struct BodySettings {
     pub text: String,
     /// GraphQL variables as typed (JSON text).
     pub graphql_variables: String,
+    /// GraphQL operation to execute when the query names more than one.
+    pub graphql_operation: String,
     pub form: Vec<FormField>,
 }
 
@@ -100,13 +102,23 @@ pub enum Body<'a> {
     Json(&'a str),
     Text(&'a str),
     Form(&'a [FormField]),
-    GraphQl { query: &'a str, variables: &'a str },
+    GraphQl {
+        query: &'a str,
+        variables: &'a str,
+        operation: &'a str,
+    },
 }
 
 impl BodySettings {
     /// The body of the active kind.
     pub fn effective(&self) -> Body<'_> {
-        select_body(self.kind, &self.text, &self.graphql_variables, &self.form)
+        select_body(
+            self.kind,
+            &self.text,
+            &self.graphql_variables,
+            &self.graphql_operation,
+            &self.form,
+        )
     }
 }
 
@@ -114,6 +126,7 @@ fn select_body<'a>(
     kind: BodyKind,
     text: &'a str,
     variables: &'a str,
+    operation: &'a str,
     form: &'a [FormField],
 ) -> Body<'a> {
     match kind {
@@ -124,6 +137,7 @@ fn select_body<'a>(
         BodyKind::GraphQl => Body::GraphQl {
             query: text,
             variables,
+            operation,
         },
     }
 }
@@ -707,6 +721,7 @@ impl SavedRequest {
             BodyKind::from(self.body_type.clone()),
             &self.body,
             &self.graphql_variables,
+            &self.graphql_operation,
             &self.form_data_fields,
         )
     }
@@ -885,6 +900,7 @@ impl From<SavedRequest> for Request {
                 kind: r.body_type.into(),
                 text: r.body,
                 graphql_variables: r.graphql_variables,
+                graphql_operation: r.graphql_operation,
                 form: r.form_data_fields,
             },
             auth: AuthSettings {
@@ -999,6 +1015,7 @@ impl From<Request> for SavedRequest {
             body: r.body.text,
             body_type: r.body.kind.into(),
             graphql_variables: r.body.graphql_variables,
+            graphql_operation: r.body.graphql_operation,
             auth_type: active.into(),
             bearer_token: bearer.token,
             basic_user: basic.user,
@@ -1078,6 +1095,8 @@ struct SavedRequestRef<'a> {
     body: &'a str,
     body_type: BodyType,
     graphql_variables: &'a str,
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    graphql_operation: &'a str,
     auth_type: AuthType,
     bearer_token: &'a str,
     basic_user: &'a str,
@@ -1213,6 +1232,7 @@ impl Serialize for Request {
             body: &body.text,
             body_type: body.kind.into(),
             graphql_variables: &body.graphql_variables,
+            graphql_operation: &body.graphql_operation,
             auth_type: auth.active.into(),
             bearer_token: &auth.bearer.token,
             basic_user: &auth.basic.user,
@@ -1508,6 +1528,7 @@ mod tests {
             kind: BodyKind::None,
             text: "{\"a\":1}".into(),
             graphql_variables: "{}".into(),
+            graphql_operation: "GetThing".into(),
             form: Vec::new(),
         };
         assert_eq!(body.effective(), Body::None, "text is present but not sent");
@@ -1518,7 +1539,8 @@ mod tests {
             body.effective(),
             Body::GraphQl {
                 query: "{\"a\":1}",
-                variables: "{}"
+                variables: "{}",
+                operation: "GetThing"
             }
         );
         body.kind = BodyKind::Form;

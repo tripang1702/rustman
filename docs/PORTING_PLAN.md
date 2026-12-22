@@ -924,6 +924,26 @@ scripts do not run for skipped requests.
 - UI: a side panel listing Query/Mutation fields with checkboxes that builds
   the query (Bruno's query builder). Medium-large UI work.
 
+**Status: done (Dec 2026).** `rustman_core::graphql` holds the fixed
+introspection query (`INTROSPECTION_QUERY`, limited to fields from the 2018
+spec so older servers still answer), the introspection response parser with
+clear HTTP/GraphQL error messages, the query-builder selection tree and
+document builder (`toggle_root_selection` checks ancestors, `build_query`
+falls back to `__typename` and caps recursion depth), and schema-aware field
+completion (`field_completions`, `apply_completion`). `graphql_operation` is
+an additive persisted field on `SavedRequest`, snapshots and tabs (omitted
+when blank, so old files and goldens stay unchanged); `graphql_body` emits
+`operationName` only for a non-blank name, and the HTTP transport, cURL
+export, code generators, HAR and OpenAPI export all carry it. The app's
+GraphQL body pane has the operation-name field, **Introspect**/**Refresh**
+against the request's URL with its headers, auth, collection settings,
+variables and proxy (generation-guarded with cancel on restart), a
+Query/Mutation schema explorer with checkboxes, expandable types and
+**Insert**/**Replace** builder actions, and a schema-aware completion popup
+opened by typing or Ctrl+Space/Alt+Space and driven with arrows, Tab/Enter and
+Escape. Schema, selections, expansion and completion are transient tab state
+and never persisted.
+
 **Sizing:** SSE small; GraphQL builder medium; gRPC large.
 
 ---
@@ -1324,7 +1344,7 @@ runtime, offline". Recommendations:
 | **VS Code extension** | Out of scope for this repo; could call `rustman-cli`. |
 | **Mock server** | Medium and useful once response examples (M8) exist: a tiny local HTTP server (a new `rustman-mock` crate using `hyper`/`axum` or a hand-rolled `tokio` listener) serving examples by method+path, with a request log. Optional milestone. |
 | **Dev Tools / Timeline** | The console already exists; a timeline of script-triggered HTTP calls implies scripted `fetch`, which the engine does not have. Defer. |
-| **GraphQL query builder** | Listed in M5; medium. |
+| **GraphQL query builder** | Landed in M5 (see §8.3). |
 | **PAC proxy** | Defer (needs a JS evaluator). |
 | **Secret managers** (Vault, AWS, Azure, GCP, 1Password) | Not planned: adds network dependencies and auth flows; secret variables and per-collection `.env` files cover M11 offline. |
 

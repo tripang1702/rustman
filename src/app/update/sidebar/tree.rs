@@ -397,7 +397,20 @@ fn drop_item(state: &mut AppState, dragged: &str, target: &DropTarget) {
     ) else {
         return;
     };
-    let outcome = workspace::apply_drop(&mut state.groups, &mut state.requests, dragged, &plan);
+    let outcome = workspace::apply_drop(
+        &mut state.collections,
+        &mut state.groups,
+        &mut state.requests,
+        dragged,
+        &plan,
+    );
+    if plan.reorders_collections {
+        if outcome.reordered_collections {
+            let ids = state.collections.iter().map(|c| c.id.clone()).collect();
+            state.write(vec![Change::ReorderCollections { ids }]);
+        }
+        return;
+    }
     let moved_requests = state.requests.values().flatten().filter(|r| outcome.requests.contains(&r.id));
     let mut changes: Vec<Change> = moved_requests.map(|r| Change::PutRequest(Box::new(r.clone()))).collect();
     changes.extend(state.groups.iter().filter(|g| outcome.groups.contains(&g.id)).map(|g| Change::PlaceGroup {

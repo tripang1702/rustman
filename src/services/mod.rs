@@ -3,6 +3,7 @@
 
 pub mod files;
 pub mod format;
+pub mod image;
 pub mod source;
 pub mod spreadsheet;
 

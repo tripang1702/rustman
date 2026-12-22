@@ -116,13 +116,15 @@ fn with_body(builder: RequestBuilder, body: ResolvedBody<'_>) -> Result<RequestB
         ResolvedBody::None => builder,
         ResolvedBody::Json(text) | ResolvedBody::Text(text) if text.is_empty() => builder,
         ResolvedBody::Json(text) | ResolvedBody::Text(text) => builder.body(text),
-        ResolvedBody::GraphQl { query, variables }
-            if query.trim().is_empty() && variables.trim().is_empty() =>
-        {
-            builder
-        }
-        ResolvedBody::GraphQl { query, variables } => {
-            builder.body(graphql_body(&query, &variables).map_err(SendError::GraphQl)?)
+        ResolvedBody::GraphQl {
+            query, variables, ..
+        } if query.trim().is_empty() && variables.trim().is_empty() => builder,
+        ResolvedBody::GraphQl {
+            query,
+            variables,
+            operation,
+        } => {
+            builder.body(graphql_body(&query, &variables, &operation).map_err(SendError::GraphQl)?)
         }
         ResolvedBody::Form(fields) => with_form(builder, fields)?,
     })

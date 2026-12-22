@@ -6,4 +6,5 @@ pub mod curl;
 pub mod docs;
 pub mod export;
 pub mod html;
+pub mod html_preview;
 pub mod import;

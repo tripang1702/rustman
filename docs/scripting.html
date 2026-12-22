@@ -345,7 +345,8 @@
       In a pre-request script, <code>body()</code> and <code>url()</code> return the text as written,
       so a <code>{{variable}}</code> in them is not filled in; use <code>interpolate(...)</code> to
       fill one in. For a GraphQL body, <code>body()</code> returns the JSON document that will be
-      sent (<code>{"query": ..., "variables": ...}</code>).
+      sent (<code>{"query": ..., "variables": ..., "operationName": ...}</code>; variables and
+      operationName are omitted when blank).
     </p>
     <p>
       <code>set_header</code>, <code>delete_header</code>, <code>set_body</code>, <code>set_url</code>

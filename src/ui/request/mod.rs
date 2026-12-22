@@ -2,6 +2,7 @@ pub mod auth;
 pub mod body;
 pub mod cell;
 pub mod completion;
+pub mod graphql;
 pub mod headers;
 pub mod params;
 pub mod scripts;

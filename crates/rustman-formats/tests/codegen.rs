@@ -245,6 +245,7 @@ fn every_generator_reports_invalid_graphql_variables() {
         body: ResolvedBody::GraphQl {
             query: "query { viewer { id } }".into(),
             variables: "not json".into(),
+            operation: String::new(),
         },
     };
     for &target in Target::ALL {

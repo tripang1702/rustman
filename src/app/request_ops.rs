@@ -54,6 +54,8 @@ fn fail_before_sending(state: &mut AppState, error: String) {
     tab.jobs.cancel(JobKind::Request);
     tab.sse.stop();
     tab.is_loading = false;
+    tab.reset_response_preview();
+    tab.viewer_processing = false;
     tab.response = Some(HttpResponse {
         error: Some(error),
         ..Default::default()
@@ -171,6 +173,8 @@ pub(crate) fn send_request(state: &mut AppState) -> Task<Message> {
     let tab = state.tabs.active_tab_mut();
     tab.is_loading = true;
     tab.response = None;
+    tab.reset_response_preview();
+    tab.viewer_processing = false;
     let (generation, cancel) = tab.jobs.start(JobKind::Request);
     tab.sse.begin(generation);
     let sse_slot: SseReceiverSlot = tab.sse.receiver_slot();
@@ -248,6 +252,84 @@ pub(crate) fn send_request(state: &mut AppState) -> Task<Message> {
             }),
             SendOutcome::Cancelled => Message::App(AppMsg::Noop),
         },
+    )
+}
+
+/// Sends the fixed GraphQL introspection query to the active request's URL,
+/// with its headers, auth, collection settings, variables and proxy. The
+/// result is transient schema state on the tab (see `AppMsg::GraphQlIntrospected`).
+pub(crate) fn introspect_graphql(state: &mut AppState) -> Task<Message> {
+    use rustman_core::domain::request::{BodyType, HttpMethod};
+    use rustman_core::graphql::INTROSPECTION_QUERY;
+    use rustman_core::run::HttpTransport as _;
+
+    let tab = state.tabs.active_tab();
+    let tab_id = tab.id.clone();
+    let mut model = tab.to_request();
+    if model.url.trim().is_empty() {
+        let tab = state.tabs.active_tab_mut();
+        tab.jobs.cancel(JobKind::Introspection);
+        tab.graphql
+            .fail_introspection("Enter a GraphQL endpoint URL before introspecting.".to_owned());
+        return Task::none();
+    }
+    if let Some(settings) = state
+        .collections
+        .iter()
+        .find(|c| c.id == model.collection_id.as_str())
+        .map(|c| c.settings_or_default())
+    {
+        apply_collection_request(&mut model, &settings, &state.groups);
+    }
+    let proxy = state.proxy_for_collection(Some(model.collection_id.as_str()));
+    let client = match state.http_for(&proxy) {
+        Ok(client) => client,
+        Err(error) => {
+            let tab = state.tabs.active_tab_mut();
+            tab.jobs.cancel(JobKind::Introspection);
+            tab.graphql
+                .fail_introspection(format!("Couldn't set up the HTTP client: {error}"));
+            return Task::none();
+        }
+    };
+    let active_env = state.active_env().cloned();
+    let scope = state.scope_for(&model, active_env.as_ref());
+    let mut options = options_for(state.request_timeout(), &model);
+    options.proxy = proxy;
+    let transport = ReqwestTransport::with_token_cache(client, state.token_cache.clone());
+
+    let tab = state.tabs.active_tab_mut();
+    tab.graphql.begin_introspection();
+    let (generation, cancel) = tab.jobs.start(JobKind::Introspection);
+    Task::perform(
+        async move {
+            let mut probe = model;
+            probe.method = HttpMethod::Post;
+            probe.body.kind = BodyType::GraphQL.into();
+            probe.body.text = INTROSPECTION_QUERY.to_owned();
+            probe.body.graphql_variables.clear();
+            probe.body.graphql_operation.clear();
+            let result = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return AppMsg::Noop,
+                result = async {
+                    let resolved = probe.resolve_in(&scope);
+                    match transport.send(resolved, &options).await {
+                        Ok(response) => rustman_core::graphql::parse_introspection_response(
+                            response.status,
+                            &String::from_utf8_lossy(&response.body),
+                        ),
+                        Err(error) => Err(format!("GraphQL introspection failed: {error}")),
+                    }
+                } => result,
+            };
+            AppMsg::GraphQlIntrospected {
+                generation,
+                tab_id,
+                result,
+            }
+        },
+        Message::App,
     )
 }
 
@@ -1178,5 +1260,224 @@ mod tests {
         let stored = storage::get_requests(&state.db(), "api").unwrap();
         assert_eq!(stored[0].description, "Lists every pet");
         assert_eq!(stored[0].examples.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod graphql_tests {
+    use super::*;
+    use crate::domain::collection::{Collection, CollectionSettings};
+    use crate::domain::environment::{AppEnvironment, EnvVariable};
+    use crate::domain::request::{AuthType, BodyType, HttpMethod, KeyValue};
+    use crate::jobs::JobKind;
+    use crate::message::{AppMsg, Message, RequestMsg};
+    use crate::state::tabs::make_code_editor;
+    use crate::test_support::{TempDir, graphql_schema, graphql_schema_json, serve_once};
+    use rustman_core::graphql::INTROSPECTION_QUERY;
+
+    fn http_json(body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .into_bytes()
+    }
+
+    fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+        head.lines().skip(1).find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.trim()
+                .eq_ignore_ascii_case(name)
+                .then(|| value.trim())
+        })
+    }
+
+    #[test]
+    fn introspection_sends_the_fixed_query_with_the_request_context() {
+        let dir = TempDir::new("graphql-introspect");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let (url, server) = serve_once(http_json(&graphql_schema_json()));
+        let mut collection = Collection::new("API".into());
+        collection.id = "api".into();
+        collection.settings = Some(Box::new(CollectionSettings {
+            headers: vec![KeyValue {
+                id: "collection-header".into(),
+                key: "X-Collection".into(),
+                value: "yes".into(),
+                enabled: true,
+            }],
+            ..CollectionSettings::default()
+        }));
+        state.collections.push(collection);
+        state.environments = vec![AppEnvironment {
+            id: "env".into(),
+            name: "Local".into(),
+            variables: vec![EnvVariable::new("endpoint".into(), url)],
+            is_active: true,
+            color: None,
+            parent_id: None,
+        }];
+        let tab = state.tabs.active_tab_mut();
+        tab.saved_as = Some(("api".into(), "req".into()));
+        tab.url = "{{endpoint}}".into();
+        // What the regular Send would use must not leak into introspection.
+        tab.method = HttpMethod::Get;
+        tab.body_type = BodyType::Json;
+        tab.reset_body_editor("{\"not\":\"the introspection body\"}");
+        tab.graphql_variables_editor = make_code_editor("not json", "json");
+        tab.graphql_operation = "Old".into();
+        tab.headers = vec![KeyValue {
+            id: "trace".into(),
+            key: "X-Trace".into(),
+            value: "{{trace}}".into(),
+            enabled: true,
+        }];
+        tab.request_vars = vec![EnvVariable::new("trace".into(), "abc".into())];
+        tab.auth_type = AuthType::Bearer;
+        tab.bearer_token = "secret-token".into();
+
+        let task =
+            crate::app::update::update(&mut state, Message::Request(RequestMsg::GraphQlIntrospect));
+        crate::app::settle(&mut state, task);
+
+        let wire = server.join().expect("server thread");
+        let (head, body) = wire.split_once("\r\n\r\n").expect("complete request");
+        assert!(head.starts_with("POST / HTTP/1.1"), "{head}");
+        assert_eq!(header(head, "content-type"), Some("application/json"));
+        assert_eq!(header(head, "authorization"), Some("Bearer secret-token"));
+        assert_eq!(header(head, "x-collection"), Some("yes"));
+        assert_eq!(header(head, "x-trace"), Some("abc"));
+        let sent: serde_json::Value = serde_json::from_str(body).expect("JSON body");
+        assert_eq!(sent["query"], INTROSPECTION_QUERY);
+        assert!(sent.get("variables").is_none());
+        assert!(sent.get("operationName").is_none());
+
+        let tab = state.tabs.active_tab();
+        let schema = tab.graphql.schema.as_ref().expect("schema parsed");
+        let query_fields: Vec<&str> = schema
+            .query_fields()
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect();
+        assert_eq!(query_fields, ["user", "health"]);
+        assert!(!tab.graphql.loading);
+        assert_eq!(tab.graphql.error, None);
+        assert!(!tab.modified, "introspection does not edit the request");
+        assert!(
+            !state.session_dirty,
+            "introspection and its result are transient"
+        );
+    }
+
+    #[test]
+    fn a_failed_refresh_keeps_the_previous_schema_and_shows_the_error() {
+        let dir = TempDir::new("graphql-introspect-error");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        state.tabs.active_tab_mut().graphql.set_schema(graphql_schema());
+        let error_body = r#"{"errors":[{"message":"Introspection is disabled"}]}"#;
+        let (url, server) = serve_once(http_json(error_body));
+        state.tabs.active_tab_mut().url = url;
+
+        let task = introspect_graphql(&mut state);
+        assert!(
+            state.tabs.active_tab().graphql.loading,
+            "loading shows while the request runs"
+        );
+        crate::app::settle(&mut state, task);
+        server.join().expect("server thread");
+
+        let tab = state.tabs.active_tab();
+        assert!(!tab.graphql.loading);
+        assert_eq!(
+            tab.graphql.error.as_deref(),
+            Some("GraphQL errors: Introspection is disabled")
+        );
+        assert!(tab.graphql.schema.is_some(), "the old schema stays usable");
+    }
+
+    #[test]
+    fn introspecting_without_a_url_reports_it_without_sending() {
+        let dir = TempDir::new("graphql-no-url");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let tab_id = state.tabs.active_tab().id.clone();
+        let (stale, token) = state
+            .tabs
+            .active_tab_mut()
+            .jobs
+            .start(JobKind::Introspection);
+        state.tabs.active_tab_mut().url.clear();
+
+        let task = introspect_graphql(&mut state);
+        assert!(iced_runtime::task::into_stream(task).is_none());
+        assert!(
+            token.is_cancelled(),
+            "an early error still cancels the introspection in flight"
+        );
+        let tab = state.tabs.active_tab();
+        assert!(!tab.graphql.loading);
+        assert!(
+            tab.graphql
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("Enter a GraphQL endpoint URL")),
+            "{:?}",
+            tab.graphql.error
+        );
+
+        let stale_result = Message::App(AppMsg::GraphQlIntrospected {
+            generation: stale,
+            tab_id,
+            result: Ok(graphql_schema()),
+        });
+        let _ = crate::app::update::update(&mut state, stale_result);
+        assert!(
+            state.tabs.active_tab().graphql.schema.is_none(),
+            "the cancelled introspection's late result is dropped"
+        );
+    }
+
+    #[test]
+    fn a_restarted_introspection_supersedes_the_previous_result() {
+        let dir = TempDir::new("graphql-introspection-stale");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let tab_id = state.tabs.active_tab().id.clone();
+        state.tabs.active_tab_mut().url = "http://127.0.0.1:9/graphql".into();
+        let (stale, token) = state
+            .tabs
+            .active_tab_mut()
+            .jobs
+            .start(JobKind::Introspection);
+
+        let task = introspect_graphql(&mut state);
+        assert!(token.is_cancelled(), "a new introspection cancels the in-flight one");
+        drop(task);
+        let (current, _) = state
+            .tabs
+            .active_tab_mut()
+            .jobs
+            .start(JobKind::Introspection);
+
+        let stale_result = Message::App(AppMsg::GraphQlIntrospected {
+            generation: stale,
+            tab_id: tab_id.clone(),
+            result: Ok(graphql_schema()),
+        });
+        let _ = crate::app::update::update(&mut state, stale_result);
+        assert!(
+            state.tabs.active_tab().graphql.schema.is_none(),
+            "the superseded result is dropped"
+        );
+
+        let current_result = Message::App(AppMsg::GraphQlIntrospected {
+            generation: current,
+            tab_id,
+            result: Err("socket hang up".into()),
+        });
+        let _ = crate::app::update::update(&mut state, current_result);
+        let tab = state.tabs.active_tab();
+        assert!(!tab.graphql.loading);
+        assert_eq!(tab.graphql.error.as_deref(), Some("socket hang up"));
+        assert!(tab.graphql.schema.is_none());
     }
 }

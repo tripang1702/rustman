@@ -125,6 +125,7 @@ pub fn full_tab() -> TabSnapshot {
         body_type: r.body_type,
         body: r.body,
         graphql_variables: r.graphql_variables,
+        graphql_operation: r.graphql_operation,
         form_fields: r.form_data_fields,
         auth_type: r.auth_type,
         bearer_token: r.bearer_token,
@@ -200,6 +201,7 @@ pub fn scratch_tab() -> TabSnapshot {
         body_type: BodyType::Text,
         body: "draft".into(),
         graphql_variables: String::new(),
+        graphql_operation: String::new(),
         form_fields: Vec::new(),
         auth_type: AuthType::None,
         bearer_token: String::new(),
@@ -310,4 +312,75 @@ pub fn git_repos() -> Vec<GitRepo> {
             collection_ids: vec!["col-auth".into(), "col-billing".into()],
         },
     ]
+}
+
+// ── GraphQL ───────────────────────────────────────────────────────────────────
+
+/// The server response body an introspection request gets in GraphQL tests:
+/// `Query.user: User`, `Query.health: String`, `Mutation.deleteUser:
+/// Boolean` and `User` with `id`, `name` and recursive `friends: [User!]`.
+pub fn graphql_schema_json() -> String {
+    fn named(kind: &str, name: &str) -> Value {
+        serde_json::json!({"kind": kind, "name": name, "ofType": null})
+    }
+    fn list(inner: Value) -> Value {
+        serde_json::json!({"kind": "LIST", "name": null, "ofType": inner})
+    }
+    fn non_null(inner: Value) -> Value {
+        serde_json::json!({"kind": "NON_NULL", "name": null, "ofType": inner})
+    }
+    let schema = serde_json::json!({
+        "queryType": {"name": "Query"},
+        "mutationType": {"name": "Mutation"},
+        "types": [
+            {
+                "kind": "OBJECT",
+                "name": "Query",
+                "fields": [
+                    {
+                        "name": "user",
+                        "description": "Look up a user",
+                        "args": [{
+                            "name": "id",
+                            "type": non_null(named("SCALAR", "ID")),
+                            "defaultValue": null
+                        }],
+                        "type": named("OBJECT", "User")
+                    },
+                    {"name": "health", "type": named("SCALAR", "String")}
+                ]
+            },
+            {
+                "kind": "OBJECT",
+                "name": "Mutation",
+                "fields": [{
+                    "name": "deleteUser",
+                    "type": named("SCALAR", "Boolean")
+                }]
+            },
+            {
+                "kind": "OBJECT",
+                "name": "User",
+                "fields": [
+                    {"name": "id", "type": non_null(named("SCALAR", "ID"))},
+                    {
+                        "name": "name",
+                        "description": "Display name",
+                        "type": named("SCALAR", "String")
+                    },
+                    {
+                        "name": "friends",
+                        "type": list(non_null(named("OBJECT", "User")))
+                    }
+                ]
+            }
+        ]
+    });
+    serde_json::json!({"data": {"__schema": schema}}).to_string()
+}
+
+/// The parsed schema from [`graphql_schema_json`].
+pub fn graphql_schema() -> rustman_core::graphql::GraphQlSchema {
+    rustman_core::graphql::parse_introspection_response(200, &graphql_schema_json())
+        .expect("the test GraphQL schema parses")
 }

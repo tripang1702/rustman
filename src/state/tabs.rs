@@ -167,14 +167,16 @@ impl WsFeed {
 }
 
 /// A rich preview for a binary response body, populated asynchronously once
-/// the response arrives (see `AppMsg::SpreadsheetPreviewReady`). `None` means
-/// either the response isn't binary, the binary type has no richer preview,
-/// or the preview hasn't finished parsing yet.
+/// the response arrives (see `AppMsg::SpreadsheetPreviewReady` and
+/// `AppMsg::ImagePreviewReady`). `None` means either the response isn't
+/// binary, the binary type has no richer preview, or the preview hasn't
+/// finished parsing yet.
 #[derive(Default)]
 pub enum ResponsePreview {
     #[default]
     None,
     Spreadsheet(Result<crate::services::spreadsheet::ParsedSheet, String>),
+    Image(Result<crate::services::image::DecodedImage, String>),
 }
 
 /// One `test(name, condition)` call's outcome from a test script run.
@@ -229,6 +231,10 @@ pub struct RequestTabState {
     /// GraphQL variables pane. Holds JSON text; only sent when `body_type` is
     /// `GraphQL` (the query lives in `body_editor`).
     pub graphql_variables_editor: CodeEditor,
+    /// GraphQL operation to run when the query defines more than one.
+    pub graphql_operation: String,
+    /// Transient GraphQL schema explorer, query builder and completion state.
+    pub graphql: crate::state::graphql::GraphQlState,
     pub form_fields: Vec<FormField>,
     /// Expanded editors for big form values, by field id. A value too big for
     /// an inline cell gets a preview row; expanding opens one bounded page in
@@ -315,9 +321,12 @@ pub struct RequestTabState {
     /// Byte offsets where each viewer page starts (first is always 0).
     /// More than one entry means the body is paged.
     pub viewer_page_starts: Vec<usize>,
-    /// Readable-text rendering of an HTML body (`None` for non-HTML).
+    /// Rendered blocks of an HTML body (`None` for non-HTML).
     /// Set alongside the viewer content; cleared on every new response.
-    pub html_fallback_text: Option<String>,
+    pub html_preview: Option<crate::services::format::HtmlDocument>,
+    /// Whether an HTML response body is shown as its rendered preview or raw
+    /// source. Transient viewer UI; reset when a new response arrives.
+    pub html_view: crate::message::HtmlViewMode,
     /// Currently shown page into `viewer_page_starts`.
     pub viewer_page: usize,
     /// Find bar over the whole of `viewer_full` (not just the shown page).
@@ -412,6 +421,7 @@ pub enum EditKind {
     FormValue(String),
     /// The body or GraphQL variables editor, which keep their own history.
     Body,
+    GraphQlOperation,
     Timeout,
     MaxRedirects,
     Tags,
@@ -487,6 +497,7 @@ pub struct EditSnapshot {
     aws_service: String,
     aws_profile_name: String,
     body_type: BodyType,
+    graphql_operation: String,
     form_fields: Option<Vec<FormField>>,
     body: Option<Box<BodySnapshot>>,
     timeout_ms: Option<u64>,
@@ -546,6 +557,7 @@ impl EditSnapshot {
             &self.oauth2_token_id,
             &self.oauth2_token_prefix,
             &self.oauth2_token_param,
+            &self.graphql_operation,
             &self.oauth2_access_token,
             &self.oauth2_refresh_token,
             &self.aws_access_key_id,
@@ -628,6 +640,7 @@ impl RequestTabState {
                 kind: self.body_type.clone().into(),
                 text: self.body_editor.content(),
                 graphql_variables: self.graphql_variables_editor.content(),
+                graphql_operation: self.graphql_operation.clone(),
                 form: self.form_fields.clone(),
             },
             auth: AuthSettings {
@@ -778,6 +791,8 @@ impl RequestTabState {
             body_editor: make_code_editor(text.body, text.body_syntax),
             body_json_error: None,
             graphql_variables_editor: make_code_editor(text.graphql_variables, "json"),
+            graphql_operation: text.graphql_operation.to_owned(),
+            graphql: crate::state::graphql::GraphQlState::default(),
             form_fields: Vec::new(),
             form_viewers: std::collections::HashMap::new(),
             auth_type: AuthType::None,
@@ -846,7 +861,8 @@ impl RequestTabState {
             response_truncated_bytes: None,
             viewer_full: String::new(),
             viewer_page_starts: Vec::new(),
-            html_fallback_text: None,
+            html_preview: None,
+            html_view: crate::message::HtmlViewMode::default(),
             viewer_page: 0,
             viewer_search: crate::services::format::BodySearch::default(),
             viewer_full_is_json: false,
@@ -941,6 +957,7 @@ impl RequestTabState {
             aws_service: self.aws_service.clone(),
             aws_profile_name: self.aws_profile_name.clone(),
             body_type: self.body_type.clone(),
+            graphql_operation: self.graphql_operation.clone(),
             form_fields: (keeps != Keeps::Fields).then(|| self.form_fields.clone()),
             body: (keeps == Keeps::Body).then(|| {
                 Box::new(BodySnapshot {
@@ -1047,6 +1064,7 @@ impl RequestTabState {
             aws_service: replace(&mut self.aws_service, s.aws_service),
             aws_profile_name: replace(&mut self.aws_profile_name, s.aws_profile_name),
             body_type,
+            graphql_operation: replace(&mut self.graphql_operation, s.graphql_operation),
             form_fields,
             body,
             timeout_ms: replace(&mut self.timeout_ms, s.timeout_ms),
@@ -1149,14 +1167,22 @@ impl RequestTabState {
         self.console_editor = text_editor::Content::with_text(&super::console::shown_text(&self.script_logs));
     }
 
+    /// Clears the rich preview and HTML mode derived from the previous
+    /// response. Called whenever a tab gets a different response, so a new
+    /// body never renders with the old one's preview or view mode.
+    pub fn reset_response_preview(&mut self) {
+        self.response_preview = ResponsePreview::None;
+        self.html_preview = None;
+        self.html_view = crate::message::HtmlViewMode::default();
+    }
+
     /// Show the headers of an SSE response; its body will arrive as events
     /// appended through [`Self::append_sse_text`].
     pub fn start_sse_response(&mut self, resp: HttpResponse, timeout_ms: u64) {
         self.set_response(resp, timeout_ms);
         self.set_viewer_content(String::new(), false);
-        self.html_fallback_text = None;
+        self.reset_response_preview();
         self.viewer_processing = false;
-        self.response_preview = ResponsePreview::None;
     }
 
     /// Append streamed SSE text to the response body and the viewer without
@@ -1349,7 +1375,40 @@ impl RequestTabState {
         let mut ed = make_code_editor(text, syntax);
         ed.set_indent_style(indent);
         self.body_editor = ed;
+        self.graphql.dismiss_completion();
         self.refresh_body_json_error();
+    }
+
+    /// Refresh the schema-aware completion popup at the query editor's
+    /// current cursor. `include_empty_prefix` is set for an explicit
+    /// completion request; typing only opens it once a name prefix exists.
+    pub fn update_graphql_completion(&mut self, include_empty_prefix: bool) {
+        self.graphql.completion = None;
+        if self.body_type != BodyType::GraphQL {
+            return;
+        }
+        let Some(schema) = self.graphql.schema.as_ref() else {
+            return;
+        };
+        let (line, col) = self.body_editor.cursor_position();
+        let query = self.body_editor.content();
+        let Some(completion) = rustman_core::graphql::field_completions(schema, &query, line, col)
+        else {
+            return;
+        };
+        if completion.candidates.is_empty()
+            || (!include_empty_prefix && completion.prefix.is_empty())
+        {
+            return;
+        }
+        self.graphql.completion = Some(crate::state::graphql::GraphQlCompletion {
+            line,
+            col,
+            prefix: completion.prefix,
+            replace_chars: completion.replace_chars,
+            candidates: completion.candidates,
+            selected: 0,
+        });
     }
 
     /// Re-check the JSON body after its text or type changed, keeping
@@ -1367,6 +1426,7 @@ impl RequestTabState {
     /// [`BODY_PASTE_LIMIT`] by rebuilding the editor behind an undo
     /// checkpoint, as an import does.
     pub fn replace_body_text(&mut self, text: String) -> iced::Task<iced_code_editor::Message> {
+        self.graphql.dismiss_completion();
         if text.is_empty() {
             self.reset_body_editor(&text);
             return iced::Task::none();
@@ -1493,6 +1553,7 @@ impl RequestTabState {
                 body: &req.body,
                 body_syntax: body_syntax_for(&req.body_type, &req.body),
                 graphql_variables: &req.graphql_variables,
+                graphql_operation: &req.graphql_operation,
                 pre_request_script: &req.pre_request_script,
                 post_response_script: &req.post_response_script,
                 test_script: &req.test_script,
@@ -1544,7 +1605,8 @@ impl RequestTabState {
         self.response_truncated_bytes = old.response_truncated_bytes;
         self.viewer_full = old.viewer_full;
         self.viewer_page_starts = old.viewer_page_starts;
-        self.html_fallback_text = old.html_fallback_text;
+        self.html_preview = old.html_preview;
+        self.html_view = old.html_view;
         self.viewer_page = old.viewer_page;
         self.viewer_search = old.viewer_search;
         self.viewer_full_is_json = old.viewer_full_is_json;
@@ -1558,6 +1620,7 @@ impl RequestTabState {
         self.sse = old.sse;
         self.jobs = old.jobs;
         self.jobs.cancel(JobKind::Format);
+        self.graphql = old.graphql;
         self.show_basic_pass = old.show_basic_pass;
     }
 
@@ -1637,6 +1700,7 @@ impl RequestTabState {
                 body: &snap.body,
                 body_syntax,
                 graphql_variables: &snap.graphql_variables,
+                graphql_operation: &snap.graphql_operation,
                 pre_request_script: &snap.pre_request_script,
                 post_response_script: &snap.post_response_script,
                 test_script: &snap.test_script,
@@ -1653,6 +1717,7 @@ struct EditorText<'a> {
     body: &'a str,
     body_syntax: &'a str,
     graphql_variables: &'a str,
+    graphql_operation: &'a str,
     pre_request_script: &'a str,
     post_response_script: &'a str,
     test_script: &'a str,
@@ -1664,6 +1729,7 @@ impl EditorText<'static> {
         body: "",
         body_syntax: "json",
         graphql_variables: "",
+        graphql_operation: "",
         pre_request_script: "",
         post_response_script: "",
         test_script: "",
@@ -2104,6 +2170,8 @@ pub struct TabSnapshot {
     pub body: String,
     #[serde(default)]
     pub graphql_variables: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub graphql_operation: String,
     pub form_fields: Vec<FormField>,
     pub auth_type: AuthType,
     pub bearer_token: String,
@@ -2245,6 +2313,7 @@ impl From<&RequestTabState> for TabSnapshot {
             body_type: t.body_type.clone(),
             body: t.body_editor.content(),
             graphql_variables: t.graphql_variables_editor.content(),
+            graphql_operation: t.graphql_operation.clone(),
             form_fields: t.form_fields.clone(),
             auth_type: t.auth_type.clone(),
             bearer_token: t.bearer_token.clone(),

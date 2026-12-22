@@ -80,6 +80,7 @@ fn apply(conn: &Connection, change: &Change) -> Result<(), DbError> {
         }
         Change::SetCollectionTags { id, tags } => collections::set_tags(conn, id, tags),
         Change::RenameCollection { id, name } => collections::rename(conn, id, name),
+        Change::ReorderCollections { ids } => collections::reorder(conn, ids),
         Change::DeleteCollection { id } => collections::delete(conn, id),
         Change::AddGroup(group) => groups::insert(conn, group),
         Change::SetGroupVariables { id, variables } => groups::set_variables(conn, id, variables),

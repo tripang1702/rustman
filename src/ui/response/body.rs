@@ -1,18 +1,25 @@
 use std::fmt::Write as _;
 
 use iced::{
-    Alignment, Background, Border, Element, Length,
-    widget::{Space, button, column, container, row, text, text_input},
+    Alignment, Background, Border, ContentFit, Element, Length,
+    widget::{
+        Space, button, column, container, image as image_widget, rich_text, row, span as rich_span,
+        text, text_input,
+    },
 };
 
 use crate::{
-    domain::response::HttpResponse,
-    message::{Message, ResponseMsg},
+    domain::response::{BinaryPreviewKind, HttpResponse},
+    message::{HtmlViewMode, Message, ResponseMsg},
+    services::format::{HtmlAlign, HtmlBlock, HtmlDocument, HtmlListMarker, HtmlSpan},
     services::spreadsheet::ParsedSheet,
     state::tabs::{RequestTabState, ResponsePreview},
     ui::{
         icons,
-        theme::{MONO, Palette, SPACE_LG, SPACE_XS, TEXT_CAPTION, TEXT_LG, TEXT_SM},
+        theme::{
+            MONO, Palette, SPACE_LG, SPACE_XS, TEXT_CAPTION, TEXT_LG, TEXT_MD, TEXT_SM, UI_FONT,
+            UI_FONT_MEDIUM,
+        },
     },
 };
 
@@ -35,19 +42,392 @@ pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
         return match &tab.response_preview {
             ResponsePreview::Spreadsheet(Ok(sheet)) => spreadsheet_view(sheet),
             ResponsePreview::Spreadsheet(Err(err)) => binary_view_with_note(resp, err),
-            ResponsePreview::None => binary_view(resp),
+            ResponsePreview::Image(Ok(image)) => image_view(resp, image),
+            ResponsePreview::Image(Err(err)) => binary_view_with_note(resp, err),
+            ResponsePreview::None => {
+                if tab.viewer_processing
+                    && matches!(resp.binary_preview_kind(), BinaryPreviewKind::Image)
+                {
+                    binary_view_with_note(resp, "Rendering image preview…")
+                } else {
+                    binary_view(resp)
+                }
+            }
         };
     }
 
-    // HTML has no rendered preview: show the readable-text conversion, with
-    // the raw source still available via Save or Copy.
-    if resp.is_html()
-        && let Some(rendered) = tab.html_fallback_text.as_deref()
-    {
-        return simple_html_view(rendered, !resp.body_stored);
+    if resp.is_html() {
+        return html_body(tab, resp);
     }
 
     text_body(tab, resp)
+}
+
+/// An HTML response body: a preview/raw mode toggle above either the
+/// natively rendered preview or the raw source in the response viewer.
+fn html_body<'a>(tab: &'a RequestTabState, resp: &'a HttpResponse) -> Element<'a, Message> {
+    let toolbar = html_toolbar(tab.html_view, !resp.body_stored);
+    let content: Element<'a, Message> = match tab.html_view {
+        HtmlViewMode::Preview => {
+            if tab.viewer_processing {
+                container(text("Parsing…").size(TEXT_SM).color(Palette::text_subtle()))
+                    .padding([8, 12])
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            } else if let Some(doc) = tab.html_preview.as_ref() {
+                html_preview_view(doc, tab)
+            } else {
+                Space::new().into()
+            }
+        }
+        HtmlViewMode::Raw => text_body(tab, resp),
+    };
+    column![toolbar, content].height(Length::Fill).into()
+}
+
+fn html_toolbar<'a>(mode: HtmlViewMode, full_body: bool) -> Element<'a, Message> {
+    let (open_action, save_action): (Element<'a, Message>, Element<'a, Message>) = if full_body {
+        (open_in_browser_button(), save_text_button())
+    } else {
+        (Space::new().width(0).into(), Space::new().width(0).into())
+    };
+    container(
+        row![
+            html_view_toggle(mode),
+            Space::new().width(Length::Fill),
+            open_action,
+            save_action,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([8, 12])
+    .width(Length::Fill)
+    .into()
+}
+
+fn html_view_toggle(current: HtmlViewMode) -> Element<'static, Message> {
+    let option = |label: &'static str, mode: HtmlViewMode| {
+        let active = current == mode;
+        button(
+            text(label)
+                .size(TEXT_SM)
+                .font(if active { UI_FONT_MEDIUM } else { UI_FONT }),
+        )
+        .on_press(Message::Response(ResponseMsg::HtmlViewModeSelected(mode)))
+        .padding([4, 10])
+        .style(move |_t, status| {
+            let hovered = matches!(status, iced::widget::button::Status::Hovered);
+            iced::widget::button::Style {
+                background: if active {
+                    Some(Background::Color(Palette::accent_soft()))
+                } else if hovered {
+                    Some(Background::Color(Palette::hover()))
+                } else {
+                    None
+                },
+                text_color: if active {
+                    Palette::accent()
+                } else {
+                    Palette::text_muted()
+                },
+                border: Border {
+                    radius: 6.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        })
+    };
+    container(row![
+        option("Preview", HtmlViewMode::Preview),
+        option("Raw", HtmlViewMode::Raw),
+    ])
+    .padding(2)
+    .style(|_t| iced::widget::container::Style {
+        background: Some(Background::Color(Palette::surface_high())),
+        border: Border {
+            color: Palette::border_subtle(),
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+fn html_preview_view<'a>(doc: &'a HtmlDocument, tab: &'a RequestTabState) -> Element<'a, Message> {
+    let base_url = tab
+        .sent
+        .as_ref()
+        .and_then(|sent| sent.request_line.split_whitespace().nth(1));
+    let mut blocks = column![].width(Length::Fill);
+    for block in &doc.blocks {
+        blocks = blocks.push(html_block_view(block, base_url));
+    }
+    let t = Palette::tokens();
+    container(
+        crate::ui::components::scroll::vertical(
+            t,
+            container(blocks).padding([10, 14]).width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
+fn html_block_view<'a>(block: &'a HtmlBlock, base_url: Option<&'a str>) -> Element<'a, Message> {
+    match block {
+        HtmlBlock::Heading { level, align, spans } => {
+            let size = match level {
+                1 => 24.0,
+                2 => 20.0,
+                3 => 17.0,
+                4 => TEXT_LG,
+                _ => TEXT_MD,
+            };
+            container(html_rich_text(spans, base_url, size, true, *align))
+                .padding([8, 0])
+                .width(Length::Fill)
+                .into()
+        }
+        HtmlBlock::Paragraph { align, spans } => {
+            container(html_rich_text(spans, base_url, TEXT_MD, false, *align))
+                .padding([2, 0])
+                .width(Length::Fill)
+                .into()
+        }
+        HtmlBlock::ListItem {
+            marker,
+            depth,
+            align,
+            spans,
+        } => {
+            let (marker, marker_width) = match marker {
+                HtmlListMarker::Bullet => ("•".to_owned(), 12.0),
+                HtmlListMarker::Ordered(number) => (format!("{number}."), 24.0),
+            };
+            let line = row![
+                Space::new().width(4.0 + *depth as f32 * 16.0),
+                container(text(marker).size(TEXT_MD).color(Palette::text_muted()))
+                    .width(Length::Fixed(marker_width)),
+                html_rich_text(spans, base_url, TEXT_MD, false, *align),
+            ]
+            .spacing(2);
+            container(line)
+                .padding([2, 0])
+                .width(Length::Fill)
+                .into()
+        }
+        HtmlBlock::Quote { align, spans } => container(html_rich_text_colored(
+            spans,
+            base_url,
+            TEXT_MD,
+            false,
+            *align,
+            Palette::text_muted(),
+        ))
+        .padding([6, 10])
+        .width(Length::Fill)
+        .style(|_t| iced::widget::container::Style {
+            background: Some(Background::Color(Palette::surface_high())),
+            border: Border {
+                color: Palette::border_subtle(),
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            ..Default::default()
+        })
+        .into(),
+        HtmlBlock::Code { text: code } => {
+            let t = Palette::tokens();
+            let code = text(code.as_str())
+                .font(MONO)
+                .size(TEXT_SM)
+                .color(Palette::text());
+            container(
+                crate::ui::components::scroll::both(
+                    t,
+                    container(code).padding([8, 10]),
+                )
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([2, 0])
+            .style(|_t| iced::widget::container::Style {
+                background: Some(Background::Color(Palette::surface_high())),
+                border: Border {
+                    color: Palette::border_subtle(),
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            })
+            .into()
+        }
+        HtmlBlock::TableRow { header, cells } => {
+            let mut line = iced::widget::Row::new().spacing(8).width(Length::Fill);
+            for cell in cells {
+                line = line.push(
+                    container(html_rich_text(
+                        cell,
+                        base_url,
+                        TEXT_SM,
+                        *header,
+                        HtmlAlign::Left,
+                    ))
+                    .width(Length::Fill),
+                );
+            }
+            let row = container(line).padding([6, 8]).width(Length::Fill);
+            if *header {
+                row.style(|_t| iced::widget::container::Style {
+                    background: Some(Background::Color(Palette::surface_high())),
+                    border: Border {
+                        radius: 4.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .into()
+            } else {
+                row.into()
+            }
+        }
+        HtmlBlock::Rule => container(
+            container(Space::new().width(Length::Fill).height(1))
+                .width(Length::Fill)
+                .style(|_t| iced::widget::container::Style {
+                    background: Some(Background::Color(Palette::border_subtle())),
+                    ..Default::default()
+                }),
+        )
+        .padding([8, 0])
+        .width(Length::Fill)
+        .into(),
+        HtmlBlock::Note(note) => {
+            container(text(note).size(TEXT_CAPTION).color(Palette::text_subtle()))
+                .padding([6, 0])
+                .width(Length::Fill)
+                .into()
+        }
+    }
+}
+
+fn html_rich_text<'a>(
+    spans: &'a [HtmlSpan],
+    base_url: Option<&'a str>,
+    size: f32,
+    base_bold: bool,
+    align: HtmlAlign,
+) -> Element<'a, Message> {
+    html_rich_text_colored(spans, base_url, size, base_bold, align, Palette::text())
+}
+
+fn html_rich_text_colored<'a>(
+    spans: &'a [HtmlSpan],
+    base_url: Option<&'a str>,
+    size: f32,
+    base_bold: bool,
+    align: HtmlAlign,
+    color: iced::Color,
+) -> Element<'a, Message> {
+    let spans: Vec<iced::widget::text::Span<'a, String, iced::Font>> = spans
+        .iter()
+        .map(|span| {
+            let mut font = if span.code { MONO } else { UI_FONT };
+            if span.bold || base_bold {
+                font.weight = iced::font::Weight::Bold;
+            }
+            if span.italic {
+                font.style = iced::font::Style::Italic;
+            }
+            let mut out = rich_span::<String, iced::Font>(span.text.as_str())
+                .font(font)
+                .size(size);
+            if span.underline {
+                out = out.underline(true);
+            }
+            if span.strikethrough {
+                out = out.strikethrough(true);
+            }
+            if let Some(href) = span.link.as_deref()
+                && let Some(url) = resolve_preview_link(href, base_url)
+            {
+                out = out.link(url).color(Palette::accent()).underline(true);
+            }
+            out
+        })
+        .collect();
+    rich_text(spans)
+        .size(size)
+        .line_height(crate::ui::theme::line(size + 6.0))
+        .width(Length::Fill)
+        .align_x(html_alignment(align))
+        .color(color)
+        .on_link_click(|url| Message::App(crate::message::AppMsg::OpenUrl(url)))
+        .into()
+}
+
+fn html_alignment(align: HtmlAlign) -> iced::alignment::Horizontal {
+    match align {
+        HtmlAlign::Left => iced::alignment::Horizontal::Left,
+        HtmlAlign::Center => iced::alignment::Horizontal::Center,
+        HtmlAlign::Right => iced::alignment::Horizontal::Right,
+    }
+}
+
+fn resolve_preview_link(href: &str, base: Option<&str>) -> Option<String> {
+    let href = href.trim();
+    if href.is_empty() || href.starts_with('#') {
+        return None;
+    }
+    let lower = href.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Some(href.to_owned());
+    }
+    if lower.starts_with("javascript:") || lower.starts_with("data:") {
+        return None;
+    }
+    if href.starts_with("//") {
+        return Some(format!("https:{href}"));
+    }
+    if lower.starts_with("mailto:") {
+        return Some(href.to_owned());
+    }
+    let base = base?;
+    let (scheme, rest) = base.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let authority_end = rest
+        .find(|c: char| matches!(c, '/' | '?' | '#'))
+        .unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let base_path = &rest[authority_end..];
+    if href.starts_with('/') {
+        return Some(format!("{scheme}://{authority}{href}"));
+    }
+    if let Some(query) = href.strip_prefix('?') {
+        let path = base_path
+            .split(|c: char| matches!(c, '#' | '?'))
+            .next()
+            .unwrap_or("");
+        return Some(format!("{scheme}://{authority}{path}?{query}"));
+    }
+    let base_path = base_path
+        .split(|c: char| matches!(c, '#' | '?'))
+        .next()
+        .unwrap_or(base_path);
+    let dir_end = base_path.rfind('/').map_or(0, |index| index + 1);
+    Some(format!(
+        "{scheme}://{authority}{}{href}",
+        &base_path[..dir_end]
+    ))
 }
 
 fn text_body<'a>(tab: &'a RequestTabState, resp: &'a HttpResponse) -> Element<'a, Message> {
@@ -359,37 +739,41 @@ impl iced::advanced::Widget<Message, iced::Theme, iced::Renderer> for FindKeys<'
     }
 }
 
-/// Readable-text HTML rendering. Borrows the pre-rendered fallback (computed
-/// once per response, not per frame). The raw source stays one Open or Save
-/// away, both of which need the complete body.
-fn simple_html_view<'a>(rendered: &'a str, full_body: bool) -> Element<'a, Message> {
-    let (open_action, save_action): (Element<Message>, Element<Message>) = if full_body {
-        (open_in_browser_button(), save_text_button())
+/// Inline image preview: a decoded handle in an interactive viewer (wheel to
+/// zoom, drag to pan) with the format, dimensions and size above it.
+fn image_view<'a>(
+    resp: &'a HttpResponse,
+    image: &'a crate::services::image::DecodedImage,
+) -> Element<'a, Message> {
+    let save_action: Element<'a, Message> = if resp.binary_data.is_some() {
+        save_text_button()
     } else {
-        (Space::new().width(0).into(), Space::new().width(0).into())
+        Space::new().width(0).into()
     };
-
-    container(
-        column![
-            row![
-                text("HTML shown as readable text. Open or save the response for the full source.")
-                    .size(TEXT_CAPTION)
-                    .color(Palette::text_subtle()),
-                Space::new().width(Length::Fill),
-                open_action,
-                save_action,
-            ]
-            .align_y(Alignment::Center),
-            crate::ui::components::scroll::vertical(crate::ui::theme::Palette::tokens(), text(rendered).size(TEXT_SM).color(Palette::text()))
-                .height(Length::Fill),
-        ]
-        .spacing(4)
-        .height(Length::Fill),
-    )
-    .padding([8, 12])
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+    let header = row![
+        text(format!(
+            "{} · {} × {} px · {}",
+            image.format,
+            image.width,
+            image.height,
+            human_bytes(resp.body_size),
+        ))
+        .size(TEXT_CAPTION)
+        .color(Palette::text_subtle()),
+        Space::new().width(Length::Fill),
+        save_action,
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let viewer = image_widget::viewer(image.handle.clone())
+        .content_fit(ContentFit::ScaleDown)
+        .width(Length::Fill)
+        .height(Length::Fill);
+    container(column![header, viewer].spacing(4).height(Length::Fill))
+        .padding([8, 12])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 /// Compact "Save" action matching the toolbar's Copy button. Writes the
@@ -448,10 +832,13 @@ fn binary_view(resp: &HttpResponse) -> Element<'static, Message> {
         name.eq_ignore_ascii_case("content-type")
             && value.to_ascii_lowercase().contains("pdf")
     });
+    let is_image = matches!(resp.binary_preview_kind(), BinaryPreviewKind::Image);
     binary_view_with_note(
         resp,
         if is_pdf {
             "PDFs aren't rendered in the app — save the response and open it in your PDF viewer."
+        } else if is_image {
+            "This image couldn't be previewed in the app. Save it to open it with the right app."
         } else {
             "This response isn't valid text, so it can't be shown in the editor. Save it to open it with the right app."
         },
@@ -474,11 +861,16 @@ fn binary_view_with_note(resp: &HttpResponse, note: &str) -> Element<'static, Me
         format!("{:.1} MB", resp.body_size as f64 / (1024.0 * 1024.0))
     };
 
+    let title = if matches!(resp.binary_preview_kind(), BinaryPreviewKind::Image) {
+        "Image response"
+    } else {
+        "Binary response"
+    };
     let mut content = column![
-        text("Binary response")
+        text(title)
             .size(TEXT_LG)
             .color(Palette::text())
-            .font(crate::ui::theme::UI_FONT_MEDIUM),
+            .font(UI_FONT_MEDIUM),
         Space::new().height(4),
         text(format!("{content_type} · {size_str}"))
             .size(TEXT_SM)
@@ -547,4 +939,175 @@ fn spreadsheet_view(sheet: &ParsedSheet) -> Element<'_, Message> {
     ]
     .height(Length::Fill)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::{Id, Operation};
+    use iced::{Pixels, Rectangle};
+    use iced_runtime::user_interface::{Cache, UserInterface};
+
+    #[derive(Default)]
+    struct Texts(Vec<String>);
+
+    impl Operation for Texts {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+
+        fn text(&mut self, _id: Option<&Id>, _bounds: Rectangle, text: &str) {
+            self.0.push(text.to_owned());
+        }
+    }
+
+    fn render_texts(element: Element<'_, Message>) -> Vec<String> {
+        let mut renderer = iced::futures::executor::block_on(
+            <iced::Renderer as Headless>::new(
+                crate::ui::theme::UI_FONT,
+                Pixels(16.0),
+                Some("tiny-skia"),
+            ),
+        )
+        .expect("software renderer");
+        let mut ui = UserInterface::build(
+            element,
+            iced::Size::new(900.0, 700.0),
+            Cache::default(),
+            &mut renderer,
+        );
+        let mut texts = Texts::default();
+        ui.operate(&renderer, &mut texts);
+        texts.0
+    }
+
+    fn has(texts: &[String], expected: &str) -> bool {
+        texts.iter().any(|text| text == expected)
+    }
+
+    fn html_tab() -> RequestTabState {
+        let body = "<p>Hello <b>world</b></p><ul><li>One</li></ul>";
+        let mut tab = RequestTabState::new();
+        tab.response = Some(HttpResponse {
+            status: 200,
+            headers: std::collections::HashMap::from([(
+                "Content-Type".to_owned(),
+                "text/html; charset=utf-8".to_owned(),
+            )]),
+            body: body.into(),
+            body_size: body.len(),
+            ..Default::default()
+        });
+        tab.set_viewer_content(body.into(), false);
+        tab.html_preview = tab
+            .response
+            .as_ref()
+            .and_then(crate::services::format::html_preview_document);
+        tab
+    }
+
+    #[test]
+    fn an_html_response_offers_preview_and_raw_modes_without_a_note() {
+        let mut tab = html_tab();
+        let preview = render_texts(view(&tab));
+        for expected in ["Preview", "Raw", "•"] {
+            assert!(
+                has(&preview, expected),
+                "missing {expected:?} in {}",
+                preview.join(" | ")
+            );
+        }
+        assert!(!preview
+            .iter()
+            .any(|text| text.contains("HTML shown as readable text")));
+        assert!(!preview.iter().any(|text| text.contains("Switch to")));
+
+        tab.html_view = HtmlViewMode::Raw;
+        let raw = render_texts(view(&tab));
+        assert!(has(&raw, "Preview"));
+        assert!(has(&raw, "Raw"));
+        assert!(!raw.iter().any(|text| text.contains("Raw HTML source")));
+        assert!(!raw.iter().any(|text| text.contains("Switch to")));
+    }
+
+    #[test]
+    fn html_links_resolve_against_the_request_url() {
+        let base = Some("https://www.psn.co.id/docs/start?x=1");
+        assert_eq!(
+            resolve_preview_link("https://x.test/a", base).as_deref(),
+            Some("https://x.test/a")
+        );
+        assert_eq!(
+            resolve_preview_link("/login", base).as_deref(),
+            Some("https://www.psn.co.id/login")
+        );
+        assert_eq!(
+            resolve_preview_link("next", base).as_deref(),
+            Some("https://www.psn.co.id/docs/next")
+        );
+        assert_eq!(
+            resolve_preview_link("?page=2", base).as_deref(),
+            Some("https://www.psn.co.id/docs/start?page=2")
+        );
+        assert_eq!(resolve_preview_link("#top", base), None);
+        assert_eq!(resolve_preview_link("javascript:alert(1)", base), None);
+        assert_eq!(resolve_preview_link("/login", None), None);
+    }
+
+    fn png_bytes() -> Vec<u8> {
+        let pixels = image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(pixels)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .expect("encode test png");
+        bytes.into_inner()
+    }
+
+    #[test]
+    fn an_image_preview_renders_its_format_dimensions_and_size() {
+        let bytes = png_bytes();
+        let image = crate::services::image::decode_preview(&bytes).expect("valid png");
+        let mut tab = RequestTabState::new();
+        tab.response = Some(HttpResponse {
+            status: 200,
+            headers: std::collections::HashMap::from([(
+                "Content-Type".to_owned(),
+                "image/png".to_owned(),
+            )]),
+            is_binary: true,
+            body_size: bytes.len(),
+            binary_data: Some(bytes),
+            ..Default::default()
+        });
+        tab.response_preview = ResponsePreview::Image(Ok(image));
+        let texts = render_texts(view(&tab));
+        assert!(
+            texts.iter().any(|text| text.starts_with("PNG · 2 × 2 px")),
+            "{}",
+            texts.join(" | ")
+        );
+        assert!(has(&texts, "Save"));
+    }
+
+    #[test]
+    fn a_failed_image_preview_falls_back_to_the_binary_card() {
+        let mut tab = RequestTabState::new();
+        tab.response = Some(HttpResponse {
+            status: 200,
+            headers: std::collections::HashMap::from([(
+                "Content-Type".to_owned(),
+                "image/png".to_owned(),
+            )]),
+            is_binary: true,
+            body_size: 4,
+            binary_data: Some(vec![1, 2, 3, 4]),
+            ..Default::default()
+        });
+        tab.response_preview = ResponsePreview::Image(Err("Couldn't decode this image".into()));
+        let texts = render_texts(view(&tab));
+        assert!(has(&texts, "Image response"));
+        assert!(has(&texts, "Couldn't decode this image"));
+        assert!(has(&texts, "Save response…"));
+    }
 }

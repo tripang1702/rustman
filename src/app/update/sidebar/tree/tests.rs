@@ -58,6 +58,10 @@ fn names(state: &AppState) -> Vec<String> {
     model::rows(state).into_iter().map(|r| r.name).collect()
 }
 
+fn collection_order(state: &AppState) -> Vec<String> {
+    state.collections.iter().map(|c| c.id.clone()).collect()
+}
+
 #[test]
 fn first_clone_of_an_untaken_name_gets_the_copy_suffix() {
     assert_eq!(clone_name("Get user", &["Get user"]), "Get user copy");
@@ -136,6 +140,59 @@ fn a_drag_across_collections_moves_and_persists() {
     let reloaded = crate::app::boot::load(dir.path().to_path_buf());
     assert_eq!(order(&reloaded, "b"), vec!["r3", "r1"]);
     assert_eq!(order(&reloaded, "a"), vec!["r2"]);
+}
+
+#[test]
+fn a_collection_drag_reorders_and_persists() {
+    let (mut state, dir) = app();
+    assert_eq!(collection_order(&state), ["a", "b"]);
+
+    send(&mut state, side(SidebarMsg::ItemPressed("b".into())));
+    send(&mut state, side(SidebarMsg::ItemDragStarted("b".into())));
+    send(
+        &mut state,
+        side(SidebarMsg::ItemDragHover {
+            id: "a".into(),
+            position: DropPosition::Before,
+        }),
+    );
+    assert!(state.sidebar.drag.as_ref().unwrap().target.is_some());
+    send(&mut state, side(SidebarMsg::ItemDragEnd));
+
+    assert!(state.sidebar.drag.is_none());
+    assert_eq!(collection_order(&state), ["b", "a"]);
+    assert_eq!(names(&state)[0], "b", "the sidebar renders the new order");
+    assert!(state.collection_page.is_none(), "a drop is not a click");
+
+    drop(state);
+    let reloaded = crate::app::boot::load(dir.path().to_path_buf());
+    assert_eq!(collection_order(&reloaded), ["b", "a"]);
+}
+
+#[test]
+fn collections_only_accept_sibling_drops_on_collections() {
+    let (mut state, _dir) = app();
+    send(&mut state, side(SidebarMsg::ItemPressed("a".into())));
+    send(&mut state, side(SidebarMsg::ItemDragStarted("a".into())));
+    for (id, position) in [
+        ("b", DropPosition::Inside),
+        ("r3", DropPosition::Before),
+        ("a", DropPosition::Before),
+    ] {
+        send(
+            &mut state,
+            side(SidebarMsg::ItemDragHover {
+                id: id.into(),
+                position,
+            }),
+        );
+        assert!(
+            state.sidebar.drag.as_ref().unwrap().target.is_none(),
+            "{id} {position:?} must not accept a collection"
+        );
+    }
+    send(&mut state, side(SidebarMsg::ItemDragCancel));
+    assert_eq!(collection_order(&state), ["a", "b"]);
 }
 
 #[test]
@@ -351,6 +408,21 @@ fn every_workspace_mutation_reaches_the_rendered_tree() {
         Message::Import(ImportMsg::CollectionsImported(vec![crate::test_support::sample_collection()].into())),
     );
     assert!(names(&state).contains(&"Storefront API".to_owned()));
+
+    send(&mut state, side(SidebarMsg::ItemPressed("b".into())));
+    send(&mut state, side(SidebarMsg::ItemDragStarted("b".into())));
+    send(
+        &mut state,
+        side(SidebarMsg::ItemDragHover {
+            id: "a".into(),
+            position: DropPosition::Before,
+        }),
+    );
+    step(&mut state, "reorder collections", side(SidebarMsg::ItemDragEnd));
+    let rows = model::rows(&state);
+    let a = rows.iter().position(|r| r.id == "a").unwrap();
+    let b = rows.iter().position(|r| r.id == "b").unwrap();
+    assert!(b < a, "the dragged collection renders before its new sibling");
 
     send(&mut state, side(SidebarMsg::RequestOpened("r3".into())));
     send(&mut state, Message::Request(RequestMsg::MethodChanged(HttpMethod::Delete)));
