@@ -321,10 +321,10 @@ pub struct RequestTabState {
     /// Byte offsets where each viewer page starts (first is always 0).
     /// More than one entry means the body is paged.
     pub viewer_page_starts: Vec<usize>,
-    /// Readable-text rendering of an HTML body (`None` for non-HTML).
+    /// Rendered blocks of an HTML body (`None` for non-HTML).
     /// Set alongside the viewer content; cleared on every new response.
-    pub html_fallback_text: Option<String>,
-    /// Whether an HTML response body is shown as readable preview or raw
+    pub html_preview: Option<crate::services::format::HtmlDocument>,
+    /// Whether an HTML response body is shown as its rendered preview or raw
     /// source. Transient viewer UI; reset when a new response arrives.
     pub html_view: crate::message::HtmlViewMode,
     /// Currently shown page into `viewer_page_starts`.
@@ -861,7 +861,7 @@ impl RequestTabState {
             response_truncated_bytes: None,
             viewer_full: String::new(),
             viewer_page_starts: Vec::new(),
-            html_fallback_text: None,
+            html_preview: None,
             html_view: crate::message::HtmlViewMode::default(),
             viewer_page: 0,
             viewer_search: crate::services::format::BodySearch::default(),
@@ -1172,7 +1172,7 @@ impl RequestTabState {
     /// body never renders with the old one's preview or view mode.
     pub fn reset_response_preview(&mut self) {
         self.response_preview = ResponsePreview::None;
-        self.html_fallback_text = None;
+        self.html_preview = None;
         self.html_view = crate::message::HtmlViewMode::default();
     }
 
@@ -1605,7 +1605,7 @@ impl RequestTabState {
         self.response_truncated_bytes = old.response_truncated_bytes;
         self.viewer_full = old.viewer_full;
         self.viewer_page_starts = old.viewer_page_starts;
-        self.html_fallback_text = old.html_fallback_text;
+        self.html_preview = old.html_preview;
         self.html_view = old.html_view;
         self.viewer_page = old.viewer_page;
         self.viewer_search = old.viewer_search;

@@ -174,8 +174,8 @@ dirs.workspace = true
 open = "5"
 rfd = "0.17"
 
-# Response preview: spreadsheet (pure Rust). HTML responses are converted to
-# readable text instead of embedding a native web engine.
+# Response preview: spreadsheet (pure Rust). HTML responses are parsed into a
+# block/span tree and drawn natively instead of embedding a web engine.
 calamine = "0.36"
 
 # Pre-request and test scripts, through rustman-engine.

@@ -216,7 +216,7 @@ pub(super) fn handle(state: &mut AppState, msg: ResponseMsg) -> Task<Message> {
                 return Task::none();
             }
             tab.active_response_tab = ResponseTab::Body;
-            // Search scans the raw body; showing the readable preview would
+            // Search scans the raw body; showing the rendered preview would
             // hide both the find bar and the highlighted match.
             if tab.response.as_ref().is_some_and(HttpResponse::is_html) {
                 tab.html_view = HtmlViewMode::Raw;
@@ -689,7 +689,10 @@ mod html_view_tests {
             ..Default::default()
         });
         tab.set_viewer_content("<p>Hello</p>".into(), false);
-        tab.html_fallback_text = Some("Hello".into());
+        tab.html_preview = tab
+            .response
+            .as_ref()
+            .and_then(crate::services::format::html_preview_document);
         (state, dir)
     }
 

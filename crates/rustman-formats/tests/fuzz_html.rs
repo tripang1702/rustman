@@ -11,6 +11,7 @@ use std::time::Duration;
 use fuzz_support::{Rng, assert_linear, cases, check_all, fuzz, size};
 use rustman_core::domain::response::HttpResponse;
 use rustman_formats::html::{html_preview_text, html_to_text};
+use rustman_formats::html_preview::{HtmlBlock, html_preview_document};
 
 const TAGS: &[&str] = &[
     "<p>",
@@ -106,16 +107,62 @@ fn soup(rng: &mut Rng) -> String {
     s
 }
 
-fn convert_everything(html: &str) {
-    let text = html_to_text(html);
-    assert_eq!(text, text.trim(), "the text is trimmed");
+fn html_response(html: &str) -> HttpResponse {
     let mut resp = HttpResponse {
         body: html.to_owned(),
         ..HttpResponse::default()
     };
     resp.headers
         .insert("Content-Type".into(), "text/html; charset=utf-8".into());
+    resp
+}
+
+/// All visible text in the rendered preview tree, for hidden-content checks.
+fn preview_text(html: &str) -> String {
+    let Some(doc) = html_preview_document(&html_response(html)) else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for block in doc.blocks {
+        match block {
+            HtmlBlock::Heading { spans, .. }
+            | HtmlBlock::Paragraph { spans, .. }
+            | HtmlBlock::ListItem { spans, .. }
+            | HtmlBlock::Quote { spans, .. } => {
+                for span in spans {
+                    out.push_str(&span.text);
+                }
+                out.push('\n');
+            }
+            HtmlBlock::Code { text } => {
+                out.push_str(&text);
+                out.push('\n');
+            }
+            HtmlBlock::TableRow { cells, .. } => {
+                for cell in cells {
+                    for span in cell {
+                        out.push_str(&span.text);
+                    }
+                    out.push('\t');
+                }
+                out.push('\n');
+            }
+            HtmlBlock::Note(note) => {
+                out.push_str(&note);
+                out.push('\n');
+            }
+            HtmlBlock::Rule => out.push('\n'),
+        }
+    }
+    out
+}
+
+fn convert_everything(html: &str) {
+    let text = html_to_text(html);
+    assert_eq!(text, text.trim(), "the text is trimmed");
+    let resp = html_response(html);
     let _ = html_preview_text(&resp);
+    let _ = html_preview_document(&resp);
 }
 
 #[test]
@@ -202,6 +249,8 @@ fn script_style_and_comment_bodies_never_show() {
     check_all(0x4_0003, cases(5000), hiding_document, |html| {
         let text = html_to_text(html);
         assert!(!text.contains(HIDDEN), "{html:?} showed {text:?}");
+        let preview = preview_text(html);
+        assert!(!preview.contains(HIDDEN), "{html:?} showed {preview:?}");
     });
 }
 
@@ -227,6 +276,8 @@ fn hidden_bodies_never_show_without_bare_ampersands() {
         |html| {
             let text = html_to_text(html);
             assert!(!text.contains(HIDDEN), "{html:?} showed {text:?}");
+            let preview = preview_text(html);
+            assert!(!preview.contains(HIDDEN), "{html:?} showed {preview:?}");
         },
     );
 }
@@ -304,6 +355,7 @@ fn big_bodies_convert_in_linear_time() {
     for (label, make) in SHAPES {
         assert_linear(label, n, make, Some(BUDGET), |html| {
             let _ = html_to_text(html);
+            let _ = html_preview_document(&html_response(html));
         });
     }
 }

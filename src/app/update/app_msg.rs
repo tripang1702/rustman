@@ -264,10 +264,10 @@ pub(super) fn handle(state: &mut AppState, msg: AppMsg) -> Task<Message> {
             if let Some(tab) = state.tabs.get_mut(&tab_id)
                 && tab.jobs.is_current(JobKind::Parse, generation) {
                     tab.set_viewer_content(content_text, is_json);
-                    tab.html_fallback_text = tab
+                    tab.html_preview = tab
                         .response
                         .as_ref()
-                        .and_then(crate::services::format::html_preview_text);
+                        .and_then(crate::services::format::html_preview_document);
                     tab.viewer_processing = false;
                 }
         }
@@ -849,7 +849,7 @@ mod response_tests {
         let mut state = crate::app::scratch_state(dir.path().to_path_buf());
         let tab = state.tabs.active_tab_mut();
         tab.html_view = HtmlViewMode::Raw;
-        tab.html_fallback_text = Some("old preview".into());
+        tab.html_preview = Some(crate::services::format::HtmlDocument::default());
         deliver(
             &mut state,
             HttpResponse {
@@ -865,7 +865,7 @@ mod response_tests {
         );
         let tab = state.tabs.active_tab();
         assert_eq!(tab.html_view, HtmlViewMode::Preview);
-        assert_eq!(tab.html_fallback_text, None);
+        assert!(tab.html_preview.is_none());
     }
 }
 

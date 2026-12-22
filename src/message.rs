@@ -685,7 +685,7 @@ pub enum ExampleMsg {
 #[derive(Debug, Clone)]
 pub enum ResponseMsg {
     TabSelected(ResponseTab),
-    /// Show an HTML response body as its readable preview or its raw source.
+    /// Show an HTML response body as its rendered preview or its raw source.
     HtmlViewModeSelected(HtmlViewMode),
     /// Open the "Save response" name dialog for the active tab.
     SaveExample,
