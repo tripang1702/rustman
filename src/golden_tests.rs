@@ -420,6 +420,23 @@ fn saved_request_variants_golden_reads_back() {
         ),
         ("ntlm-user", "ntlm-pass", "CORP")
     );
+    let xml = reqs
+        .iter()
+        .find(|r| r.body_type == BodyType::Xml)
+        .unwrap();
+    assert!(xml.body.starts_with("<?xml"));
+    let encoded = reqs
+        .iter()
+        .find(|r| r.body_type == BodyType::FormUrlEncoded)
+        .unwrap();
+    assert_eq!(
+        encoded
+            .form_data_fields
+            .iter()
+            .map(|f| (f.key.as_str(), f.enabled))
+            .collect::<Vec<_>>(),
+        [("user", true), ("remember", false)]
+    );
     assert_resaves_unchanged(name, &reqs);
 }
 

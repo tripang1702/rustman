@@ -386,6 +386,7 @@ fn export_body(req: &SavedRequest) -> Option<Value> {
     match req.body_type {
         BodyType::None => None,
         BodyType::Json => Some(json!({ "type": "json", "data": req.body })),
+        BodyType::Xml => Some(json!({ "type": "xml", "data": req.body })),
         BodyType::Text => {
             let kind = if looks_like_xml(&req.body) {
                 "xml"
@@ -395,29 +396,24 @@ fn export_body(req: &SavedRequest) -> Option<Value> {
             Some(json!({ "type": kind, "data": req.body }))
         }
         BodyType::FormData => {
-            let multipart = req
+            let data: Vec<Value> = req.form_data_fields.iter().map(export_multipart).collect();
+            Some(json!({ "type": "multipart-form", "data": data }))
+        }
+        BodyType::FormUrlEncoded => {
+            let data: Vec<Value> = req
                 .form_data_fields
                 .iter()
-                .any(|f| f.field_type == FormFieldType::File);
-            if multipart {
-                let data: Vec<Value> = req.form_data_fields.iter().map(export_multipart).collect();
-                Some(json!({ "type": "multipart-form", "data": data }))
-            } else {
-                let data: Vec<Value> = req
-                    .form_data_fields
-                    .iter()
-                    .map(|f| {
-                        let mut row = Map::new();
-                        row.insert("name".into(), json!(f.key));
-                        row.insert("value".into(), json!(f.value));
-                        if !f.enabled {
-                            row.insert("disabled".into(), json!(true));
-                        }
-                        Value::Object(row)
-                    })
-                    .collect();
-                Some(json!({ "type": "form-urlencoded", "data": data }))
-            }
+                .map(|f| {
+                    let mut row = Map::new();
+                    row.insert("name".into(), json!(f.key));
+                    row.insert("value".into(), json!(f.value));
+                    if !f.enabled {
+                        row.insert("disabled".into(), json!(true));
+                    }
+                    Value::Object(row)
+                })
+                .collect();
+            Some(json!({ "type": "form-urlencoded", "data": data }))
         }
         // GraphQL requests are `graphql` items, so this is unreachable in
         // practice; keeping a text fallback keeps export total.

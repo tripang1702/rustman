@@ -344,7 +344,8 @@ fn parse_body(val: Option<&Value>) -> BrunoBody {
     match kind.as_str() {
         "none" | "" => BrunoBody::None,
         "json" => BrunoBody::Json(data_as_text(data)),
-        "text" | "xml" | "sparql" => BrunoBody::Text(data_as_text(data)),
+        "text" | "sparql" => BrunoBody::Text(data_as_text(data)),
+        "xml" => BrunoBody::Xml(data_as_text(data)),
         "graphql" => {
             let query = data
                 .and_then(|d| d.get("query"))

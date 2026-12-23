@@ -37,7 +37,7 @@ fn form_request() -> ResolvedRequest<'static> {
         query: Vec::new(),
         headers,
         auth: Auth::None,
-        body: ResolvedBody::Form(vec![
+        body: ResolvedBody::FormUrlEncoded(vec![
             ResolvedField {
                 name: "user".into(),
                 value: FieldValue::Text("rustman".into()),

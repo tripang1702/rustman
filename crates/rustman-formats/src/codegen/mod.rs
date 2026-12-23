@@ -16,9 +16,7 @@ use std::fmt;
 
 use rustman_core::domain::model::Auth;
 use rustman_core::domain::request::{ApiKeyLocation, TokenPlacement, graphql_body};
-use rustman_core::domain::resolved::{
-    FieldValue, ResolvedBody, ResolvedRequest, is_multipart_form,
-};
+use rustman_core::domain::resolved::{FieldValue, ResolvedBody, ResolvedRequest};
 
 /// One output language for [`generate`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -255,10 +253,14 @@ impl PreparedBody {
 fn prepared_body(body: &ResolvedBody<'_>) -> Result<PreparedBody, String> {
     Ok(match body {
         ResolvedBody::None => PreparedBody::None,
-        ResolvedBody::Json(text) | ResolvedBody::Text(text) if text.trim().is_empty() => {
+        ResolvedBody::Json(text) | ResolvedBody::Xml(text) | ResolvedBody::Text(text)
+            if text.trim().is_empty() =>
+        {
             PreparedBody::None
         }
-        ResolvedBody::Json(text) | ResolvedBody::Text(text) => PreparedBody::Raw(text.clone()),
+        ResolvedBody::Json(text) | ResolvedBody::Xml(text) | ResolvedBody::Text(text) => {
+            PreparedBody::Raw(text.clone())
+        }
         ResolvedBody::GraphQl {
             query, variables, ..
         } if query.trim().is_empty() && variables.trim().is_empty() => PreparedBody::None,
@@ -268,32 +270,51 @@ fn prepared_body(body: &ResolvedBody<'_>) -> Result<PreparedBody, String> {
             operation,
         } => PreparedBody::Raw(graphql_body(query, variables, operation)?),
         ResolvedBody::Form(fields) => {
-            let multipart = is_multipart_form(fields);
-            let fields: Vec<PreparedField> = fields
-                .iter()
-                .filter(|field| !field.name.is_empty())
-                .map(|field| PreparedField {
-                    name: field.name.clone(),
-                    value: match &field.value {
-                        FieldValue::Text(text) => PreparedValue::Text(text.clone()),
-                        FieldValue::File {
-                            file_name,
-                            mime_type,
-                            ..
-                        } => PreparedValue::File {
-                            path: file_name.unwrap_or("file").to_owned(),
-                            mime_type: mime_type.as_ref().map(|mime| (*mime).to_owned()),
-                        },
-                    },
-                })
-                .collect();
+            let fields = prepared_fields(fields);
             if fields.is_empty() {
                 PreparedBody::None
             } else {
-                PreparedBody::Form { multipart, fields }
+                PreparedBody::Form {
+                    multipart: true,
+                    fields,
+                }
+            }
+        }
+        ResolvedBody::FormUrlEncoded(fields) => {
+            let fields = prepared_fields(fields);
+            if fields.is_empty() {
+                PreparedBody::None
+            } else {
+                PreparedBody::Form {
+                    multipart: false,
+                    fields,
+                }
             }
         }
     })
+}
+
+fn prepared_fields(
+    fields: &[rustman_core::domain::resolved::ResolvedField<'_>],
+) -> Vec<PreparedField> {
+    fields
+        .iter()
+        .filter(|field| !field.name.is_empty())
+        .map(|field| PreparedField {
+            name: field.name.clone(),
+            value: match &field.value {
+                FieldValue::Text(text) => PreparedValue::Text(text.clone()),
+                FieldValue::File {
+                    file_name,
+                    mime_type,
+                    ..
+                } => PreparedValue::File {
+                    path: file_name.unwrap_or("file").to_owned(),
+                    mime_type: mime_type.as_ref().map(|mime| (*mime).to_owned()),
+                },
+            },
+        })
+        .collect()
 }
 
 fn resolved_query(request: &ResolvedRequest<'_>) -> Vec<(String, String)> {

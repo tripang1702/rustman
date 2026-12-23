@@ -14,14 +14,10 @@
 
 use iced::{
     Element, Length,
-    widget::{container, row, text, text_input},
+    widget::{row, text},
 };
 
-use crate::{
-    consts::INLINE_LIMIT,
-    message::Message,
-    ui::theme::Palette,
-};
+use crate::consts::INLINE_LIMIT;
 
 /// Chars of the leading line shown in a preview.
 const PREVIEW_CHARS: usize = 200;
@@ -32,47 +28,6 @@ const PREVIEW_CHARS: usize = 200;
 /// skip the byte scan entirely.
 pub fn is_inline(value: &str) -> bool {
     value.len() <= INLINE_LIMIT && !value.bytes().any(|b| b == b'\n' || b == b'\r')
-}
-
-pub fn text_cell<'a>(
-    placeholder: &'static str,
-    value: &'a str,
-    size: f32,
-    padding: impl Into<iced::Padding>,
-    width: impl Into<Length>,
-    on_input: impl Fn(String) -> Message + Copy + 'a,
-) -> Element<'a, Message> {
-    if is_inline(value) {
-        return text_input(placeholder, value)
-            .on_input(on_input)
-            .on_paste(move |s| on_input(s).pasted())
-            .size(size)
-            .padding(padding)
-            .width(width)
-            .style(crate::ui::styles::cell_input)
-            .into();
-    }
-    // Preview path: bounded head line + size. The full value never enters a
-    // widget — head extraction is O(200 chars), the tip slice O(1).
-    let mut head: String = value.chars().take(PREVIEW_CHARS).collect();
-    if let Some(nl) = head.find(['\n', '\r']) {
-        head.truncate(nl);
-    }
-    head.push('…');
-    container(
-        row![
-            container(text(head).size(size).color(Palette::text()).width(Length::Fill))
-                .width(Length::Fill),
-            text(rustman_core::text::human_size(value.len()))
-                .size(10)
-                .color(Palette::text_subtle()),
-        ]
-        .spacing(6)
-        .align_y(iced::Alignment::Center),
-    )
-    .padding([2, 2])
-    .width(width)
-    .into()
 }
 
 /// A value too large for an inline input: its first line, cut, and its size.

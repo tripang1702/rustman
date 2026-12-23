@@ -25,11 +25,13 @@ const TABS: [(RequestTab, &str); 7] = [
     (RequestTab::Settings, "Settings"),
 ];
 
-const BODY_TYPES: [(BodyType, &str); 5] = [
+const BODY_TYPES: [(BodyType, &str); 7] = [
     (BodyType::None, "None"),
     (BodyType::Json, "JSON"),
+    (BodyType::Xml, "XML"),
     (BodyType::Text, "Text"),
-    (BodyType::FormData, "Form"),
+    (BodyType::FormData, "Multipart Form"),
+    (BodyType::FormUrlEncoded, "Form URL Encoded"),
     (BodyType::GraphQL, "GraphQL"),
 ];
 
@@ -104,15 +106,19 @@ fn body_type_menu<'a>(tab: &'a RequestTabState, t: &'a Tokens, open: bool) -> El
 }
 
 fn body_type_entries<'a>(tab: &RequestTabState) -> Vec<Entry<'a, Message>> {
-    let mut entries: Vec<Entry<'a, Message>> = BODY_TYPES
-        .iter()
-        .map(|(kind, label)| {
-            Item::new(*label, Message::Request(RequestMsg::BodyTypeChanged(kind.clone())))
-                .checked(&tab.body_type == kind)
-                .into()
-        })
-        .collect();
-    if matches!(tab.body_type, BodyType::Json | BodyType::Text) {
+    let mut entries: Vec<Entry<'a, Message>> = Vec::with_capacity(BODY_TYPES.len() + 3);
+    for (kind, label) in BODY_TYPES {
+        if kind == BodyType::FormData {
+            entries.push(Entry::Heading("Form".into()));
+        }
+        let checked = tab.body_type == kind;
+        entries.push(
+            Item::new(label, Message::Request(RequestMsg::BodyTypeChanged(kind)))
+                .checked(checked)
+                .into(),
+        );
+    }
+    if matches!(tab.body_type, BodyType::Json | BodyType::Xml | BodyType::Text) {
         entries.push(Entry::Separator);
         entries.push(
             Item::new("Indent with tabs", Message::Request(RequestMsg::ToggleBodyIndentStyle))
@@ -155,9 +161,13 @@ mod tests {
             assert_eq!(body_type_label(&kind), label);
         }
         tab.body_type = BodyType::FormData;
-        assert_eq!(body_type_entries(&tab).len(), BODY_TYPES.len());
+        assert_eq!(body_type_entries(&tab).len(), BODY_TYPES.len() + 1);
+        for kind in [BodyType::Json, BodyType::Xml, BodyType::Text] {
+            tab.body_type = kind;
+            assert_eq!(body_type_entries(&tab).len(), BODY_TYPES.len() + 2 + 1);
+        }
         tab.body_type = BodyType::Json;
-        assert_eq!(body_type_entries(&tab).len(), BODY_TYPES.len() + 2);
+        assert!(body_type_entries(&tab).iter().any(|entry| matches!(entry, Entry::Heading(_))));
     }
 
     #[test]

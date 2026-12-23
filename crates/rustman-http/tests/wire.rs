@@ -401,9 +401,9 @@ async fn file_parts_keep_their_mime_type() {
 }
 
 #[tokio::test]
-async fn text_only_forms_are_urlencoded() {
+async fn urlencoded_forms_send_text_fields_urlencoded() {
     let (url, server) = serve_once(ok());
-    let mut req = post(format!("{url}/login"), BodyType::FormData);
+    let mut req = post(format!("{url}/login"), BodyType::FormUrlEncoded);
     req.form_data_fields = vec![field("conta", "sync_dep_1"), field("modulo", "SYNC")];
 
     send_to_test_server(&req).await;
@@ -413,6 +413,34 @@ async fn text_only_forms_are_urlencoded() {
         ["application/x-www-form-urlencoded"]
     );
     assert_eq!(wire.body_text(), "conta=sync_dep_1&modulo=SYNC");
+}
+
+#[tokio::test]
+async fn multipart_forms_stay_multipart_without_files() {
+    let (url, server) = serve_once(ok());
+    let mut req = post(format!("{url}/upload"), BodyType::FormData);
+    req.form_data_fields = vec![field("caption", "Front view")];
+
+    send_to_test_server(&req).await;
+    let wire = server.join().unwrap();
+    assert!(wire.header("content-type")[0].starts_with("multipart/form-data; boundary="));
+    let body = wire.body_text();
+    assert!(
+        body.contains("name=\"caption\"\r\n\r\nFront view\r\n"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn xml_bodies_are_sent_as_application_xml() {
+    let (url, server) = serve_once(ok());
+    let mut req = post(url, BodyType::Xml);
+    req.body = "<order><id>1</id></order>".into();
+
+    send_to_test_server(&req).await;
+    let wire = server.join().unwrap();
+    assert_eq!(wire.header("content-type"), ["application/xml"]);
+    assert_eq!(wire.body_text(), "<order><id>1</id></order>");
 }
 
 #[tokio::test]

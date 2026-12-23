@@ -30,6 +30,10 @@ pub struct Row<'a, M> {
     pub value: &'a str,
     /// Shown after the value input (a header's value suggestions).
     pub suffix: Option<Element<'a, M>>,
+    /// Replaces the editable value cell, e.g. with a file picker.
+    pub value_override: Option<Element<'a, M>>,
+    /// Extra content rendered under the row, such as an expanded editor.
+    pub detail: Option<Element<'a, M>>,
     /// Variable-completion panel floating under the key cell, and its
     /// dismissal message.
     pub key_completion: Option<(Element<'a, M>, M)>,
@@ -88,16 +92,21 @@ pub fn kv_table<'a, M: Clone + 'a>(
 }
 
 fn data_row<'a, M: Clone + 'a>(t: &'a Tokens, r: Row<'a, M>, a: Actions<M>) -> Element<'a, M> {
-    let id = r.id;
-    let key = cell(t, "Key", r.key, MONO, Some(input_id(id, KvField::Key)), move |s| (a.key)(id.to_owned(), s), a.paste);
-    let key = wrap_completion(key, r.key_completion);
-    let value = cell(t, "Value", r.value, MONO, Some(input_id(id, KvField::Value)), move |s| (a.value)(id.to_owned(), s), a.paste);
-    let value = wrap_completion(value, r.value_completion);
+    let Row { id, enabled, key, value, suffix, value_override, detail, key_completion, value_completion } = r;
+    let key = cell(t, "Key", key, MONO, Some(input_id(id, KvField::Key)), move |s| (a.key)(id.to_owned(), s), a.paste);
+    let key = wrap_completion(key, key_completion);
+    let value = match value_override {
+        Some(element) => element,
+        None => {
+            let value = cell(t, "Value", value, MONO, Some(input_id(id, KvField::Value)), move |s| (a.value)(id.to_owned(), s), a.paste);
+            wrap_completion(value, value_completion)
+        }
+    };
     let mut value_cell = row![value].align_y(Alignment::Center);
-    if let Some(suffix) = r.suffix {
+    if let Some(suffix) = suffix {
         value_cell = value_cell.push(suffix);
     }
-    let check = checkbox(r.enabled)
+    let check = checkbox(enabled)
         .on_toggle(move |_| (a.toggle)(id.to_owned()))
         .size(CHECKBOX)
         .spacing(0)
@@ -113,7 +122,11 @@ fn data_row<'a, M: Clone + 'a>(t: &'a Tokens, r: Row<'a, M>, a: Actions<M>) -> E
         background: hovered.then_some(Background::Color(t.hover)),
         ..Default::default()
     });
-    hover(tinted, row![Space::new().width(Length::Fill), container(remove).center(EDGE_CELL)])
+    let row_el: Element<'a, M> = hover(tinted, row![Space::new().width(Length::Fill), container(remove).center(EDGE_CELL)]).into();
+    match detail {
+        Some(detail) => column![row_el, detail].into(),
+        None => row_el,
+    }
 }
 
 fn wrap_completion<'a, M: Clone + 'a>(

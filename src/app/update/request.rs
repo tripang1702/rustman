@@ -752,9 +752,13 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
                 // (a full buffer copy) on every keystroke. GraphQL is excluded:
                 // its queries are brace-delimited too, and tokenizing them as
                 // JSON paints the whole buffer as malformed.
-                let looks_json = tab.body_editor.looks_structural()
+                let declared = body_syntax(&tab.body_type);
+                let looks_json = declared == "txt"
+                    && tab.body_editor.looks_structural()
                     && !matches!(tab.body_type, BodyType::GraphQL);
-                let syntax = if body_syntax(&tab.body_type) == "json" || looks_json {
+                let syntax = if declared != "txt" {
+                    declared
+                } else if looks_json {
                     "json"
                 } else {
                     "txt"
@@ -1364,6 +1368,9 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
         }
         RequestMsg::FormFieldTypeToggled(id) => {
             use crate::domain::request::FormFieldType;
+            if tab.body_type == BodyType::FormUrlEncoded {
+                return Task::none();
+            }
             if let Some(field) = tab.form_fields.iter_mut().find(|f| f.id == id) {
                 field.field_type = if field.field_type == FormFieldType::Text {
                     FormFieldType::File
@@ -1594,6 +1601,22 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
                 mime_type: None,
             });
             tab.modified = true;
+        }
+        RequestMsg::FormFieldAppended(field, text) => {
+            let _ = handle(state, RequestMsg::FormFieldAdded);
+            let row = state.tabs.active_tab().form_fields.last().map(|f| f.id.clone()).unwrap_or_default();
+            let focus = focus_cell(&row, field);
+            let edited = type_into_added_row(state, match field {
+                crate::message::KvField::Key => RequestMsg::FormFieldKeyChanged(row, text),
+                crate::message::KvField::Value => RequestMsg::FormFieldValueChanged(row, text),
+            });
+            return Task::batch([edited, focus]);
+        }
+        RequestMsg::FormFieldToggled(id) => {
+            if let Some(f) = tab.form_fields.iter_mut().find(|f| f.id == id) {
+                f.enabled = !f.enabled;
+                tab.modified = true;
+            }
         }
         RequestMsg::FormFieldRemoved(id) => {
             if let Some(i) = tab.form_fields.iter().position(|f| f.id == id) {
@@ -1895,7 +1918,9 @@ fn edit_class(tab: &RequestTabState, msg: &RequestMsg) -> EditClass {
             EditClass::BodyText
         }
         M::FormFieldAdded => Discrete(Keeps::Form),
-        M::FormFieldRemoved(id) | M::FormFieldTypeToggled(id) => picked(form(id).is_some(), Keeps::Form),
+        M::FormFieldRemoved(id) | M::FormFieldToggled(id) | M::FormFieldTypeToggled(id) => {
+            picked(form(id).is_some(), Keeps::Form)
+        }
         M::FormFieldKeyChanged(id, v) => form(id).map_or(Skip, |f| typed(&f.key, v, K::FormKey(id.clone()), Keeps::Form)),
         M::FormFieldValueChanged(id, v) => form(id).map_or(Skip, |f| typed(&f.value, v, K::FormValue(id.clone()), Keeps::Form)),
         M::FormValueEdited(id, iced_code_editor::Message::Paste(_)) => picked(form(id).is_some(), Keeps::Form),
@@ -3512,9 +3537,19 @@ fn apply_parsed_command(
 
     let has_body = body.is_some();
     if let Some(body) = body {
-        let is_json = content_type.as_deref().is_some_and(|ct| ct.contains("json"))
+        let header_type = content_type.as_deref();
+        let is_json = header_type.is_some_and(|ct| ct.contains("json"))
             || rustman_core::text::is_json_document(&body);
-        let (body_type, syntax) = if is_json { (BodyType::Json, "json") } else { (BodyType::Text, "txt") };
+        let trimmed = body.trim_start();
+        let is_xml = header_type.is_some_and(|ct| ct.contains("xml"))
+            || (!is_json && (trimmed.starts_with("<?xml") || trimmed.starts_with('<')));
+        let (body_type, syntax) = if is_json {
+            (BodyType::Json, "json")
+        } else if is_xml {
+            (BodyType::Xml, "xml")
+        } else {
+            (BodyType::Text, "txt")
+        };
         tab.body_type = body_type;
         tab.body_editor = make_code_editor(&body, syntax);
     }
@@ -3947,6 +3982,7 @@ mod stale_row_tests {
             let _ = handle(&mut state, RequestMsg::FormFieldRemoved(first.clone()));
         }
         for msg in [
+            RequestMsg::FormFieldToggled(first.clone()),
             RequestMsg::FormFieldKeyChanged(first.clone(), "k".into()),
             RequestMsg::FormFieldValueChanged(first.clone(), "v".into()),
             RequestMsg::FormFieldTypeToggled(first),
@@ -3956,7 +3992,12 @@ mod stale_row_tests {
         let fields = &state.tabs.active_tab().form_fields;
         assert_eq!(fields.len(), 1, "the double remove took one row");
         let next = &fields[0];
-        assert!(next.key.is_empty() && next.value.is_empty() && next.field_type == FormFieldType::Text);
+        assert!(
+            next.enabled
+                && next.key.is_empty()
+                && next.value.is_empty()
+                && next.field_type == FormFieldType::Text
+        );
     }
 }
 
@@ -4001,6 +4042,24 @@ mod append_tests {
         assert_eq!(tab.headers.len(), 1);
         assert_eq!(tab.headers[0].value, "xyz");
         assert!(tab.url.ends_with("?abc"), "the URL follows: {}", tab.url);
+    }
+
+    #[test]
+    fn typing_into_the_form_placeholder_builds_one_row_and_follows_it() {
+        let dir = TempDir::new("form-append");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let focus = handle(&mut state, RequestMsg::FormFieldAppended(KvField::Key, "a".into()));
+        assert!(focus.units() > 0, "the append moves the focus");
+        let id = state.tabs.active_tab().form_fields[0].id.clone();
+        let _ = handle(&mut state, RequestMsg::FormFieldKeyChanged(id.clone(), "ab".into()));
+        let focus = handle(&mut state, RequestMsg::FormFieldAppended(KvField::Value, "v".into()));
+        assert!(focus.units() > 0, "the append moves the focus");
+        let _ = handle(&mut state, RequestMsg::FormFieldToggled(id));
+        let tab = state.tabs.active_tab();
+        assert_eq!(tab.form_fields.len(), 2);
+        assert_eq!(tab.form_fields[0].key, "ab");
+        assert!(!tab.form_fields[0].enabled);
+        assert_eq!(tab.form_fields[1].value, "v");
     }
 }
 

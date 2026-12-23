@@ -69,8 +69,12 @@ impl FromStr for HttpMethod {
 pub enum BodyType {
     None,
     Json,
+    Xml,
     Text,
+    /// A multipart/form-data body.
     FormData,
+    /// An application/x-www-form-urlencoded body.
+    FormUrlEncoded,
     GraphQL,
 }
 

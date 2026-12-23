@@ -33,9 +33,12 @@ pub struct ResolvedRequest<'a> {
 pub enum ResolvedBody<'a> {
     None,
     Json(String),
+    Xml(String),
     Text(String),
-    /// The enabled fields.
+    /// The enabled fields of a multipart form.
     Form(Vec<ResolvedField<'a>>),
+    /// The enabled fields of a URL-encoded form.
+    FormUrlEncoded(Vec<ResolvedField<'a>>),
     GraphQl {
         query: String,
         variables: String,
@@ -143,8 +146,9 @@ impl<'a> Sendable<'a> {
             .collect();
         let implied_type = match self.body {
             Body::Json(_) | Body::GraphQl { .. } => Some("application/json"),
+            Body::Xml(_) => Some("application/xml"),
             Body::Text(_) => Some("text/plain"),
-            Body::None | Body::Form(_) => None,
+            Body::None | Body::Form(_) | Body::FormUrlEncoded(_) => None,
         };
         if let Some(content_type) = implied_type
             && !headers.contains("content-type")
@@ -168,6 +172,7 @@ fn resolve_body<'a>(body: Body<'a>, scope: &VariableScope) -> ResolvedBody<'a> {
     match body {
         Body::None => ResolvedBody::None,
         Body::Json(text) => ResolvedBody::Json(sub(text)),
+        Body::Xml(text) => ResolvedBody::Xml(sub(text)),
         Body::Text(text) => ResolvedBody::Text(sub(text)),
         Body::GraphQl {
             query,
@@ -183,6 +188,18 @@ fn resolve_body<'a>(body: Body<'a>, scope: &VariableScope) -> ResolvedBody<'a> {
                 .iter()
                 .filter(|f| f.enabled)
                 .map(|f| resolve_field(f, scope))
+                .collect(),
+        ),
+        Body::FormUrlEncoded(fields) => ResolvedBody::FormUrlEncoded(
+            fields
+                .iter()
+                .filter(|f| f.enabled)
+                .map(|f| ResolvedField {
+                    name: sub(&f.key),
+                    // URL-encoded forms are text only; a file field carried
+                    // over from the multipart body contributes its text value.
+                    value: FieldValue::Text(sub(&f.value)),
+                })
                 .collect(),
         ),
     }
@@ -202,23 +219,18 @@ fn resolve_field<'a>(field: &'a FormField, scope: &VariableScope) -> ResolvedFie
     }
 }
 
-/// Whether a form goes as `multipart/form-data`: it has a file field. A
-/// form of text alone goes urlencoded, which is what login-style form
-/// endpoints accept.
-pub fn is_multipart_form(fields: &[ResolvedField<'_>]) -> bool {
-    fields
-        .iter()
-        .any(|f| matches!(f.value, FieldValue::File { .. }))
-}
-
 impl ResolvedBody<'_> {
     /// The body as the text that goes out, for scripts to read: a GraphQL
     /// request's JSON document, or its query when the variables can't be
     /// sent; nothing for no body or a form, which is no one text.
     pub fn sent_text(&self) -> String {
         match self {
-            ResolvedBody::None | ResolvedBody::Form(_) => String::new(),
-            ResolvedBody::Json(text) | ResolvedBody::Text(text) => text.clone(),
+            ResolvedBody::None | ResolvedBody::Form(_) | ResolvedBody::FormUrlEncoded(_) => {
+                String::new()
+            }
+            ResolvedBody::Json(text) | ResolvedBody::Xml(text) | ResolvedBody::Text(text) => {
+                text.clone()
+            }
             ResolvedBody::GraphQl {
                 query,
                 variables,
@@ -376,6 +388,78 @@ mod tests {
         assert_eq!(
             resolved.headers.iter().collect::<Vec<_>>(),
             [("content-type", "text/csv")]
+        );
+    }
+
+    #[test]
+    fn an_xml_body_is_sent_as_application_xml_unless_a_type_is_set() {
+        let mut req = request();
+        req.body.kind = BodyKind::Xml;
+        req.body.text = "<note/>".into();
+        let resolved = req.resolve(None);
+        assert_eq!(
+            resolved.headers.get("Content-Type"),
+            Some("application/xml")
+        );
+        assert_eq!(resolved.body, ResolvedBody::Xml("<note/>".into()));
+
+        req.headers = vec![row("content-type", "application/soap+xml", true)];
+        let resolved = req.resolve(None);
+        assert_eq!(
+            resolved.headers.iter().collect::<Vec<_>>(),
+            [("content-type", "application/soap+xml")]
+        );
+    }
+
+    #[test]
+    fn a_urlencoded_form_uses_every_enabled_row_as_text() {
+        let mut req = request();
+        req.body.kind = BodyKind::FormUrlEncoded;
+        req.body.form = vec![
+            FormField {
+                id: "1".into(),
+                key: "{{k}}".into(),
+                value: "{{v}}".into(),
+                field_type: FormFieldType::Text,
+                enabled: true,
+                file_name: None,
+                file_data: None,
+                mime_type: None,
+            },
+            FormField {
+                id: "2".into(),
+                key: "upload".into(),
+                value: "fallback".into(),
+                field_type: FormFieldType::File,
+                enabled: true,
+                file_name: Some("ignored.png".into()),
+                file_data: Some("aGk=".into()),
+                mime_type: Some("image/png".into()),
+            },
+            FormField {
+                id: "3".into(),
+                key: "off".into(),
+                value: "no".into(),
+                field_type: FormFieldType::Text,
+                enabled: false,
+                file_name: None,
+                file_data: None,
+                mime_type: None,
+            },
+        ];
+        let resolved = req.resolve(Some(&env(&[("k", "name"), ("v", "rustman")])));
+        assert_eq!(
+            resolved.body,
+            ResolvedBody::FormUrlEncoded(vec![
+                ResolvedField {
+                    name: "name".into(),
+                    value: FieldValue::Text("rustman".into()),
+                },
+                ResolvedField {
+                    name: "upload".into(),
+                    value: FieldValue::Text("fallback".into()),
+                },
+            ])
         );
     }
 

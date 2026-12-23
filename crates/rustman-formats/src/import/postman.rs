@@ -660,10 +660,10 @@ impl ImportedBody {
         }
     }
 
-    fn form(form_fields: Vec<FormField>) -> Self {
+    fn form(body_type: BodyType, form_fields: Vec<FormField>) -> Self {
         Self {
             form_fields,
-            ..Self::new(BodyType::FormData, String::new())
+            ..Self::new(body_type, String::new())
         }
     }
 
@@ -682,12 +682,12 @@ impl ImportedBody {
                 Self::new(raw_body_type(language, &text), text)
             }
             Some("graphql") => Self::graphql(body.graphql.as_ref()),
-            Some("formdata") => {
-                Self::form(body.formdata.iter().flatten().map(formdata_field).collect())
-            }
-            // Rustman sends a form without file fields as
-            // application/x-www-form-urlencoded, so this keeps the request as is.
+            Some("formdata") => Self::form(
+                BodyType::FormData,
+                body.formdata.iter().flatten().map(formdata_field).collect(),
+            ),
             Some("urlencoded") => Self::form(
+                BodyType::FormUrlEncoded,
                 body.urlencoded
                     .iter()
                     .flatten()
@@ -723,19 +723,24 @@ impl ImportedBody {
     }
 }
 
-/// A raw body's type from Postman's `language`. Every language but `json`
-/// (text, xml, html, javascript) is text Rustman sends as is. Older exports
-/// have no language, so then the text itself decides.
+/// A raw body's type from Postman's `language`: JSON and XML map to their
+/// own body types, and every other language (text, html, javascript) is text
+/// Rustman sends as is. Older exports have no language, so then the text
+/// itself decides.
 fn raw_body_type(language: Option<&str>, text: &str) -> BodyType {
-    let is_json = match language {
-        Some(language) => language == "json",
-        None => is_json_document(text),
-    };
-    if is_json {
-        BodyType::Json
-    } else {
-        BodyType::Text
+    match language.map(str::to_ascii_lowercase).as_deref() {
+        Some("json") => BodyType::Json,
+        Some("xml") => BodyType::Xml,
+        Some(_) => BodyType::Text,
+        None if is_json_document(text) => BodyType::Json,
+        None if looks_like_xml(text) => BodyType::Xml,
+        None => BodyType::Text,
     }
+}
+
+fn looks_like_xml(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    trimmed.starts_with("<?xml") || trimmed.starts_with('<')
 }
 
 /// A request's auth once Postman's inheritance is resolved, limited to the
@@ -984,8 +989,10 @@ fn export_url(req: &SavedRequest) -> Value {
 fn export_body(req: &SavedRequest) -> Value {
     match req.body_type {
         BodyType::Json => raw_body(&req.body, "json"),
+        BodyType::Xml => raw_body(&req.body, "xml"),
         BodyType::Text => raw_body(&req.body, "text"),
-        BodyType::FormData => export_form(&req.form_data_fields),
+        BodyType::FormData => export_form(&req.form_data_fields, true),
+        BodyType::FormUrlEncoded => export_form(&req.form_data_fields, false),
         BodyType::GraphQL => json!({
             "mode": "graphql",
             "graphql": {
@@ -1005,11 +1012,10 @@ fn raw_body(text: &str, language: &str) -> Value {
     })
 }
 
-/// A form with no file field goes out as `urlencoded`, which is how Rustman
-/// sends it. Any file field, even a disabled one, makes it `formdata`, since
-/// `urlencoded` has no way to keep that field.
-fn export_form(fields: &[FormField]) -> Value {
-    if !fields.iter().any(|f| f.field_type == FormFieldType::File) {
+/// A multipart form keeps file rows in `formdata`; a URL-encoded form is
+/// always `urlencoded` and carries text rows only.
+fn export_form(fields: &[FormField], multipart: bool) -> Value {
+    if !multipart {
         let rows: Vec<Value> = fields
             .iter()
             .map(|f| json!({ "key": f.key, "value": f.value, "disabled": !f.enabled }))
@@ -1954,7 +1960,8 @@ mod import_export_tests {
     #[test]
     fn raw_body_type_follows_the_language_then_the_text() {
         assert_eq!(raw_body_type(Some("json"), "{{payload}}"), BodyType::Json);
-        for language in ["text", "xml", "html", "javascript"] {
+        assert_eq!(raw_body_type(Some("xml"), "{{payload}}"), BodyType::Xml);
+        for language in ["text", "html", "javascript"] {
             assert_eq!(
                 raw_body_type(Some(language), "{\"a\": 1}"),
                 BodyType::Text,
@@ -1963,7 +1970,7 @@ mod import_export_tests {
         }
         assert_eq!(raw_body_type(None, "{\"a\": 1}"), BodyType::Json);
         assert_eq!(raw_body_type(None, "[1, 2]"), BodyType::Json);
-        assert_eq!(raw_body_type(None, "<note>hi</note>"), BodyType::Text);
+        assert_eq!(raw_body_type(None, "<note>hi</note>"), BodyType::Xml);
         assert_eq!(raw_body_type(None, ""), BodyType::Text);
     }
 
@@ -1971,7 +1978,7 @@ mod import_export_tests {
     fn urlencoded_bodies_import_as_text_form_fields() {
         let ic = storefront();
         let refresh = request(&ic, "Refresh token");
-        assert_eq!(refresh.body_type, BodyType::FormData);
+        assert_eq!(refresh.body_type, BodyType::FormUrlEncoded);
         assert_eq!(
             form_rows(refresh),
             [
@@ -1995,7 +2002,7 @@ mod import_export_tests {
     fn forms_without_file_fields_round_trip_as_urlencoded() {
         let mut login = blank_request("req-login", "Log in");
         login.method = HttpMethod::Post;
-        login.body_type = BodyType::FormData;
+        login.body_type = BodyType::FormUrlEncoded;
         let text_field = form_fields().remove(0);
         let mut off = text_field.clone();
         off.key = "remember".into();
@@ -2007,7 +2014,7 @@ mod import_export_tests {
         assert_eq!(exported["item"][0]["request"]["body"]["mode"], "urlencoded");
 
         let got = round_trip(login.clone());
-        assert_eq!(got.body_type, BodyType::FormData);
+        assert_eq!(got.body_type, BodyType::FormUrlEncoded);
         assert_eq!(form_rows(&got), form_rows(&login));
     }
 

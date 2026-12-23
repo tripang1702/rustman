@@ -80,8 +80,10 @@ pub enum BodyKind {
     #[default]
     None,
     Json,
+    Xml,
     Text,
     Form,
+    FormUrlEncoded,
     GraphQl,
 }
 
@@ -103,8 +105,10 @@ pub struct BodySettings {
 pub enum Body<'a> {
     None,
     Json(&'a str),
+    Xml(&'a str),
     Text(&'a str),
     Form(&'a [FormField]),
+    FormUrlEncoded(&'a [FormField]),
     GraphQl {
         query: &'a str,
         variables: &'a str,
@@ -135,8 +139,10 @@ fn select_body<'a>(
     match kind {
         BodyKind::None => Body::None,
         BodyKind::Json => Body::Json(text),
+        BodyKind::Xml => Body::Xml(text),
         BodyKind::Text => Body::Text(text),
         BodyKind::Form => Body::Form(form),
+        BodyKind::FormUrlEncoded => Body::FormUrlEncoded(form),
         BodyKind::GraphQl => Body::GraphQl {
             query: text,
             variables,
@@ -830,8 +836,10 @@ impl From<BodyType> for BodyKind {
         match kind {
             BodyType::None => Self::None,
             BodyType::Json => Self::Json,
+            BodyType::Xml => Self::Xml,
             BodyType::Text => Self::Text,
             BodyType::FormData => Self::Form,
+            BodyType::FormUrlEncoded => Self::FormUrlEncoded,
             BodyType::GraphQL => Self::GraphQl,
         }
     }
@@ -842,8 +850,10 @@ impl From<BodyKind> for BodyType {
         match kind {
             BodyKind::None => Self::None,
             BodyKind::Json => Self::Json,
+            BodyKind::Xml => Self::Xml,
             BodyKind::Text => Self::Text,
             BodyKind::Form => Self::FormData,
+            BodyKind::FormUrlEncoded => Self::FormUrlEncoded,
             BodyKind::GraphQl => Self::GraphQL,
         }
     }
@@ -1551,8 +1561,12 @@ mod tests {
                 operation: "GetThing"
             }
         );
+        body.kind = BodyKind::Xml;
+        assert_eq!(body.effective(), Body::Xml("{\"a\":1}"));
         body.kind = BodyKind::Form;
         assert_eq!(body.effective(), Body::Form(&[]));
+        body.kind = BodyKind::FormUrlEncoded;
+        assert_eq!(body.effective(), Body::FormUrlEncoded(&[]));
     }
 
     fn bearer(token: &str) -> AuthSettings {
@@ -1658,8 +1672,10 @@ mod tests {
         for kind in [
             BodyKind::None,
             BodyKind::Json,
+            BodyKind::Xml,
             BodyKind::Text,
             BodyKind::Form,
+            BodyKind::FormUrlEncoded,
             BodyKind::GraphQl,
         ] {
             assert_eq!(BodyKind::from(BodyType::from(kind)), kind);

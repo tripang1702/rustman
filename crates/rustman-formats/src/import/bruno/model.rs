@@ -74,6 +74,7 @@ pub(super) enum BrunoBody {
     #[default]
     None,
     Json(String),
+    Xml(String),
     Text(String),
     GraphQl {
         query: String,
@@ -411,6 +412,10 @@ impl Converter {
                 req.body_type = BodyType::Json;
                 req.body = text;
             }
+            BrunoBody::Xml(text) => {
+                req.body_type = BodyType::Xml;
+                req.body = text;
+            }
             BrunoBody::Text(text) => {
                 req.body_type = BodyType::Text;
                 req.body = text;
@@ -421,7 +426,7 @@ impl Converter {
                 req.graphql_variables = variables;
             }
             BrunoBody::FormUrlEncoded(fields) => {
-                req.body_type = BodyType::FormData;
+                req.body_type = BodyType::FormUrlEncoded;
                 req.form_data_fields = fields
                     .into_iter()
                     .map(|f| FormField {

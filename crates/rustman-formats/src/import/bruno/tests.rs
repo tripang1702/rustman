@@ -183,7 +183,7 @@ fn classic_bru_all_body_and_auth_variants() {
     assert_eq!(reqs[0].api_key_location, ApiKeyLocation::Query);
 
     assert_eq!(reqs[1].method, HttpMethod::Put);
-    assert_eq!(reqs[1].body_type, BodyType::FormData);
+    assert_eq!(reqs[1].body_type, BodyType::FormUrlEncoded);
     assert_eq!(reqs[1].form_data_fields.len(), 2);
     assert!(!reqs[1].form_data_fields[1].enabled);
     assert_eq!(reqs[1].auth_type, AuthType::None);
@@ -192,7 +192,7 @@ fn classic_bru_all_body_and_auth_variants() {
     assert_eq!(reqs[2].body_type, BodyType::None);
 
     assert_eq!(reqs[3].method, HttpMethod::Delete);
-    assert_eq!(reqs[3].body_type, BodyType::Text);
+    assert_eq!(reqs[3].body_type, BodyType::Xml);
     assert_eq!(reqs[3].body, "<root/>");
 
     assert!(outcome.warnings.iter().any(|w| w.contains("oauth2 auth")));

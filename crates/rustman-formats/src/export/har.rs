@@ -144,6 +144,10 @@ fn export_post_data(req: &SavedRequest) -> Option<Value> {
             "mimeType": "application/json",
             "text": req.body,
         })),
+        BodyType::Xml => Some(json!({
+            "mimeType": "application/xml",
+            "text": req.body,
+        })),
         BodyType::Text => {
             let mime = if looks_like_xml(&req.body) {
                 "application/xml"
@@ -157,34 +161,36 @@ fn export_post_data(req: &SavedRequest) -> Option<Value> {
                 .unwrap_or_else(|_| json!({ "query": req.body }).to_string());
             Some(json!({ "mimeType": "application/json", "text": text }))
         }
-        BodyType::FormData => {
-            let fields: Vec<&_> = req.form_data_fields.iter().filter(|f| f.enabled).collect();
-            if fields.is_empty() {
-                return None;
-            }
-            let multipart = fields.iter().any(|f| f.field_type == FormFieldType::File);
-            let params: Vec<Value> = fields
-                .iter()
-                .map(|f| {
-                    let mut value = json!({ "name": f.key, "value": f.value });
-                    if f.field_type == FormFieldType::File {
-                        if let Some(name) = &f.file_name {
-                            value["fileName"] = json!(name);
-                        }
-                        if let Some(mime) = &f.mime_type {
-                            value["contentType"] = json!(mime);
-                        }
-                    }
-                    value
-                })
-                .collect();
-            Some(if multipart {
-                json!({ "mimeType": "multipart/form-data", "params": params })
-            } else {
-                json!({ "mimeType": "application/x-www-form-urlencoded", "params": params })
-            })
-        }
+        BodyType::FormData => post_form(req, true),
+        BodyType::FormUrlEncoded => post_form(req, false),
     }
+}
+
+fn post_form(req: &SavedRequest, multipart: bool) -> Option<Value> {
+    let fields: Vec<&_> = req.form_data_fields.iter().filter(|f| f.enabled).collect();
+    if fields.is_empty() {
+        return None;
+    }
+    let params: Vec<Value> = fields
+        .iter()
+        .map(|f| {
+            let mut value = json!({ "name": f.key, "value": f.value });
+            if multipart && f.field_type == FormFieldType::File {
+                if let Some(name) = &f.file_name {
+                    value["fileName"] = json!(name);
+                }
+                if let Some(mime) = &f.mime_type {
+                    value["contentType"] = json!(mime);
+                }
+            }
+            value
+        })
+        .collect();
+    Some(if multipart {
+        json!({ "mimeType": "multipart/form-data", "params": params })
+    } else {
+        json!({ "mimeType": "application/x-www-form-urlencoded", "params": params })
+    })
 }
 
 fn looks_like_xml(text: &str) -> bool {

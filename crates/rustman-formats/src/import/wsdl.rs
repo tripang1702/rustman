@@ -666,7 +666,7 @@ fn build_request(
         super::common::key_value("Content-Type", "text/xml; charset=utf-8", true),
         super::common::key_value("SOAPAction", &format!("\"{soap_action}\""), true),
     ];
-    req.body_type = BodyType::Text;
+    req.body_type = BodyType::Xml;
     req.body = envelope(element_name, namespace, schema);
     req
 }
@@ -866,7 +866,7 @@ mod tests {
                 ("SOAPAction", "\"http://example.com/calculator/Add\""),
             ]
         );
-        assert_eq!(add.body_type, BodyType::Text);
+        assert_eq!(add.body_type, BodyType::Xml);
         assert!(
             add.body
                 .starts_with("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
