@@ -2024,6 +2024,7 @@ fn floor_char_boundary(text: &str, byte: usize) -> usize {
 pub fn body_syntax(body_type: &BodyType) -> &'static str {
     match body_type {
         BodyType::Json => "json",
+        BodyType::Xml => "xml",
         // GraphQL has no syntax in the editor's default set, and its queries
         // are brace-delimited — plain text is the honest answer here.
         _ => "txt",
@@ -2039,7 +2040,10 @@ pub fn body_syntax(body_type: &BodyType) -> &'static str {
 /// highlighting follows what is really there, while the declared type still
 /// decides how the request is *sent*.
 pub fn body_syntax_for(body_type: &BodyType, content: &str) -> &'static str {
-    if body_syntax(body_type) == "json" || looks_like_json_body(body_type, content) {
+    let declared = body_syntax(body_type);
+    if declared != "txt" {
+        declared
+    } else if looks_like_json_body(body_type, content) {
         "json"
     } else {
         "txt"
@@ -2429,6 +2433,13 @@ mod body_syntax_tests {
     fn declared_json_always_wins() {
         assert_eq!(body_syntax_for(&BodyType::Json, ""), "json");
         assert_eq!(body_syntax_for(&BodyType::Json, "not json at all"), "json");
+    }
+
+    #[test]
+    fn declared_xml_always_uses_xml_highlighting() {
+        assert_eq!(body_syntax(&BodyType::Xml), "xml");
+        assert_eq!(body_syntax_for(&BodyType::Xml, "<a/>"), "xml");
+        assert_eq!(body_syntax_for(&BodyType::Xml, "{\"a\": 1}"), "xml");
     }
 
     /// The reported bug: JSON pasted into a body whose declared type is not JSON

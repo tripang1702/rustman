@@ -820,7 +820,11 @@ fn apply_body(req: &mut SavedRequest, value: Option<&Value>) {
             req.body_type = BodyType::Json;
             req.body = body_text(body.get("data"));
         }
-        "text" | "xml" | "sparql" | "html" => {
+        "xml" => {
+            req.body_type = BodyType::Xml;
+            req.body = body_text(body.get("data"));
+        }
+        "text" | "sparql" | "html" => {
             req.body_type = BodyType::Text;
             req.body = body_text(body.get("data"));
         }
@@ -848,7 +852,11 @@ fn apply_body(req: &mut SavedRequest, value: Option<&Value>) {
                 .filter_map(|field| form_field(field, multipart))
                 .collect();
             if !fields.is_empty() {
-                req.body_type = BodyType::FormData;
+                req.body_type = if multipart {
+                    BodyType::FormData
+                } else {
+                    BodyType::FormUrlEncoded
+                };
                 req.form_data_fields = fields;
             }
         }

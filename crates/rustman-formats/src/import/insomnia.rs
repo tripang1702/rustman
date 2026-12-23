@@ -372,7 +372,11 @@ fn apply_body(req: &mut SavedRequest, body: Option<&Value>) {
             })
             .collect();
         if !fields.is_empty() {
-            req.body_type = BodyType::FormData;
+            req.body_type = if multipart {
+                BodyType::FormData
+            } else {
+                BodyType::FormUrlEncoded
+            };
             req.form_data_fields = fields;
             return;
         }
@@ -384,11 +388,20 @@ fn apply_body(req: &mut SavedRequest, body: Option<&Value>) {
     text.clone_into(&mut req.body);
     req.body_type = if mime.contains("graphql") {
         BodyType::GraphQL
+    } else if mime.contains("xml") {
+        BodyType::Xml
     } else if mime.contains("json") || (mime.is_empty() && is_json_document(text)) {
         BodyType::Json
+    } else if mime.is_empty() && looks_like_xml(text) {
+        BodyType::Xml
     } else {
         BodyType::Text
     };
+}
+
+fn looks_like_xml(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    trimmed.starts_with("<?xml") || trimmed.starts_with('<')
 }
 
 fn apply_auth(
@@ -518,7 +531,7 @@ mod tests {
         assert_eq!(ic.requests[0].method, HttpMethod::Put);
         assert_eq!(ic.requests[0].auth_type, AuthType::Basic);
         assert_eq!(ic.requests[0].basic_pass, "demo-pass");
-        assert_eq!(ic.requests[0].body_type, BodyType::FormData);
+        assert_eq!(ic.requests[0].body_type, BodyType::FormUrlEncoded);
 
         let folder = &ic.groups[0];
         assert_eq!(folder.name, "Products");

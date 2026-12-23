@@ -1,8 +1,6 @@
 use rustman_core::domain::model::Auth;
 use rustman_core::domain::request::{HttpMethod, graphql_body};
-use rustman_core::domain::resolved::{
-    FieldValue, ResolvedBody, ResolvedField, ResolvedRequest, is_multipart_form,
-};
+use rustman_core::domain::resolved::{FieldValue, ResolvedBody, ResolvedField, ResolvedRequest};
 use rustman_core::url::percent_encode;
 
 /// The request as a multi-line `curl` command, one option per line. Fails
@@ -96,7 +94,7 @@ fn body_args(body: &ResolvedBody<'_>) -> Result<Vec<String>, String> {
     };
     Ok(match body {
         ResolvedBody::None => Vec::new(),
-        ResolvedBody::Json(text) | ResolvedBody::Text(text) => raw(text),
+        ResolvedBody::Json(text) | ResolvedBody::Xml(text) | ResolvedBody::Text(text) => raw(text),
         ResolvedBody::GraphQl {
             query,
             variables,
@@ -108,14 +106,14 @@ fn body_args(body: &ResolvedBody<'_>) -> Result<Vec<String>, String> {
                 raw(&graphql_body(query, variables, operation)?)
             }
         }
-        ResolvedBody::Form(fields) => form_args(fields),
+        ResolvedBody::Form(fields) => form_args(fields, true),
+        ResolvedBody::FormUrlEncoded(fields) => form_args(fields, false),
     })
 }
 
-/// Without any file the form goes as `--data-urlencode`, matching how
-/// Rustman sends it.
-fn form_args(fields: &[ResolvedField<'_>]) -> Vec<String> {
-    let multipart = is_multipart_form(fields);
+/// A multipart form goes as `--form`, a URL-encoded form as
+/// `--data-urlencode`, matching how Rustman sends each.
+fn form_args(fields: &[ResolvedField<'_>], multipart: bool) -> Vec<String> {
     fields
         .iter()
         .filter(|f| !f.name.is_empty())

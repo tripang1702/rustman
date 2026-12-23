@@ -445,6 +445,9 @@ pub enum RequestMsg {
     /// Dismiss the GraphQL completion popup.
     GraphQlCompletionDismissed,
     FormFieldAdded,
+    /// Typing into the form table's placeholder row adds a row.
+    FormFieldAppended(KvField, String),
+    FormFieldToggled(String),
     FormFieldRemoved(String),
     FormFieldKeyChanged(String, String),
     FormFieldValueChanged(String, String),

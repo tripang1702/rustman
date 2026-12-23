@@ -5,9 +5,7 @@ use reqwest::{Client, Method, RequestBuilder};
 use rustman_core::domain::headers::Headers;
 use rustman_core::domain::model::Auth;
 use rustman_core::domain::request::{HttpMethod, graphql_body};
-use rustman_core::domain::resolved::{
-    FieldValue, ResolvedBody, ResolvedField, ResolvedRequest, is_multipart_form,
-};
+use rustman_core::domain::resolved::{FieldValue, ResolvedBody, ResolvedField, ResolvedRequest};
 use rustman_core::url::encode_url;
 
 use crate::auth::auth_header;
@@ -42,7 +40,7 @@ pub(crate) fn build(
     } = request;
     let has_payload =
         !headers.is_empty() || !matches!(&auth, Auth::None) || !matches!(body, ResolvedBody::None);
-    if matches!(&body, ResolvedBody::Form(fields) if is_multipart_form(fields)) {
+    if matches!(&body, ResolvedBody::Form(_)) {
         headers.retain(|name, value| !is_multipart_type(name, value));
     }
     let builder = client.request(reqwest_method(&method), url);
@@ -114,8 +112,14 @@ fn header_map(headers: Headers, auth: &Auth<String>) -> Result<HeaderMap, SendEr
 fn with_body(builder: RequestBuilder, body: ResolvedBody<'_>) -> Result<RequestBuilder, SendError> {
     Ok(match body {
         ResolvedBody::None => builder,
-        ResolvedBody::Json(text) | ResolvedBody::Text(text) if text.is_empty() => builder,
-        ResolvedBody::Json(text) | ResolvedBody::Text(text) => builder.body(text),
+        ResolvedBody::Json(text) | ResolvedBody::Xml(text) | ResolvedBody::Text(text)
+            if text.is_empty() =>
+        {
+            builder
+        }
+        ResolvedBody::Json(text) | ResolvedBody::Xml(text) | ResolvedBody::Text(text) => {
+            builder.body(text)
+        }
         ResolvedBody::GraphQl {
             query, variables, ..
         } if query.trim().is_empty() && variables.trim().is_empty() => builder,
@@ -126,25 +130,25 @@ fn with_body(builder: RequestBuilder, body: ResolvedBody<'_>) -> Result<RequestB
         } => {
             builder.body(graphql_body(&query, &variables, &operation).map_err(SendError::GraphQl)?)
         }
-        ResolvedBody::Form(fields) => with_form(builder, fields)?,
+        ResolvedBody::Form(fields) => with_multipart(builder, fields)?,
+        ResolvedBody::FormUrlEncoded(fields) => {
+            let pairs: Vec<(&str, &str)> = fields
+                .iter()
+                .filter_map(|f| match &f.value {
+                    FieldValue::Text(text) => Some((f.name.as_str(), text.as_str())),
+                    FieldValue::File { .. } => None,
+                })
+                .collect();
+            builder.form(&pairs)
+        }
     })
 }
 
-/// Urlencoded unless [`is_multipart_form`].
-fn with_form(
+/// A multipart/form-data body, files and all.
+fn with_multipart(
     builder: RequestBuilder,
     fields: Vec<ResolvedField<'_>>,
 ) -> Result<RequestBuilder, SendError> {
-    if !is_multipart_form(&fields) {
-        let pairs: Vec<(&str, &str)> = fields
-            .iter()
-            .filter_map(|f| match &f.value {
-                FieldValue::Text(text) => Some((f.name.as_str(), text.as_str())),
-                FieldValue::File { .. } => None,
-            })
-            .collect();
-        return Ok(builder.form(&pairs));
-    }
     let mut form = Form::new();
     for ResolvedField { name, value } in fields {
         form = match value {

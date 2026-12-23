@@ -195,16 +195,20 @@ pub fn every_body_type() -> Vec<BodyType> {
     let all = [
         BodyType::None,
         BodyType::Json,
+        BodyType::Xml,
         BodyType::Text,
         BodyType::FormData,
+        BodyType::FormUrlEncoded,
         BodyType::GraphQL,
     ];
     for b in &all {
         match b {
             BodyType::None
             | BodyType::Json
+            | BodyType::Xml
             | BodyType::Text
             | BodyType::FormData
+            | BodyType::FormUrlEncoded
             | BodyType::GraphQL => {}
         }
     }
@@ -492,6 +496,9 @@ pub fn request_variants() -> Vec<SavedRequest> {
     api_key_query.body_type = BodyType::Json;
     api_key_query.body = "{}".into();
 
+    let xml = xml_variant();
+    let form_urlencoded = form_urlencoded_variant();
+
     let mut out = vec![
         none,
         basic,
@@ -506,6 +513,8 @@ pub fn request_variants() -> Vec<SavedRequest> {
         aws,
         digest,
         ntlm,
+        xml,
+        form_urlencoded,
     ];
     for (i, r) in out.iter_mut().enumerate() {
         r.sort_order = i64::try_from(i).expect("a handful of variants");
@@ -555,6 +564,37 @@ fn aws_variant() -> SavedRequest {
     aws.aws_service = "execute-api".into();
     aws.aws_profile_name = "dev".into();
     aws
+}
+
+fn xml_variant() -> SavedRequest {
+    let mut xml = blank_request("req-xml", "Submit XML order");
+    xml.method = HttpMethod::Post;
+    xml.url = "{{base_url}}/orders.xml".into();
+    xml.body_type = BodyType::Xml;
+    xml.body = "<?xml version=\"1.0\"?>\n<order><id>1</id></order>".into();
+    xml
+}
+
+fn form_urlencoded_variant() -> SavedRequest {
+    let mut form = blank_request("req-form-urlencoded", "Login form");
+    form.method = HttpMethod::Post;
+    form.url = "{{base_url}}/login".into();
+    form.body_type = BodyType::FormUrlEncoded;
+    let field = |id: &str, key: &str, value: &str, enabled: bool| FormField {
+        id: id.into(),
+        key: key.into(),
+        value: value.into(),
+        field_type: FormFieldType::Text,
+        enabled,
+        file_name: None,
+        file_data: None,
+        mime_type: None,
+    };
+    form.form_data_fields = vec![
+        field("ff-user", "user", "rustman", true),
+        field("ff-remember", "remember", "on", false),
+    ];
+    form
 }
 
 fn digest_variant() -> SavedRequest {

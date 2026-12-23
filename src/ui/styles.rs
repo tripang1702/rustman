@@ -4,14 +4,6 @@ use crate::ui::theme::Palette;
 
 // ── Text input ────────────────────────────────────────────────────────────────
 
-/// For kv-table cells (params, headers, cookies): see `components::field::cell`.
-pub fn cell_input(
-    _theme: &iced::Theme,
-    status: iced::widget::text_input::Status,
-) -> iced::widget::text_input::Style {
-    crate::ui::components::field::cell(Palette::tokens(), status)
-}
-
 /// For form fields (auth inputs, the find bar): see `components::field`.
 pub fn field_input(
     _theme: &iced::Theme,

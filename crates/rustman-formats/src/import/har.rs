@@ -202,7 +202,11 @@ fn apply_post_data(req: &mut SavedRequest, post: Option<&Value>) {
             })
             .collect();
         if !fields.is_empty() {
-            req.body_type = BodyType::FormData;
+            req.body_type = if multipart {
+                BodyType::FormData
+            } else {
+                BodyType::FormUrlEncoded
+            };
             req.form_data_fields = fields;
             return;
         }
@@ -212,14 +216,23 @@ fn apply_post_data(req: &mut SavedRequest, post: Option<&Value>) {
         text.clone_into(&mut req.body);
         if mime.contains("graphql") {
             req.body_type = BodyType::GraphQL;
+        } else if mime.contains("xml") {
+            req.body_type = BodyType::Xml;
         } else if mime.contains("json")
             || ((mime.is_empty() || mime.contains("text/plain")) && is_json_document(text))
         {
             req.body_type = BodyType::Json;
+        } else if (mime.is_empty() || mime.contains("text/plain")) && looks_like_xml(text) {
+            req.body_type = BodyType::Xml;
         } else {
             req.body_type = BodyType::Text;
         }
     }
+}
+
+fn looks_like_xml(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    trimmed.starts_with("<?xml") || trimmed.starts_with('<')
 }
 
 #[cfg(test)]

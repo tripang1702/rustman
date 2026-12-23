@@ -231,30 +231,30 @@ fn request_doc_from_parts(
         })
         .collect();
     let non_empty = |text: &str| (!text.is_empty()).then(|| text.to_owned());
+    let form_pairs = |multipart: bool| -> Vec<DocPair> {
+        form_fields
+            .iter()
+            .filter(|field| field.enabled && !field.key.trim().is_empty())
+            .map(|field| DocPair {
+                name: field.key.clone(),
+                value: if multipart && field.field_type == FormFieldType::File {
+                    field
+                        .file_name
+                        .clone()
+                        .map_or_else(|| "[file]".to_owned(), |name| format!("[file: {name}]"))
+                } else {
+                    masked_value(&field.key, &field.value)
+                },
+            })
+            .collect()
+    };
     let (body_type_label, body, form, graphql_variables) = match *body_type {
         BodyType::None => ("none", None, Vec::new(), None),
         BodyType::Json => ("json", non_empty(&snapshot.body), Vec::new(), None),
+        BodyType::Xml => ("xml", non_empty(&snapshot.body), Vec::new(), None),
         BodyType::Text => ("text", non_empty(&snapshot.body), Vec::new(), None),
-        BodyType::FormData => (
-            "form",
-            None,
-            form_fields
-                .iter()
-                .filter(|field| field.enabled && !field.key.trim().is_empty())
-                .map(|field| DocPair {
-                    name: field.key.clone(),
-                    value: if field.field_type == FormFieldType::File {
-                        field
-                            .file_name
-                            .clone()
-                            .map_or_else(|| "[file]".to_owned(), |name| format!("[file: {name}]"))
-                    } else {
-                        masked_value(&field.key, &field.value)
-                    },
-                })
-                .collect(),
-            None,
-        ),
+        BodyType::FormData => ("form", None, form_pairs(true), None),
+        BodyType::FormUrlEncoded => ("form-urlencoded", None, form_pairs(false), None),
         BodyType::GraphQL => (
             "graphql",
             non_empty(&snapshot.body),
@@ -504,11 +504,18 @@ fn render_request(out: &mut String, request: &DocRequest) {
     render_variables(out, &request.variables);
     render_pairs(out, "Headers", &request.headers);
     render_pairs(out, "Query params", &request.params);
-    if request.body_type == "form" {
-        render_pairs(out, "Form body", &request.form);
+    if matches!(request.body_type.as_str(), "form" | "form-urlencoded") {
+        let label = if request.body_type == "form-urlencoded" {
+            "Form URL encoded body"
+        } else {
+            "Form body"
+        };
+        render_pairs(out, label, &request.form);
     } else if let Some(body) = &request.body {
         let label = if request.body_type == "graphql" {
             "GraphQL query"
+        } else if request.body_type == "xml" {
+            "Body (XML)"
         } else {
             "Body"
         };
@@ -776,17 +783,28 @@ mod tests {
             0,
         );
         form_req.body_type = BodyType::FormData;
-        form_req.form_data_fields = vec![FormField {
-            id: "f1".into(),
-            key: "password".into(),
-            value: "form-secret".into(),
+        let field = |id: &str, key: &str, value: &str| FormField {
+            id: id.into(),
+            key: key.into(),
+            value: value.into(),
             field_type: FormFieldType::Text,
             enabled: true,
             file_name: None,
             file_data: None,
             mime_type: None,
-        }];
+        };
+        form_req.form_data_fields = vec![field("f1", "password", "form-secret")];
         group.requests.push(form_req);
+        let mut encoded_req =
+            SavedRequest::new_in_group(collection.id.clone(), Some("g1".into()), "Login".into(), 1);
+        encoded_req.body_type = BodyType::FormUrlEncoded;
+        encoded_req.form_data_fields = vec![field("f2", "user", "rustman")];
+        group.requests.push(encoded_req);
+        let mut xml_req =
+            SavedRequest::new_in_group(collection.id.clone(), Some("g1".into()), "Order".into(), 2);
+        xml_req.body_type = BodyType::Xml;
+        xml_req.body = "<order><id>1</id></order>".into();
+        group.requests.push(xml_req);
         let ic = ImportedCollection {
             collection,
             requests: vec![request],
@@ -826,6 +844,8 @@ mod tests {
         assert!(html.contains("{\"pets\":[]}") || html.contains("{&quot;pets&quot;:[]}"));
         assert!(html.contains("Production"));
         assert!(html.contains("base_url"));
+        assert!(html.contains("Form URL encoded body"));
+        assert!(html.contains("Body (XML)"));
         assert!(html.contains("id=\"docs-data\""));
     }
 

@@ -568,7 +568,7 @@ mod tests {
             .iter()
             .filter_map(|entry| match entry {
                 Entry::Item(item) => Some(item.as_ref()),
-                Entry::Separator => None,
+                Entry::Heading(_) | Entry::Separator => None,
             })
             .collect();
         let labels: Vec<&str> = items.iter().map(|item| item.test_label()).collect();

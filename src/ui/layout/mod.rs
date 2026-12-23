@@ -492,7 +492,7 @@ fn request_pane<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message> 
         RequestTab::Params => request::params::view(tab, state, t),
         RequestTab::Settings => request::settings::view(tab, state, t),
         RequestTab::Headers => request::headers::view(tab, state, t),
-        RequestTab::Body => request::body::view(tab),
+        RequestTab::Body => request::body::view(tab, t),
         RequestTab::Auth => request::auth::view(tab, state),
         RequestTab::Vars => request::vars::view(tab, state, t),
         RequestTab::Scripts => request::scripts::view(tab),

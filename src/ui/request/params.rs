@@ -49,6 +49,8 @@ pub fn view<'a>(tab: &'a RequestTabState, state: &'a AppState, t: &'a Tokens) ->
             key: p.key.as_str(),
             value: p.value.as_str(),
             suffix: None,
+            value_override: None,
+            detail: None,
             key_completion: completion(CompletionField::ParamKey(p.id.clone())),
             value_completion: completion(CompletionField::ParamValue(p.id.clone())),
         })

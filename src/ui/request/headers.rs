@@ -92,6 +92,8 @@ pub fn view<'a>(tab: &'a RequestTabState, state: &'a AppState, t: &'a Tokens) ->
                 .key
                 .eq_ignore_ascii_case("content-type")
                 .then(|| suggestions(i, &h.id, open_menu == Some(MenuId::HeaderSuggestions(i)), t)),
+            value_override: None,
+            detail: None,
             key_completion: completion(CompletionField::HeaderKey(h.id.clone())),
             value_completion: completion(CompletionField::HeaderValue(h.id.clone())),
         })

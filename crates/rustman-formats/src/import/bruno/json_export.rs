@@ -306,7 +306,7 @@ fn parse_json_body(val: Option<&Value>) -> BrunoBody {
                 .unwrap_or("")
                 .to_owned(),
         ),
-        "xml" => BrunoBody::Text(
+        "xml" => BrunoBody::Xml(
             obj.get("xml")
                 .and_then(Value::as_str)
                 .unwrap_or("")

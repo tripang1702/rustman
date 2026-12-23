@@ -569,8 +569,11 @@ impl AppState {
             RequestTab::Body => {
                 tab.body_editor.has_keyboard_focus()
                     || tab.graphql_variables_editor.has_keyboard_focus()
-                    || (tab.body_type == crate::domain::request::BodyType::FormData
-                        && tab.form_viewers.values().any(|v| v.editor().has_keyboard_focus()))
+                    || (matches!(
+                        tab.body_type,
+                        crate::domain::request::BodyType::FormData
+                            | crate::domain::request::BodyType::FormUrlEncoded
+                    ) && tab.form_viewers.values().any(|v| v.editor().has_keyboard_focus()))
             }
             RequestTab::Scripts => {
                 tab.pre_request_editor.has_keyboard_focus()

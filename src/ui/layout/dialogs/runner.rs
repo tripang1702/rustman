@@ -904,7 +904,7 @@ fn request_body_text(request: &rustman_core::domain::model::Request) -> Option<S
     use rustman_core::domain::model::BodyKind;
     match request.body.kind {
         BodyKind::None => None,
-        BodyKind::Json | BodyKind::Text => {
+        BodyKind::Json | BodyKind::Xml | BodyKind::Text => {
             (!request.body.text.is_empty()).then(|| request.body.text.clone())
         }
         BodyKind::GraphQl => {
@@ -917,7 +917,7 @@ fn request_body_text(request: &rustman_core::domain::model::Request) -> Option<S
                 ))
             }
         }
-        BodyKind::Form => {
+        BodyKind::Form | BodyKind::FormUrlEncoded => {
             let lines: Vec<String> = request
                 .body
                 .form

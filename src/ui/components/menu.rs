@@ -25,6 +25,8 @@ pub enum Align {
 
 pub enum Entry<'a, M> {
     Item(Box<Item<'a, M>>),
+    /// A small muted caption grouping the items below it.
+    Heading(String),
     Separator,
 }
 
@@ -117,6 +119,19 @@ fn rows<'a, M: Clone + 'a>(t: &'a Tokens, entries: Vec<Entry<'a, M>>) -> Vec<Ele
         .into_iter()
         .map(|entry| match entry {
             Entry::Item(item) => item_view(t, *item),
+            Entry::Heading(label) => container(
+                text(label.to_ascii_uppercase())
+                    .size(TEXT_SM - 1.0)
+                    .color(t.text_muted),
+            )
+            .padding(Padding {
+                top: SPACE_XS,
+                bottom: 0.0,
+                left: SPACE_MD,
+                right: SPACE_MD,
+            })
+            .width(Length::Fill)
+            .into(),
             Entry::Separator => container(raised_hairline(t)).padding([SPACE_XS, 0.0]).into(),
         })
         .collect()

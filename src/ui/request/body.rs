@@ -1,16 +1,35 @@
 use iced::{
     Background, Border, Color, Element, Length,
-    widget::{Space, button, column, container, row, text},
+    widget::{Space, button, column, container, row, text, text::Wrapping},
 };
 
 use crate::{
     domain::request::{BodyType, FormField, FormFieldType},
     message::{Message, RequestMsg},
     state::tabs::RequestTabState,
-    ui::{icons, theme::Palette},
+    ui::{
+        components::{
+            kv_table::{Actions, Row, kv_table},
+            scroll, tooltip,
+        },
+        icons,
+        theme::{MONO, Palette, SPACE_MD, TEXT_SM, Tokens},
+    },
 };
 
-pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
+const FORM_ACTIONS: Actions<Message> = Actions {
+    toggle: |id| Message::Request(RequestMsg::FormFieldToggled(id)),
+    key: |id, s| Message::Request(RequestMsg::FormFieldKeyChanged(id, s)),
+    value: |id, s| Message::Request(RequestMsg::FormFieldValueChanged(id, s)),
+    remove: |id| Message::Request(RequestMsg::FormFieldRemoved(id)),
+    append: |field, s| Message::Request(RequestMsg::FormFieldAppended(field, s)),
+    paste: Message::pasted,
+};
+
+const MULTIPART_HELP: &str = "Multipart form fields. Add a row for each text value or file to upload.";
+const URLENCODED_HELP: &str = "Form fields are sent as application/x-www-form-urlencoded.";
+
+pub fn view<'a>(tab: &'a RequestTabState, t: &'a Tokens) -> Element<'a, Message> {
     match tab.body_type {
         BodyType::None => container(
             column![
@@ -43,12 +62,14 @@ pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
             }
         }
 
-        BodyType::Text => tab
+        BodyType::Xml | BodyType::Text => tab
             .body_editor
             .view()
             .map(|m| Message::Request(RequestMsg::BodyEdited(m))),
 
-        BodyType::FormData => form_data_view(tab),
+        BodyType::FormData => form_data_view(tab, t, true),
+
+        BodyType::FormUrlEncoded => form_data_view(tab, t, false),
 
         BodyType::GraphQL => crate::ui::request::graphql::view(tab),
     }
@@ -85,34 +106,37 @@ fn json_error_bar<'a>(error: &'a str) -> Element<'a, Message> {
 fn preview_actions<'a>(
     tab: &'a RequestTabState,
     field: &'a FormField,
-) -> Element<'a, Message> {
-    let is_preview = field.field_type == FormFieldType::Text
+    multipart: bool,
+) -> Option<Element<'a, Message>> {
+    let is_preview = (!multipart || field.field_type == FormFieldType::Text)
         && !crate::ui::request::cell::is_inline(&field.value);
     if !is_preview {
-        return Space::new().width(0).into();
+        return None;
     }
     let expanded = tab.form_viewers.contains_key(&field.id);
-    row![
-        button(
-            (if expanded {
-                icons::chevron_down()
-            } else {
-                icons::chevron_right()
-            })
-            .size(10)
-            .color(Palette::text_muted())
-        )
-        .on_press(Message::Request(RequestMsg::FormValueExpandToggled(field.id.clone())))
-        .style(iced::widget::button::text)
-        .padding([3, 4]),
-        button(icons::copy().size(10).color(Palette::text_muted()))
-            .on_press(Message::Request(RequestMsg::FormValueCopy(field.id.clone())))
+    Some(
+        row![
+            button(
+                (if expanded {
+                    icons::chevron_down()
+                } else {
+                    icons::chevron_right()
+                })
+                .size(10)
+                .color(Palette::text_muted())
+            )
+            .on_press(Message::Request(RequestMsg::FormValueExpandToggled(field.id.clone())))
             .style(iced::widget::button::text)
             .padding([3, 4]),
-    ]
-    .spacing(0)
-    .align_y(iced::Alignment::Center)
-    .into()
+            button(icons::copy().size(10).color(Palette::text_muted()))
+                .on_press(Message::Request(RequestMsg::FormValueCopy(field.id.clone())))
+                .style(iced::widget::button::text)
+                .padding([3, 4]),
+        ]
+        .spacing(0)
+        .align_y(iced::Alignment::Center)
+        .into(),
+    )
 }
 
 /// Height of an expanded form value, in pixels. The page editor scrolls
@@ -194,20 +218,10 @@ fn form_value_viewer<'a>(
     )
 }
 
-fn form_data_view(tab: &RequestTabState) -> Element<'_, Message> {
-    let fields = &tab.form_fields;
-    let mut col = column![].spacing(0);
-    for (i, field) in fields.iter().enumerate() {
-        let id = field.id.as_str();
-        let is_file = field.field_type == FormFieldType::File;
-        let accent = Palette::accent();
-        let muted = Palette::text_muted();
-
-        let type_btn = button(
-            text(if is_file { "File" } else { "Text" })
-                .size(10)
-                .color(if is_file { accent } else { muted }),
-        )
+fn form_type_toggle<'a>(id: &'a str, is_file: bool) -> Element<'a, Message> {
+    let accent = Palette::accent();
+    let muted = Palette::text_muted();
+    button(text(if is_file { "File" } else { "Text" }).size(10).color(if is_file { accent } else { muted }))
         .on_press(Message::Request(RequestMsg::FormFieldTypeToggled(id.to_owned())))
         .style(move |_, _| iced::widget::button::Style {
             background: if is_file {
@@ -223,101 +237,77 @@ fn form_data_view(tab: &RequestTabState) -> Element<'_, Message> {
             },
             ..Default::default()
         })
-        .padding([2, 6]);
+        .padding([2, 6])
+        .into()
+}
 
-        let value_widget: Element<Message> = if is_file {
-            let label = field.file_name.as_deref().unwrap_or("Choose file…");
-            row![
-                button(text(label).size(11).color(Palette::text()))
-                    .on_press(Message::Request(RequestMsg::FormFieldPickFile(id.to_owned())))
-                    .style(|_, s| iced::widget::button::Style {
-                        background: Some(Background::Color(
-                            if matches!(s, iced::widget::button::Status::Hovered) {
-                                Palette::surface_raised()
-                            } else {
-                                Palette::surface_high()
-                            }
-                        )),
-                        text_color: Palette::text(),
-                        border: iced::Border {
-                            color: Palette::border_subtle(),
-                            width: 1.0,
-                            radius: 6.0.into()
-                        },
-                        ..Default::default()
-                    })
-                    .padding([4, 10])
-                    .width(Length::Fill),
-            ]
-            .width(Length::Fill)
-            .into()
-        } else {
-            crate::ui::request::cell::text_cell(
-                "Value",
-                &field.value,
-                12.0,
-                [4, 6],
-                Length::Fill,
-                move |s| Message::Request(RequestMsg::FormFieldValueChanged(id.to_owned(), s)),
-            )
-        };
-
-        let row_el = container(
-            row![
-                type_btn,
-                crate::ui::request::cell::text_cell(
-                    "Key",
-                    &field.key,
-                    12.0,
-                    [4, 6],
-                    120,
-                    move |s| Message::Request(RequestMsg::FormFieldKeyChanged(id.to_owned(), s)),
-                ),
-                value_widget,
-                preview_actions(tab, field),
-                button(icons::close().size(10).color(Palette::text_muted()))
-                    .on_press(Message::Request(RequestMsg::FormFieldRemoved(id.to_owned())))
-                    .style(iced::widget::button::text)
-                    .padding([3, 6]),
-            ]
-            .spacing(6)
-            .align_y(iced::Alignment::Center),
-        )
-        .style(move |_| iced::widget::container::Style {
-            background: if i % 2 == 0 {
-                Some(Background::Color(Palette::row_odd()))
-            } else {
-                None
-            },
+fn file_picker<'a>(id: &'a str, field: &'a FormField, t: &'a Tokens) -> Element<'a, Message> {
+    let label = field.file_name.as_deref().unwrap_or("Choose file…");
+    let color = if field.file_name.is_some() {
+        Palette::text()
+    } else {
+        Palette::text_subtle()
+    };
+    // Clip the label inside its own cell so a long file name can never paint
+    // over the Text/File toggle that follows the value column.
+    let clipped = container(
+        text(label)
+            .size(TEXT_SM)
+            .font(MONO)
+            .color(color)
+            .wrapping(Wrapping::None),
+    )
+    .width(Length::Fill)
+    .clip(true);
+    let trigger = button(clipped)
+        .on_press(Message::Request(RequestMsg::FormFieldPickFile(id.to_owned())))
+        .style(move |_, _| iced::widget::button::Style {
+            background: None,
+            text_color: color,
+            border: Border::default(),
             ..Default::default()
         })
-        .padding(iced::Padding {
-            top: 2.0,
-            right: 8.0,
-            bottom: 2.0,
-            left: 8.0,
-        })
+        .padding([0.0, SPACE_MD])
         .width(Length::Fill);
-        col = col.push(row_el);
-        if let Some(expanded) = form_value_viewer(tab, field) {
-            col = col.push(expanded);
-        }
+    match &field.file_name {
+        Some(name) => tooltip::tooltip(t, trigger, name.clone(), None),
+        None => trigger.into(),
     }
-    col = col.push(
-        container(
-            button(
-                row![
-                    text("+").size(13).color(Palette::accent()),
-                    text(" Add field").size(11).color(Palette::text_muted()),
-                ]
-                .spacing(4)
-                .align_y(iced::Alignment::Center),
-            )
-            .on_press(Message::Request(RequestMsg::FormFieldAdded))
-            .style(iced::widget::button::text)
-            .padding([6, 14]),
-        )
-        .width(Length::Fill),
-    );
-    crate::ui::components::scroll::vertical(crate::ui::theme::Palette::tokens(), col).height(Length::Fill).into()
+}
+
+fn form_data_view<'a>(tab: &'a RequestTabState, t: &'a Tokens, multipart: bool) -> Element<'a, Message> {
+    let rows = tab
+        .form_fields
+        .iter()
+        .map(|field| {
+            let id = field.id.as_str();
+            let is_file = multipart && field.field_type == FormFieldType::File;
+            let toggle = multipart.then(|| form_type_toggle(id, is_file));
+            let actions = preview_actions(tab, field, multipart);
+            let suffix = match (toggle, actions) {
+                (Some(toggle), Some(actions)) => Some(
+                    row![toggle, actions]
+                        .spacing(2)
+                        .align_y(iced::Alignment::Center)
+                        .into(),
+                ),
+                (Some(toggle), None) => Some(toggle),
+                (None, Some(actions)) => Some(actions),
+                (None, None) => None,
+            };
+            Row {
+                id,
+                enabled: field.enabled,
+                key: field.key.as_str(),
+                value: field.value.as_str(),
+                suffix,
+                value_override: is_file.then(|| file_picker(id, field, t)),
+                detail: form_value_viewer(tab, field),
+                key_completion: None,
+                value_completion: None,
+            }
+        })
+        .collect();
+    let help = if multipart { MULTIPART_HELP } else { URLENCODED_HELP };
+    scroll::vertical(t, kv_table(t, rows, FORM_ACTIONS, "Add field", Some(help))).into()
 }

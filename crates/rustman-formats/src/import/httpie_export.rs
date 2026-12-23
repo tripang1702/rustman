@@ -62,12 +62,16 @@ pub fn import(json: &str) -> Result<Vec<ImportedCollection>, String> {
         let body_type = match req.body_type.as_deref() {
             Some("json") => BodyType::Json,
             Some("graphql") => BodyType::GraphQL,
+            Some("xml") => BodyType::Xml,
             Some("text" | "plain") => BodyType::Text,
-            Some("form" | "form-data") => BodyType::FormData,
+            Some("form" | "form-data" | "multipart") => BodyType::FormData,
+            Some("form-urlencoded" | "urlencoded") => BodyType::FormUrlEncoded,
             _ => {
                 let trimmed = body.trim();
                 if trimmed.starts_with('{') || trimmed.starts_with('[') {
                     BodyType::Json
+                } else if trimmed.starts_with("<?xml") || trimmed.starts_with('<') {
+                    BodyType::Xml
                 } else if !body.is_empty() {
                     BodyType::Text
                 } else {

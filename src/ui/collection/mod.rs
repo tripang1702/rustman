@@ -338,6 +338,8 @@ fn headers<'a>(page: &'a CollectionPageState, t: &'a Tokens) -> Element<'a, Mess
             key: h.key.as_str(),
             value: h.value.as_str(),
             suffix: None,
+            value_override: None,
+            detail: None,
             key_completion: None,
             value_completion: None,
         })

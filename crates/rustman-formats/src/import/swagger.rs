@@ -247,9 +247,18 @@ impl ImportedBody {
         }
     }
 
-    fn form(form_fields: Vec<FormField>) -> Self {
+    fn xml(text: String, media_type: &str) -> Self {
         Self {
-            body_type: BodyType::FormData,
+            body_type: BodyType::Xml,
+            text,
+            content_type: (essence(media_type) != "application/xml").then(|| media_type.to_owned()),
+            ..Self::none()
+        }
+    }
+
+    fn form(body_type: BodyType, form_fields: Vec<FormField>) -> Self {
+        Self {
+            body_type,
             form_fields,
             ..Self::none()
         }
@@ -275,6 +284,8 @@ impl ImportedBody {
 enum MediaKind {
     Json,
     Form,
+    FormUrlEncoded,
+    Xml,
     Text,
 }
 
@@ -292,8 +303,11 @@ impl MediaKind {
         let essence = essence(media_type);
         match essence.as_str() {
             "application/json" | "text/json" | "*/*" => Self::Json,
-            "multipart/form-data" | "application/x-www-form-urlencoded" => Self::Form,
+            "multipart/form-data" => Self::Form,
+            "application/x-www-form-urlencoded" => Self::FormUrlEncoded,
+            "application/xml" | "text/xml" => Self::Xml,
             _ if essence.ends_with("+json") => Self::Json,
+            _ if essence.ends_with("+xml") => Self::Xml,
             _ => Self::Text,
         }
     }
@@ -301,8 +315,9 @@ impl MediaKind {
     fn rank(self) -> u8 {
         match self {
             Self::Json => 0,
-            Self::Form => 1,
-            Self::Text => 2,
+            Self::Form | Self::FormUrlEncoded => 1,
+            Self::Xml => 2,
+            Self::Text => 3,
         }
     }
 }
@@ -324,16 +339,22 @@ fn extract_request_body_oas3(root: &Value, op: &Value) -> ImportedBody {
 
     for (media_type, media) in candidates {
         let kind = MediaKind::of(media_type);
-        if kind == MediaKind::Form {
+        if matches!(kind, MediaKind::Form | MediaKind::FormUrlEncoded) {
             let fields = form_fields(root, media);
             if !fields.is_empty() {
-                return ImportedBody::form(fields);
+                let body_type = if kind == MediaKind::Form {
+                    BodyType::FormData
+                } else {
+                    BodyType::FormUrlEncoded
+                };
+                return ImportedBody::form(body_type, fields);
             }
             continue;
         }
         if let Some(body) = media_body(root, media) {
             return match kind {
                 MediaKind::Json => ImportedBody::json(body),
+                MediaKind::Xml => ImportedBody::xml(body, media_type),
                 _ => ImportedBody::text(body, media_type),
             };
         }
@@ -429,7 +450,15 @@ fn extract_request_body_swagger(root: &Value, op: &Value) -> ImportedBody {
     if fields.is_empty() {
         ImportedBody::none()
     } else {
-        ImportedBody::form(fields)
+        let multipart = fields.iter().any(|f| f.field_type == FormFieldType::File);
+        ImportedBody::form(
+            if multipart {
+                BodyType::FormData
+            } else {
+                BodyType::FormUrlEncoded
+            },
+            fields,
+        )
     }
 }
 
@@ -1250,15 +1279,12 @@ mod tests {
             }}}}}
         }"#;
         let req = &requests(xml_only)[0];
-        assert_eq!(req.body_type, BodyType::Text);
+        assert_eq!(req.body_type, BodyType::Xml);
         assert_eq!(req.body, "<pet/>");
-        let content_type = req
-            .headers
-            .iter()
-            .find(|h| h.key == "Content-Type")
-            .expect("the media type is sent");
-        assert_eq!(content_type.value, "application/xml");
-        assert!(content_type.enabled);
+        assert!(
+            !req.headers.iter().any(|h| h.key == "Content-Type"),
+            "the XML body type implies application/xml"
+        );
     }
 
     #[test]

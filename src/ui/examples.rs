@@ -180,12 +180,12 @@ fn request_details<'a>(
     }
     match snapshot.body_type {
         BodyType::None => {}
-        BodyType::Json | BodyType::Text => {
+        BodyType::Json | BodyType::Xml | BodyType::Text => {
             if !snapshot.body.is_empty() {
-                let label = if snapshot.body_type == BodyType::Json {
-                    "Body (JSON)"
-                } else {
-                    "Body"
+                let label = match snapshot.body_type {
+                    BodyType::Json => "Body (JSON)",
+                    BodyType::Xml => "Body (XML)",
+                    _ => "Body",
                 };
                 content = content.push(body_block(t, label, &snapshot.body));
             }
@@ -202,13 +202,14 @@ fn request_details<'a>(
                 ));
             }
         }
-        BodyType::FormData => {
+        BodyType::FormData | BodyType::FormUrlEncoded => {
+            let multipart = snapshot.body_type == BodyType::FormData;
             let rows: Vec<(String, String)> = snapshot
                 .form_data_fields
                 .iter()
                 .filter(|field| field.enabled && !field.key.trim().is_empty())
                 .map(|field| {
-                    let value = if field.field_type == FormFieldType::File {
+                    let value = if multipart && field.field_type == FormFieldType::File {
                         field
                             .file_name
                             .clone()
@@ -219,7 +220,12 @@ fn request_details<'a>(
                     (field.key.clone(), value)
                 })
                 .collect();
-            if let Some(form) = pairs(t, "Form body", rows) {
+            let label = if multipart {
+                "Form body"
+            } else {
+                "Form URL encoded body"
+            };
+            if let Some(form) = pairs(t, label, rows) {
                 content = content.push(form);
             }
         }

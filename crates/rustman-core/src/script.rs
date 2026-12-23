@@ -230,7 +230,11 @@ impl ScriptsOutcome {
             // document, and a body at all for one that had none or a form.
             request.body.kind = match request.body.kind {
                 BodyKind::Json | BodyKind::GraphQl => BodyKind::Json,
-                BodyKind::None | BodyKind::Text | BodyKind::Form => BodyKind::Text,
+                BodyKind::None
+                | BodyKind::Xml
+                | BodyKind::Text
+                | BodyKind::Form
+                | BodyKind::FormUrlEncoded => BodyKind::Text,
             };
         }
     }

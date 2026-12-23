@@ -258,6 +258,14 @@ fn export_body(req: &SavedRequest) -> Option<Value> {
                 }
             }))
         }
+        BodyType::Xml => Some(json!({
+            "content": {
+                "application/xml": {
+                    "schema": { "type": "string" },
+                    "example": req.body,
+                }
+            }
+        })),
         BodyType::Text => {
             let media = if looks_like_xml(&req.body) {
                 "application/xml"
@@ -273,7 +281,8 @@ fn export_body(req: &SavedRequest) -> Option<Value> {
                 }
             }))
         }
-        BodyType::FormData => Some(export_form(req)),
+        BodyType::FormData => Some(export_form(req, true)),
+        BodyType::FormUrlEncoded => Some(export_form(req, false)),
         BodyType::GraphQL => {
             let example = graphql_body(&req.body, &req.graphql_variables, &req.graphql_operation)
                 .ok()
@@ -291,11 +300,7 @@ fn export_body(req: &SavedRequest) -> Option<Value> {
     }
 }
 
-fn export_form(req: &SavedRequest) -> Value {
-    let multipart = req
-        .form_data_fields
-        .iter()
-        .any(|f| f.field_type == FormFieldType::File);
+fn export_form(req: &SavedRequest, multipart: bool) -> Value {
     let media = if multipart {
         "multipart/form-data"
     } else {
@@ -307,7 +312,7 @@ fn export_form(req: &SavedRequest) -> Value {
         if field.key.trim().is_empty() {
             continue;
         }
-        if field.field_type == FormFieldType::File {
+        if multipart && field.field_type == FormFieldType::File {
             properties.insert(
                 field.key.clone(),
                 json!({ "type": "string", "format": "binary" }),

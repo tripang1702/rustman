@@ -413,7 +413,7 @@ impl BruDocument {
             Some("none") => BrunoBody::None,
             Some("json") => BrunoBody::Json(self.raw_block("body:json")),
             Some("text") => BrunoBody::Text(self.raw_block("body:text")),
-            Some("xml") => BrunoBody::Text(self.raw_block("body:xml")),
+            Some("xml") => BrunoBody::Xml(self.raw_block("body:xml")),
             Some("sparql") => BrunoBody::Text(self.raw_block("body:sparql")),
             Some("graphql") => BrunoBody::GraphQl {
                 query: self.raw_block("body:graphql"),
@@ -445,7 +445,7 @@ impl BruDocument {
         } else if self.raw_blocks.contains_key("body:text") {
             BrunoBody::Text(self.raw_block("body:text"))
         } else if self.raw_blocks.contains_key("body:xml") {
-            BrunoBody::Text(self.raw_block("body:xml"))
+            BrunoBody::Xml(self.raw_block("body:xml"))
         } else if self.raw_blocks.contains_key("body:sparql") {
             BrunoBody::Text(self.raw_block("body:sparql"))
         } else if self.kv_blocks.contains_key("body:file") {
