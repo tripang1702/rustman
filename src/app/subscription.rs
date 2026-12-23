@@ -40,14 +40,9 @@ pub(crate) fn subscription(state: &AppState) -> Subscription<Message> {
                 WsConn {
                     tab_id: t.id.clone(),
                     url: t.ws.url.clone(),
-                    tls: state.tls_options,
+                    tls: state.tls_for(t.collection_id(), t.accept_invalid_certs),
                     timeout: state.request_timeout(),
-                    proxy: state.proxy_for_collection(
-                        t.saved_as
-                            .as_ref()
-                            .map(|(collection, _)| collection.as_str())
-                            .or(t.scope_collection_id.as_deref()),
-                    ),
+                    proxy: state.proxy_for_collection(t.collection_id()),
                 },
                 ws_stream,
             )

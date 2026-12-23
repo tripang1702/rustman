@@ -349,6 +349,9 @@ pub enum CollectionMsg {
     // Settings → Protocols
     HttpVersionChanged(crate::domain::collection::HttpVersionMode),
     GraphqlVersionChanged(crate::domain::collection::HttpVersionMode),
+    // Settings → TLS
+    AcceptInvalidCertsToggled,
+    AcceptInvalidCertsReset,
 }
 
 // ── Request ───────────────────────────────────────────────────────────────────
@@ -547,6 +550,8 @@ pub enum RequestMsg {
     TagsChanged(String),
     MaxRedirectsChanged(String),
     EncodeUrlToggled,
+    AcceptInvalidCertsToggled,
+    AcceptInvalidCertsReset,
     // WebSocket
     WsConnect,
     WsDisconnect,

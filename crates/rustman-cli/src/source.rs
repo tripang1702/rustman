@@ -34,6 +34,9 @@ pub(crate) struct Loaded {
     /// The app's global proxy for saved collections, or `System` for a
     /// standalone collection file.
     pub(crate) global_proxy: ResolvedProxy,
+    /// The app's saved "ignore certificate errors" setting for saved
+    /// collections; standalone files leave it off.
+    pub(crate) global_accept_invalid_certs: bool,
 }
 
 pub(crate) fn load(options: &RunOptions) -> Result<Loaded, String> {
@@ -62,6 +65,10 @@ pub(crate) fn load(options: &RunOptions) -> Result<Loaded, String> {
                 session.proxy.resolve()
             })
     };
+    let global_accept_invalid_certs = !from_path
+        && saved
+            .as_ref()
+            .is_some_and(|(_, session)| session.accept_invalid_certs);
     let mut env = match (&options.env, workspace) {
         (Some(name), Some(ws)) => saved_env(ws, name)?,
         _ => AppEnvironment {
@@ -120,6 +127,7 @@ pub(crate) fn load(options: &RunOptions) -> Result<Loaded, String> {
         global_variables,
         all_envs,
         global_proxy,
+        global_accept_invalid_certs,
     })
 }
 
@@ -171,11 +179,13 @@ fn resolve_data_dir(chosen: Option<&Path>) -> PathBuf {
     )
 }
 
-/// The session settings the CLI honours: the global scripts and global proxy.
+/// The session settings the CLI honours: the global scripts, global proxy
+/// and global TLS certificate policy.
 #[derive(Default)]
 struct SavedSettings {
     global: Scripts,
     proxy: ProxySettings,
+    accept_invalid_certs: bool,
 }
 
 /// The app's saved workspace and session settings. A directory without the
@@ -189,6 +199,8 @@ fn saved_data(data_dir: &Path) -> Result<(Workspace, SavedSettings), String> {
         global_test_script: String,
         #[serde(default)]
         proxy_settings: ProxySettings,
+        #[serde(default)]
+        tls_accept_invalid_certs: bool,
     }
     if !data_dir.join("rustman.db").is_file() {
         return Err(format!(
@@ -206,6 +218,7 @@ fn saved_data(data_dir: &Path) -> Result<(Workspace, SavedSettings), String> {
                 ..Scripts::default()
             },
             proxy: session.proxy_settings,
+            accept_invalid_certs: session.tls_accept_invalid_certs,
         },
         Ok(None) => SavedSettings::default(),
         Err(e) => {
@@ -299,6 +312,76 @@ mod tests {
             reporter_junit: None,
             reporter_html: None,
         }
+    }
+
+    #[test]
+    fn load_reads_saved_global_collection_and_request_tls_settings() {
+        use rustman_core::domain::collection::{Collection, CollectionSettings, SavedRequest};
+        use rustman_core::store::Change;
+        use rustman_formats::import::{ExportOptions, native_export};
+
+        let dir = TempDir::new("cli-source-tls");
+        let mut collection = Collection::new("Shop".into());
+        collection.settings = Some(Box::new(CollectionSettings {
+            accept_invalid_certs: Some(true),
+            ..CollectionSettings::default()
+        }));
+        let mut request = SavedRequest::new_in(collection.id.clone(), "One".into());
+        request.url = "https://example.test/one".into();
+        request.accept_invalid_certs = Some(false);
+        let mut store = SqliteStore::open(dir.path()).unwrap();
+        store
+            .apply(&[
+                Change::PutCollection(collection),
+                Change::PutRequest(Box::new(request)),
+            ])
+            .unwrap();
+        store
+            .save_session(&serde_json::json!({ "tls_accept_invalid_certs": true }))
+            .unwrap();
+        drop(store);
+
+        let mut options = options_for(dir.path());
+        options.source = "Shop".into();
+        options.data_dir = Some(dir.path().to_path_buf());
+        let loaded = load(&options).unwrap();
+        assert!(loaded.global_accept_invalid_certs);
+        let saved = &loaded.collections[0];
+        assert_eq!(
+            saved.collection.settings_or_default().accept_invalid_certs,
+            Some(true)
+        );
+        assert_eq!(saved.all_requests()[0].accept_invalid_certs, Some(false));
+
+        let file = dir.path().join("standalone.json");
+        let exported = ImportedCollection {
+            collection: saved.collection.clone(),
+            requests: saved
+                .all_requests()
+                .iter()
+                .map(|request| (*request).clone())
+                .collect(),
+            groups: Vec::new(),
+        };
+        std::fs::write(&file, native_export(&exported, ExportOptions::default())).unwrap();
+        let mut file_options = options_for(&file);
+        file_options.data_dir = Some(dir.path().to_path_buf());
+        let from_file = load(&file_options).unwrap();
+        assert!(
+            !from_file.global_accept_invalid_certs,
+            "standalone files ignore the app session's global TLS setting"
+        );
+        assert_eq!(
+            from_file.collections[0]
+                .collection
+                .settings_or_default()
+                .accept_invalid_certs,
+            Some(true)
+        );
+        assert_eq!(
+            from_file.collections[0].all_requests()[0].accept_invalid_certs,
+            Some(false)
+        );
     }
 
     #[test]

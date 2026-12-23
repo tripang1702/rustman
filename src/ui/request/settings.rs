@@ -1,10 +1,12 @@
-//! The Settings tab: how this request is sent, over the app-wide defaults.
+//! The Settings tab: how this request is sent, over inherited defaults.
 
-use iced::widget::{column, container, text, text_input, toggler};
-use iced::{Background, Element, Length};
+use iced::widget::{column, container, row, text, text_input, toggler};
+use iced::{Alignment, Background, Element, Length};
 
+use crate::app::AppState;
 use crate::message::{Message, RequestMsg};
 use crate::state::tabs::RequestTabState;
+use crate::ui::components::button::{self as button_component, Size, Variant};
 use crate::ui::components::{Surface, field, scroll};
 use crate::ui::theme::{
     CONTROL_MD, LINE_MD, LINE_SM, SPACE_LG, SPACE_MD, SPACE_XL, SPACE_XS, TEXT_CAPTION, TEXT_MD,
@@ -20,9 +22,13 @@ const TOGGLE_SIZE: f32 = 18.0;
 /// Space around the whole page, matching the table tabs.
 const PAGE_PADDING: f32 = SPACE_LG;
 
-const HELP: &str = "These settings apply to this request only. Leave them blank to use the app defaults (Settings → General).";
+const HELP: &str = "These settings apply to this request only. Leave them blank to inherit the collection or app defaults.";
 
-pub fn view<'a>(tab: &'a RequestTabState, t: &'a Tokens) -> Element<'a, Message> {
+pub fn view<'a>(
+    tab: &'a RequestTabState,
+    state: &'a AppState,
+    t: &'a Tokens,
+) -> Element<'a, Message> {
     let timeout = input(t, "30000", &tab.timeout_text, 140.0)
         .on_input(|v| Message::Request(RequestMsg::TimeoutChanged(v)));
     let timeout_hint = match tab.timeout_ms {
@@ -54,6 +60,33 @@ pub fn view<'a>(tab: &'a RequestTabState, t: &'a Tokens) -> Element<'a, Message>
         Message::Request(RequestMsg::EncodeUrlToggled),
     );
 
+    let inherited_invalid_certs = state.inherited_accept_invalid_certs(tab);
+    let effective_invalid_certs = tab.accept_invalid_certs.unwrap_or(inherited_invalid_certs);
+    let mut invalid_certs_control = row![switch(
+        t,
+        effective_invalid_certs,
+        Message::Request(RequestMsg::AcceptInvalidCertsToggled),
+    )]
+    .spacing(SPACE_MD)
+    .align_y(Alignment::Center);
+    if tab.accept_invalid_certs.is_some() {
+        invalid_certs_control = invalid_certs_control.push(
+            button_component::button(t, "Use inherited", Variant::Ghost, Size::Compact)
+                .on_press(Message::Request(RequestMsg::AcceptInvalidCertsReset)),
+        );
+    }
+    let invalid_certs_state = if tab.accept_invalid_certs.is_some() {
+        "Overrides the inherited setting for this request"
+    } else if state.collection_accept_invalid_certs(tab.collection_id()).is_some() {
+        "Using the collection setting"
+    } else {
+        "Using the global setting"
+    };
+    let invalid_certs_hint = format!(
+        "Accept self-signed, internal-CA and mismatched certificates, like curl -k. {invalid_certs_state} (currently {}).",
+        if effective_invalid_certs { "On" } else { "Off" }
+    );
+
     let tags = input(t, "smoke, auth", &tab.tags_text, 240.0)
         .on_input(|v| Message::Request(RequestMsg::TagsChanged(v)));
 
@@ -72,6 +105,12 @@ pub fn view<'a>(tab: &'a RequestTabState, t: &'a Tokens) -> Element<'a, Message>
             "Encode URL",
             "Percent-encode the path and query before sending, as typed in the URL bar.".to_owned(),
             control(encode),
+        ),
+        setting_row(
+            t,
+            "Ignore certificate errors",
+            invalid_certs_hint,
+            control(invalid_certs_control),
         ),
         setting_row(
             t,
@@ -181,5 +220,6 @@ mod tests {
         assert_eq!(tab.follow_redirects, None);
         assert_eq!(tab.max_redirects, None);
         assert_eq!(tab.encode_url, None);
+        assert_eq!(tab.accept_invalid_certs, None);
     }
 }

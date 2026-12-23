@@ -45,6 +45,9 @@ pub struct Request {
     pub follow_redirects: Option<bool>,
     pub max_redirects: Option<usize>,
     pub encode_url: Option<bool>,
+    /// Per-request TLS certificate policy; `None` inherits the collection's
+    /// setting (and then the app/CLI default).
+    pub accept_invalid_certs: Option<bool>,
     /// Variables that apply to this request only.
     pub request_vars: Vec<crate::domain::environment::EnvVariable>,
     /// Tags on the request; carried so saving from a tab keeps them.
@@ -980,6 +983,7 @@ impl From<SavedRequest> for Request {
             follow_redirects: r.follow_redirects,
             max_redirects: r.max_redirects,
             encode_url: r.encode_url,
+            accept_invalid_certs: r.accept_invalid_certs,
             request_vars: r.request_vars,
             tags: r.tags,
         }
@@ -1069,6 +1073,7 @@ impl From<Request> for SavedRequest {
             follow_redirects: r.follow_redirects,
             max_redirects: r.max_redirects,
             encode_url: r.encode_url,
+            accept_invalid_certs: r.accept_invalid_certs,
             request_vars: r.request_vars,
             tags: r.tags,
             examples: Vec::new(),
@@ -1188,6 +1193,8 @@ struct SavedRequestRef<'a> {
     max_redirects: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     encode_url: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accept_invalid_certs: Option<bool>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     request_vars: &'a [crate::domain::environment::EnvVariable],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
@@ -1286,6 +1293,7 @@ impl Serialize for Request {
             follow_redirects: self.follow_redirects,
             max_redirects: self.max_redirects,
             encode_url: self.encode_url,
+            accept_invalid_certs: self.accept_invalid_certs,
             request_vars: &self.request_vars,
             tags: &self.tags,
             examples: &[],

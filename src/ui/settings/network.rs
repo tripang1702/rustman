@@ -126,7 +126,7 @@ pub fn view<'a>(state: &'a AppState, t: &'static Tokens) -> Element<'a, Message>
                     ),
                     toggle(
                         "Ignore certificate errors",
-                        "Accept self-signed, internal-CA and mismatched certificates on every request, like curl -k, until you turn this off. The status bar warns while it's on.",
+                        "Accept self-signed, internal-CA and mismatched certificates by default, like curl -k. Collections and requests can override this; the status bar warns while the global setting is on.",
                         tls.accept_invalid_certs,
                         TlsOption::AcceptInvalidCerts,
                     ),

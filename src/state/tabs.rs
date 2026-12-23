@@ -371,6 +371,9 @@ pub struct RequestTabState {
     pub max_redirects: Option<usize>,
     pub max_redirects_text: String,
     pub encode_url: Option<bool>,
+    /// Per-request TLS certificate policy; `None` inherits the collection's
+    /// setting (and then the app default).
+    pub accept_invalid_certs: Option<bool>,
     /// Variables saved with this request (request scope). Edited from the
     /// saved request; carried so a send resolves them.
     pub request_vars: Vec<rustman_core::domain::environment::EnvVariable>,
@@ -510,6 +513,7 @@ pub struct EditSnapshot {
     max_redirects: Option<usize>,
     max_redirects_text: String,
     encode_url: Option<bool>,
+    accept_invalid_certs: Option<bool>,
     request_vars: Vec<rustman_core::domain::environment::EnvVariable>,
     tags_text: String,
 }
@@ -724,6 +728,7 @@ impl RequestTabState {
             follow_redirects: self.follow_redirects,
             max_redirects: self.max_redirects,
             encode_url: self.encode_url,
+            accept_invalid_certs: self.accept_invalid_certs,
             request_vars: self
                 .request_vars
                 .iter()
@@ -777,6 +782,14 @@ impl RequestTabState {
 
     pub fn new() -> Self {
         Self::from_parts(EditorText::EMPTY)
+    }
+
+    /// The collection this tab's request belongs or resolves against, if any.
+    pub fn collection_id(&self) -> Option<&str> {
+        self.saved_as
+            .as_ref()
+            .map(|(collection, _)| collection.as_str())
+            .or(self.scope_collection_id.as_deref())
     }
 
     /// A fresh tab whose editors open on `text`. Every editor is built here
@@ -890,6 +903,7 @@ impl RequestTabState {
             max_redirects: None,
             max_redirects_text: String::new(),
             encode_url: None,
+            accept_invalid_certs: None,
             request_vars: Vec::new(),
             tags_text: String::new(),
             saved_group_id: None,
@@ -990,6 +1004,7 @@ impl RequestTabState {
             max_redirects: self.max_redirects,
             max_redirects_text: self.max_redirects_text.clone(),
             encode_url: self.encode_url,
+            accept_invalid_certs: self.accept_invalid_certs,
             request_vars: self.request_vars.clone(),
             tags_text: self.tags_text.clone(),
         }
@@ -1092,6 +1107,10 @@ impl RequestTabState {
             max_redirects: replace(&mut self.max_redirects, s.max_redirects),
             max_redirects_text: replace(&mut self.max_redirects_text, s.max_redirects_text),
             encode_url: replace(&mut self.encode_url, s.encode_url),
+            accept_invalid_certs: replace(
+                &mut self.accept_invalid_certs,
+                s.accept_invalid_certs,
+            ),
             request_vars: replace(&mut self.request_vars, s.request_vars),
             tags_text: replace(&mut self.tags_text, s.tags_text),
         };
@@ -1562,6 +1581,7 @@ impl RequestTabState {
             max_redirects: req.max_redirects,
             max_redirects_text: req.max_redirects.map(|v| v.to_string()).unwrap_or_default(),
             encode_url: req.encode_url,
+            accept_invalid_certs: req.accept_invalid_certs,
             request_vars: req.request_vars.clone(),
             tags_text: req.tags.join(", "),
             saved_group_id: req.group_id.clone(),
@@ -1706,6 +1726,7 @@ impl RequestTabState {
             max_redirects: snap.max_redirects,
             max_redirects_text: snap.max_redirects.map(|v| v.to_string()).unwrap_or_default(),
             encode_url: snap.encode_url,
+            accept_invalid_certs: snap.accept_invalid_certs,
             request_vars: snap.request_vars,
             tags_text: snap.tags.join(", "),
             saved_group_id: snap.saved_group_id,
@@ -2294,6 +2315,8 @@ pub struct TabSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encode_url: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_invalid_certs: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_group_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub request_vars: Vec<rustman_core::domain::environment::EnvVariable>,
@@ -2390,6 +2413,7 @@ impl From<&RequestTabState> for TabSnapshot {
             follow_redirects: t.follow_redirects,
             max_redirects: t.max_redirects,
             encode_url: t.encode_url,
+            accept_invalid_certs: t.accept_invalid_certs,
             saved_group_id: t.saved_group_id.clone(),
             request_vars: t.request_vars.clone(),
             tags: rustman_core::runner::parse_tag_list(&t.tags_text),

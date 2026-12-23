@@ -1200,6 +1200,22 @@ work.
 > effective proxy up front, and applies collection overrides. **PAC**
 > (`FindProxyForURL` scripts) is not supported and remains deferred: it needs
 > a JS evaluator.
+>
+> **Certificate policy (Dec 2026, done):** The global "Ignore certificate
+> errors" setting can be overridden per collection (Settings → TLS,
+> `CollectionSettings.accept_invalid_certs`, additive and omitted when `None`)
+> and per request (`SavedRequest`/`Request`/tab state, also additive).
+> Resolution is request → collection → global in the app, shared runner and
+> CLI; a collection's saved policy change propagates to all its requests and
+> open tabs in the same transaction, while request overrides remain editable
+> and can reset to inherited. `ClientPool` caches clients per resolved proxy
+> and effective policy, and the app applies the policy to sends, collection
+> runs, GraphQL introspection, OAuth 2.0 token fetches, source refresh and
+> WebSocket connections. `rustman-cli` honors the saved session's global
+> policy for saved collections (and `--insecure`) plus collection/request
+> overrides; standalone files default to verified TLS. A collection or
+> request can either accept invalid certificates while the global setting is
+> off or enforce verification while it is on. gRPC remains on hold.
 
 **Bruno reference:** `get-started/configure/proxy-config.md`.
 

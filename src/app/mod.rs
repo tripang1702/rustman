@@ -460,20 +460,77 @@ impl AppState {
         }
     }
 
+    /// The certificate override saved on collection `collection_id`, if any.
+    pub(crate) fn collection_accept_invalid_certs(
+        &self,
+        collection_id: Option<&str>,
+    ) -> Option<bool> {
+        collection_id
+            .and_then(|id| self.collections.iter().find(|c| c.id == id))
+            .and_then(|collection| collection.settings_or_default().accept_invalid_certs)
+    }
+
+    /// The effective certificate override for a request: the request's own
+    /// choice, then its collection's; `None` falls back to the global setting.
+    pub(crate) fn accept_invalid_certs_for(
+        &self,
+        collection_id: Option<&str>,
+        request: Option<bool>,
+    ) -> Option<bool> {
+        request.or_else(|| self.collection_accept_invalid_certs(collection_id))
+    }
+
+    /// The effective "ignore certificate errors" value for a request.
+    pub(crate) fn effective_accept_invalid_certs(
+        &self,
+        collection_id: Option<&str>,
+        request: Option<bool>,
+    ) -> bool {
+        self.accept_invalid_certs_for(collection_id, request)
+            .unwrap_or(self.tls_options.accept_invalid_certs)
+    }
+
+    /// The TLS options a request is sent with: the global settings with the
+    /// request/collection certificate override applied.
+    pub(crate) fn tls_for(
+        &self,
+        collection_id: Option<&str>,
+        request: Option<bool>,
+    ) -> crate::services::http::TlsOptions {
+        let mut tls = self.tls_options;
+        if let Some(value) = self.accept_invalid_certs_for(collection_id, request) {
+            tls.accept_invalid_certs = value;
+        }
+        tls
+    }
+
+    /// The certificate value a request inherits when it has no override of
+    /// its own: its collection's choice, or the global setting.
+    pub(crate) fn inherited_accept_invalid_certs(
+        &self,
+        tab: &crate::state::tabs::RequestTabState,
+    ) -> bool {
+        self.effective_accept_invalid_certs(tab.collection_id(), None)
+    }
+
     /// Lazily build the HTTP client for `proxy` on first use so TLS cert
-    /// loading does not block the initial render.
+    /// loading does not block the initial render. `accept_invalid_certs`
+    /// overrides the global certificate policy for this request when set; the
+    /// pool caches the resulting client separately from the global policy.
     ///
     /// Clients are cached in the pool because each owns its connection pool.
-    /// They are built from `tls_options` and the proxy mode, so any change
-    /// there must call `invalidate_http_client` — otherwise a new setting
-    /// would silently have no effect until restart. Fails when TLS can't be
-    /// set up at all (as with a broken system certificate store) or the proxy
-    /// configuration is invalid.
-    pub(crate) fn http_for(
+    /// They are built from `tls_options`, the certificate override and the
+    /// proxy mode, so any change to the global settings must call
+    /// `invalidate_http_client` — otherwise a new setting would silently have
+    /// no effect until restart. Fails when TLS can't be set up at all (as with
+    /// a broken system certificate store) or the proxy configuration is
+    /// invalid.
+    pub(crate) fn http_for_with(
         &self,
         proxy: &crate::domain::proxy::ResolvedProxy,
+        accept_invalid_certs: Option<bool>,
     ) -> Result<reqwest::Client, String> {
-        self.http_pool.client_for(proxy)
+        self.http_pool.client_for_with(proxy, accept_invalid_certs)
     }
 
     /// Drops every cached HTTP client so the next request picks up new

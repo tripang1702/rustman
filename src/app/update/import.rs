@@ -141,7 +141,8 @@ fn fetch_source(
     done: impl FnOnce(Result<Fetched, String>) -> Message + Send + 'static,
 ) -> Task<Message> {
     let proxy = state.proxy_for_collection(collection_id);
-    let client = match state.http_for(&proxy) {
+    let accept_invalid_certs = state.collection_accept_invalid_certs(collection_id);
+    let client = match state.http_for_with(&proxy, accept_invalid_certs) {
         Ok(client) => client,
         Err(e) => return Task::done(done(Err(format!("Couldn't set up the HTTP client: {e}")))),
     };
@@ -151,6 +152,7 @@ fn fetch_source(
         timeout: state.request_timeout(),
         body_limit: crate::consts::IMPORT_FILE_LIMIT,
         proxy,
+        accept_invalid_certs,
         ..SendOptions::default()
     };
     Task::perform(

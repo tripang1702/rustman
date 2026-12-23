@@ -1015,6 +1015,30 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
             tab.encode_url = Some(!tab.encode_url.unwrap_or(false));
             tab.modified = true;
         }
+        RequestMsg::AcceptInvalidCertsToggled => {
+            let collection_id = tab.collection_id().map(str::to_owned);
+            let inherited = collection_id
+                .as_deref()
+                .and_then(|id| {
+                    state
+                        .collections
+                        .iter()
+                        .find(|c| c.id == id)
+                        .and_then(|c| c.settings_or_default().accept_invalid_certs)
+                })
+                .unwrap_or(state.tls_options.accept_invalid_certs);
+            let effective = tab.accept_invalid_certs.unwrap_or(inherited);
+            let next = Some(!effective);
+            if tab.accept_invalid_certs != next {
+                tab.accept_invalid_certs = next;
+                tab.modified = true;
+            }
+        }
+        RequestMsg::AcceptInvalidCertsReset => {
+            if tab.accept_invalid_certs.take().is_some() {
+                tab.modified = true;
+            }
+        }
         RequestMsg::ForTab(..) => {}
         RequestMsg::NewTab => {
             state.collection_page = None;
@@ -1899,7 +1923,10 @@ fn edit_class(tab: &RequestTabState, msg: &RequestMsg) -> EditClass {
                 Discrete(Keeps::Fields)
             }
         }
-        M::FollowRedirectsToggled | M::EncodeUrlToggled => Discrete(Keeps::Fields),
+        M::FollowRedirectsToggled
+        | M::EncodeUrlToggled
+        | M::AcceptInvalidCertsToggled => Discrete(Keeps::Fields),
+        M::AcceptInvalidCertsReset => picked(tab.accept_invalid_certs.is_some(), Keeps::Fields),
         M::VarAdded => Discrete(Keeps::Fields),
         M::VarRemoved(id) => picked(tab.request_vars.iter().any(|v| &v.id == id), Keeps::Fields),
         M::VarToggled(id) | M::VarSecretToggled(id) | M::VarKindChanged(id, _) => {
@@ -4463,13 +4490,14 @@ mod bulk_edit_tests {
         let mut state = crate::app::scratch_state(dir.path().to_path_buf());
         let tab = state.tabs.active_tab();
         assert_eq!(
-            (tab.timeout_ms, tab.follow_redirects, tab.max_redirects, tab.encode_url),
-            (None, None, None, None)
+            (tab.timeout_ms, tab.follow_redirects, tab.max_redirects, tab.encode_url, tab.accept_invalid_certs),
+            (None, None, None, None, None)
         );
 
         let _ = handle(&mut state, RequestMsg::TimeoutChanged("5000".into()));
         let _ = handle(&mut state, RequestMsg::MaxRedirectsChanged("3".into()));
         let _ = handle(&mut state, RequestMsg::EncodeUrlToggled);
+        let _ = handle(&mut state, RequestMsg::AcceptInvalidCertsToggled);
         let _ = handle(&mut state, RequestMsg::FollowRedirectsToggled);
         let _ = handle(&mut state, RequestMsg::FollowRedirectsToggled);
         let _ = handle(&mut state, RequestMsg::FollowRedirectsToggled);
@@ -4480,6 +4508,7 @@ mod bulk_edit_tests {
         assert_eq!(tab.timeout_ms, Some(5000));
         assert_eq!(tab.max_redirects, Some(3));
         assert_eq!(tab.encode_url, Some(true));
+        assert_eq!(tab.accept_invalid_certs, Some(true));
         assert_eq!(tab.follow_redirects, Some(false), "toggled off after on and off");
         assert!(tab.modified);
 
@@ -4487,17 +4516,26 @@ mod bulk_edit_tests {
         assert_eq!(model.timeout_ms, Some(5000));
         assert_eq!(model.max_redirects, Some(3));
         assert_eq!(model.encode_url, Some(true));
+        assert_eq!(model.accept_invalid_certs, Some(true));
         assert_eq!(model.follow_redirects, Some(false));
         assert_eq!(model.tags, ["smoke", "auth"]);
 
         // Clearing a field goes back to inheriting the app default.
         let _ = handle(&mut state, RequestMsg::TimeoutChanged(String::new()));
         let _ = handle(&mut state, RequestMsg::MaxRedirectsChanged(String::new()));
+        let _ = handle(&mut state, RequestMsg::AcceptInvalidCertsReset);
         let tab = state.tabs.active_tab();
-        assert_eq!((tab.timeout_ms, tab.max_redirects), (None, None));
         assert_eq!(
-            (tab.to_request().timeout_ms, tab.to_request().max_redirects),
-            (None, None)
+            (tab.timeout_ms, tab.max_redirects, tab.accept_invalid_certs),
+            (None, None, None)
+        );
+        assert_eq!(
+            (
+                tab.to_request().timeout_ms,
+                tab.to_request().max_redirects,
+                tab.to_request().accept_invalid_certs,
+            ),
+            (None, None, None)
         );
     }
 
@@ -4508,6 +4546,7 @@ mod bulk_edit_tests {
         let _ = handle(&mut state, RequestMsg::TimeoutChanged("7000".into()));
         let _ = handle(&mut state, RequestMsg::MaxRedirectsChanged("4".into()));
         let _ = handle(&mut state, RequestMsg::EncodeUrlToggled);
+        let _ = handle(&mut state, RequestMsg::AcceptInvalidCertsToggled);
         let _ = handle(&mut state, RequestMsg::FollowRedirectsToggled);
         let _ = handle(&mut state, RequestMsg::TagsChanged("smoke, auth".into()));
 
@@ -4516,6 +4555,7 @@ mod bulk_edit_tests {
         assert_eq!(snap.timeout_ms, Some(7000));
         assert_eq!(snap.max_redirects, Some(4));
         assert_eq!(snap.encode_url, Some(true));
+        assert_eq!(snap.accept_invalid_certs, Some(true));
         assert_eq!(snap.follow_redirects, Some(false));
 
         let restored = crate::state::tabs::RequestTabState::from_snapshot(snap);
@@ -4524,8 +4564,41 @@ mod bulk_edit_tests {
         assert_eq!(restored.max_redirects, Some(4));
         assert_eq!(restored.max_redirects_text, "4");
         assert_eq!(restored.encode_url, Some(true));
+        assert_eq!(restored.accept_invalid_certs, Some(true));
         assert_eq!(restored.follow_redirects, Some(false));
         assert_eq!(restored.tags_text, "smoke, auth");
+    }
+
+    #[test]
+    fn request_certificate_toggle_overrides_collection_and_can_reset_or_undo() {
+        let dir = TempDir::new("request-tls-inherit");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let mut collection = crate::domain::collection::Collection::new("API".into());
+        collection.settings = Some(Box::new(
+            crate::domain::collection::CollectionSettings {
+                accept_invalid_certs: Some(true),
+                ..Default::default()
+            },
+        ));
+        let collection_id = collection.id.clone();
+        state.collections.push(collection);
+        let tab = state.tabs.active_tab_mut();
+        tab.scope_collection_id = Some(collection_id);
+        tab.url = "https://api.test".into();
+        assert_eq!(tab.accept_invalid_certs, None);
+
+        // Inherited from the collection (on), so the first toggle pins it off.
+        let _ = handle(&mut state, RequestMsg::AcceptInvalidCertsToggled);
+        assert_eq!(state.tabs.active_tab().accept_invalid_certs, Some(false));
+        let _ = handle(&mut state, RequestMsg::AcceptInvalidCertsReset);
+        assert_eq!(state.tabs.active_tab().accept_invalid_certs, None);
+        let _ = handle(&mut state, RequestMsg::AcceptInvalidCertsToggled);
+        assert_eq!(state.tabs.active_tab().accept_invalid_certs, Some(false));
+        // Undoing the toggle brings back the inherited state.
+        let _ = handle(&mut state, RequestMsg::Undo);
+        assert_eq!(state.tabs.active_tab().accept_invalid_certs, None);
+        let _ = handle(&mut state, RequestMsg::Redo);
+        assert_eq!(state.tabs.active_tab().accept_invalid_certs, Some(false));
     }
 }
 

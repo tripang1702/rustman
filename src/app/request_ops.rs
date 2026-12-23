@@ -116,6 +116,7 @@ pub(crate) fn apply_collection_request(
     let folder_refs: Vec<&_> = chain.iter().collect();
     let collection = settings.auth.to_auth_settings();
     request.auth = resolve_auth_settings(&request.auth, &folder_refs, Some(&collection));
+    request.accept_invalid_certs = settings.resolve_accept_invalid_certs(request.accept_invalid_certs);
 }
 
 /// Sends the active tab the way [`Runner::run`] does, split where the app
@@ -162,7 +163,7 @@ pub(crate) fn send_request(state: &mut AppState) -> Task<Message> {
         scope.set_runtime_var(name, value);
     }
     let proxy = state.proxy_for_collection(Some(model.collection_id.as_str()));
-    let client = match state.http_for(&proxy) {
+    let client = match state.http_for_with(&proxy, model.accept_invalid_certs) {
         Ok(client) => client,
         Err(e) => {
             fail_before_sending(state, format!("Couldn't set up the HTTP client: {e}"));
@@ -282,7 +283,7 @@ pub(crate) fn introspect_graphql(state: &mut AppState) -> Task<Message> {
         apply_collection_request(&mut model, &settings, &state.groups);
     }
     let proxy = state.proxy_for_collection(Some(model.collection_id.as_str()));
-    let client = match state.http_for(&proxy) {
+    let client = match state.http_for_with(&proxy, model.accept_invalid_certs) {
         Ok(client) => client,
         Err(error) => {
             let tab = state.tabs.active_tab_mut();
@@ -767,15 +768,22 @@ mod tests {
             bearer_token: "collection-token".into(),
             ..CollectionAuth::default()
         };
+        settings.accept_invalid_certs = Some(true);
 
         let mut inherited: Request = SavedRequest::new_in("col".into(), "r".into()).into();
         inherited.auth.active = AuthKind::Inherit;
         apply_collection_request(&mut inherited, &settings, &[]);
+        assert_eq!(inherited.accept_invalid_certs, Some(true));
         let resolved = inherited.resolve_in(&VariableScope::empty());
         assert_eq!(
             resolved.auth.header(),
             Some(("Authorization", "Bearer collection-token".into()))
         );
+
+        let mut override_certs: Request = SavedRequest::new_in("col".into(), "r".into()).into();
+        override_certs.accept_invalid_certs = Some(false);
+        apply_collection_request(&mut override_certs, &settings, &[]);
+        assert_eq!(override_certs.accept_invalid_certs, Some(false));
 
         let mut explicit: Request = SavedRequest::new_in("col".into(), "r".into()).into();
         explicit.auth.active = AuthKind::Bearer;
@@ -1239,6 +1247,7 @@ mod tests {
         state.tabs.open_request(&request);
         let tab_id = state.tabs.active_tab().id.clone();
         state.tabs.active_tab_mut().url = "https://api.example.com/pets?page=2".into();
+        state.tabs.active_tab_mut().accept_invalid_certs = Some(true);
 
         let task = save_request(
             &mut state,
@@ -1254,10 +1263,12 @@ mod tests {
 
         let saved = &state.requests["api"][0];
         assert_eq!(saved.url, "https://api.example.com/pets?page=2");
+        assert_eq!(saved.accept_invalid_certs, Some(true));
         assert_eq!(saved.description, "Lists every pet");
         assert_eq!(saved.examples.len(), 1);
         assert_eq!(saved.examples[0].name, "Happy path");
         let stored = storage::get_requests(&state.db(), "api").unwrap();
+        assert_eq!(stored[0].accept_invalid_certs, Some(true));
         assert_eq!(stored[0].description, "Lists every pet");
         assert_eq!(stored[0].examples.len(), 1);
     }
