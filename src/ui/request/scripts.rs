@@ -1,6 +1,6 @@
 use iced::{
     Element, Length,
-    widget::{Space, column, container, row, text},
+    widget::{Space, column, container, row},
 };
 
 use crate::{
@@ -8,6 +8,7 @@ use crate::{
     state::tabs::RequestTabState,
     ui::{styles, theme::Palette},
 };
+use crate::ui::widgets::font::text;
 
 pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
     let pre_request: Element<Message> = tab

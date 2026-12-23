@@ -2,7 +2,7 @@
 //! they choose `Inherit`. `Inherit` defers to the parent folder, then the
 //! collection; every other choice, No Auth included, stops the chain here.
 
-use iced::widget::{Space, column, container, pick_list, row, text, text_editor, text_input};
+use iced::widget::{Space, column, container, row, text_editor};
 use iced::{Alignment, Background, Border, Element, Length, Padding};
 
 use crate::app::AppState;
@@ -15,8 +15,9 @@ use crate::ui::components::auth_forms::{
 use crate::ui::components::scroll;
 use crate::ui::styles;
 use crate::ui::theme::{
-    HAIRLINE, MONO, RADIUS_SM, SPACE_MD, SPACE_XS, TEXT_CAPTION, TEXT_SM, Tokens, UI_FONT_MEDIUM,
+    HAIRLINE, mono, RADIUS_SM, SPACE_MD, SPACE_XS, TEXT_CAPTION, TEXT_SM, Tokens, ui_font_medium,
 };
+use crate::ui::widgets::font::{pick_list, text, text_input};
 
 use super::{Dialog, cancel, title};
 
@@ -282,7 +283,7 @@ pub(in crate::ui::layout) fn folder_auth_dialog(state: &AppState) -> Element<'_,
     let scripts = column![
         text("Scripts")
             .size(TEXT_SM)
-            .font(UI_FONT_MEDIUM)
+            .font(ui_font_medium())
             .color(t.on_raised.text_muted),
         script_editor(
             t,
@@ -348,7 +349,7 @@ fn script_editor<'a>(
 ) -> Element<'a, Message> {
     let editor = text_editor(content)
         .on_action(on_action)
-        .font(MONO)
+        .font(mono())
         .size(TEXT_SM)
         .height(Length::Fill)
         .padding(SPACE_MD)
@@ -370,7 +371,7 @@ fn script_editor<'a>(
     column![
         text(label)
             .size(TEXT_SM)
-            .font(UI_FONT_MEDIUM)
+            .font(ui_font_medium())
             .color(t.on_raised.text_muted),
         text(description).size(TEXT_CAPTION).color(t.text_subtle),
         container(editor).height(Length::Fixed(110.0)),

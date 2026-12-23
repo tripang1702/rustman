@@ -8,7 +8,7 @@ use crate::state::sidebar::{DeleteTarget, RenameTarget};
 use crate::ui::components::menu::{self, Entry, Item};
 use crate::ui::components::tooltip::shortcut;
 use crate::ui::icons;
-use crate::ui::theme::{Tokens, UI_FONT};
+use crate::ui::theme::{Tokens, ui_font};
 
 use super::model::{Row, RowKind};
 
@@ -23,7 +23,7 @@ pub fn row_menu(t: &'static Tokens, row: &Row) -> Element<'static, Message> {
     let delete = |msg: SidebarMsg| -> Entry<'static, Message> {
         Item::new("Delete", side(msg))
             .icon(icons::trash())
-            .styled(t.on_raised.status.error, UI_FONT)
+            .styled(t.on_raised.status.error, ui_font())
             .into()
     };
     match &row.kind {
@@ -160,7 +160,7 @@ pub fn row_menu(t: &'static Tokens, row: &Row) -> Element<'static, Message> {
                     }),
                 )
                 .icon(icons::trash())
-                .styled(t.on_raised.status.error, UI_FONT)
+                .styled(t.on_raised.status.error, ui_font())
                 .into(),
             );
         }

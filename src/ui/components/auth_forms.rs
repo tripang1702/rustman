@@ -1,7 +1,7 @@
 //! Shared OAuth 2.0 and AWS SigV4 auth forms, used by the request Auth tab,
 //! the collection Auth tab and the folder auth dialog.
 
-use iced::widget::{Space, checkbox, column, pick_list, row, text, text_input};
+use iced::widget::{Space, checkbox, column, row};
 use iced::{Alignment, Color, Element, Length};
 use rustman_core::domain::collection::CollectionAuth;
 use rustman_core::domain::request::{KeyValue, OAuth2Grant, TokenPlacement};
@@ -15,6 +15,7 @@ use crate::ui::components::{Surface, field};
 use crate::ui::icons;
 use crate::ui::styles;
 use crate::ui::theme::{SPACE_MD, TEXT_CAPTION, TEXT_SM, Tokens};
+use crate::ui::widgets::font::{pick_list, text, text_input};
 
 const LABEL_WIDTH: f32 = 96.0;
 const CHECKBOX: f32 = 14.0;

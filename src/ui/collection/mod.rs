@@ -7,9 +7,7 @@ mod settings;
 
 use std::rc::Rc;
 
-use iced::widget::{
-    Space, checkbox, column, container, pick_list, row, text, text_editor, text_input,
-};
+use iced::widget::{Space, checkbox, column, container, row, text_editor};
 use iced::{Alignment, Background, Border, Element, Length, Padding};
 
 use crate::app::AppState;
@@ -27,11 +25,12 @@ use crate::ui::components::{field, scroll, tooltip};
 use crate::ui::icons;
 use crate::ui::styles;
 use crate::ui::theme::{
-    CONTROL_MD, HAIRLINE, ICON_MD, LINE_LG, MONO, RADIUS_SM, SPACE_2XL, SPACE_LG, SPACE_MD,
+    CONTROL_MD, HAIRLINE, ICON_MD, LINE_LG, mono, RADIUS_SM, SPACE_2XL, SPACE_LG, SPACE_MD,
     SPACE_XL, SPACE_XS, TAB_STRIP_HEIGHT, TEXT_CAPTION, TEXT_LG, TEXT_MD, TEXT_SM, Tokens,
-    UI_FONT_MEDIUM, line,
+    ui_font_medium, line,
 };
 use crate::ui::widgets::kv_table as bulk;
+use crate::ui::widgets::font::{pick_list, text, text_input};
 
 const CONTENT_WIDTH: f32 = 760.0;
 const SCRIPT_HEIGHT: f32 = 260.0;
@@ -94,7 +93,7 @@ fn page_header<'a>(
         text(&collection.name)
             .size(TEXT_LG)
             .line_height(line(LINE_LG))
-            .font(UI_FONT_MEDIUM)
+            .font(ui_font_medium())
             .color(t.text),
         text("Collection")
             .size(TEXT_CAPTION)
@@ -195,7 +194,7 @@ fn overview<'a>(
     let content = column![
         text("Collection overview")
             .size(TEXT_LG)
-            .font(UI_FONT_MEDIUM)
+            .font(ui_font_medium())
             .color(t.text),
         text("A summary of what this collection contains and where it came from.")
             .size(TEXT_SM)
@@ -237,7 +236,7 @@ fn overview<'a>(
 fn stat_card<'a>(t: &'a Tokens, value: String, label: &'static str) -> Element<'a, Message> {
     container(
         column![
-            text(value).size(TEXT_LG).font(UI_FONT_MEDIUM).color(t.text),
+            text(value).size(TEXT_LG).font(ui_font_medium()).color(t.text),
             text(label).size(TEXT_CAPTION).color(t.text_muted),
         ]
         .spacing(2.0),
@@ -264,7 +263,7 @@ fn stat_card<'a>(t: &'a Tokens, value: String, label: &'static str) -> Element<'
 fn info_row<'a>(
     t: &'a Tokens,
     label: &'static str,
-    value: impl text::IntoFragment<'a>,
+    value: impl iced::widget::text::IntoFragment<'a>,
 ) -> Element<'a, Message> {
     row![
         text(label)
@@ -287,7 +286,7 @@ fn section_panel<'a>(
         column![
             text(title)
                 .size(TEXT_MD)
-                .font(UI_FONT_MEDIUM)
+                .font(ui_font_medium())
                 .color(t.text),
             Space::new().height(SPACE_XS),
             content.into(),
@@ -349,7 +348,7 @@ fn headers<'a>(page: &'a CollectionPageState, t: &'a Tokens) -> Element<'a, Mess
         column![
             text("Collection headers")
                 .size(TEXT_MD)
-                .font(UI_FONT_MEDIUM)
+                .font(ui_font_medium())
                 .color(t.text),
             text("Sent with every request in this collection. A request header with the same name takes precedence.")
                 .size(TEXT_SM)
@@ -443,7 +442,7 @@ fn vars<'a>(page: &'a CollectionPageState, state: &'a AppState, t: &'a Tokens) -
         column![
             text("Pre Request")
                 .size(TEXT_MD)
-                .font(UI_FONT_MEDIUM)
+                .font(ui_font_medium())
                 .color(t.text),
             text("Available to every request in the collection as {{name}} variables.")
                 .size(TEXT_SM)
@@ -455,7 +454,7 @@ fn vars<'a>(page: &'a CollectionPageState, state: &'a AppState, t: &'a Tokens) -
         column![
             text("Post Response")
                 .size(TEXT_MD)
-                .font(UI_FONT_MEDIUM)
+                .font(ui_font_medium())
                 .color(t.text),
             text("Variables stored for post-response workflows in this collection.")
                 .size(TEXT_SM)
@@ -478,7 +477,7 @@ fn editor<'a>(
 ) -> Element<'a, Message> {
     let widget = text_editor(content)
         .on_action(on_action)
-        .font(MONO)
+        .font(mono())
         .size(TEXT_SM)
         .height(Length::Fill)
         .padding(SPACE_MD)
@@ -509,7 +508,7 @@ fn editor_section<'a>(
     column![
         text(title)
             .size(TEXT_MD)
-            .font(UI_FONT_MEDIUM)
+            .font(ui_font_medium())
             .color(t.text),
         text(hint).size(TEXT_SM).color(t.text_muted),
         Space::new().height(SPACE_XS),
@@ -532,7 +531,7 @@ fn script<'a>(page: &'a CollectionPageState, t: &'a Tokens) -> Element<'a, Messa
         column![
             text("Script flow")
                 .size(TEXT_MD)
-                .font(UI_FONT_MEDIUM)
+                .font(ui_font_medium())
                 .color(t.text),
             text(flow_hint).size(TEXT_SM).color(t.text_muted),
         ]
@@ -638,7 +637,7 @@ fn checkbox_style(t: &Tokens, status: iced::widget::checkbox::Status) -> iced::w
 
 fn small_heading<'a>(t: &'a Tokens, title: &'static str, description: &'static str) -> Element<'a, Message> {
     column![
-        text(title).size(TEXT_MD).font(UI_FONT_MEDIUM).color(t.text),
+        text(title).size(TEXT_MD).font(ui_font_medium()).color(t.text),
         text(description).size(TEXT_SM).color(t.text_muted),
     ]
     .spacing(2.0)

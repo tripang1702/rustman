@@ -1,7 +1,7 @@
 //! The collection runner dialog: request picks, environment, iterations and
 //! data file, run controls, live results and the selected request/response.
 
-use iced::widget::{Space, checkbox, column, container, pick_list, row, text, text_input};
+use iced::widget::{Space, checkbox, column, container, row};
 use iced::{Alignment, Background, Border, Element, Length};
 
 use crate::app::tree::collection_from_state;
@@ -17,10 +17,11 @@ use crate::ui::components::{field, hairline, scroll, tooltip, Surface};
 use crate::ui::icons;
 use crate::ui::styles;
 use crate::ui::theme::{
-    CONTROL_MD, HAIRLINE, ICON_MD, LINE_MD, LINE_SM, MONO, RADIUS_XS, SPACE_2XL, SPACE_LG,
+    CONTROL_MD, HAIRLINE, ICON_MD, LINE_MD, LINE_SM, mono, RADIUS_XS, SPACE_2XL, SPACE_LG,
     SPACE_MD, SPACE_XL, SPACE_XS, TEXT_CAPTION, TEXT_MD, TEXT_SM, Tokens,
-    UI_FONT_MEDIUM, line,
+    ui_font_medium, line,
 };
+use crate::ui::widgets::font::{pick_list, text, text_input};
 
 use super::{label, note, panel, title};
 
@@ -56,7 +57,7 @@ pub(in crate::ui::layout) fn runner_dialog(state: &AppState) -> Element<'_, Mess
         row![
             icons::play().size(ICON_MD).color(t.accent_text),
             title(t, "Collection runner"),
-            container(text(phase_label).size(TEXT_CAPTION).font(UI_FONT_MEDIUM).color(phase_color))
+            container(text(phase_label).size(TEXT_CAPTION).font(ui_font_medium()).color(phase_color))
                 .padding([2.0, SPACE_MD])
                 .style(move |_| container::Style {
                     background: Some(Background::Color(t.accent_soft)),
@@ -153,7 +154,7 @@ pub(in crate::ui::layout) fn runner_dialog(state: &AppState) -> Element<'_, Mess
             t,
             column![
                 row![
-                    text("Requests").size(TEXT_MD).font(UI_FONT_MEDIUM).color(t.text),
+                    text("Requests").size(TEXT_MD).font(ui_font_medium()).color(t.text),
                     Space::new().width(Length::Fill),
                     text(format!(
                         "{} / {}",
@@ -500,7 +501,7 @@ fn request_list<'a>(state: &'a AppState, t: &'a Tokens, active: bool) -> Element
             check(t, selected, toggle),
             text(request.method.as_str())
                 .size(TEXT_CAPTION)
-                .font(MONO)
+                .font(mono())
                 .color(t.on_raised.methods.for_method(request.method.as_str())),
             text(rustman_core::text::head_capped(&request.name, 64).to_owned())
                 .size(TEXT_SM)
@@ -533,7 +534,7 @@ fn results_panel<'a>(state: &'a AppState, t: &'a Tokens, active: bool) -> Elemen
         .and_then(|index| outcomes.get(index));
 
     let heading = row![
-        text("Results").size(TEXT_MD).font(UI_FONT_MEDIUM).color(t.text),
+        text("Results").size(TEXT_MD).font(ui_font_medium()).color(t.text),
         Space::new().width(Length::Fill),
         text(format!("{} of {}", outcomes.len(), runner.planned_total.max(outcomes.len())))
             .size(TEXT_CAPTION)
@@ -587,7 +588,7 @@ fn table_header<'a>(t: &'a Tokens) -> Element<'a, Message> {
     let caption = |label: &'static str| {
         text(label)
             .size(TEXT_CAPTION)
-            .font(UI_FONT_MEDIUM)
+            .font(ui_font_medium())
             .color(t.on_raised.text_muted)
     };
     row![
@@ -632,7 +633,7 @@ fn outcome_row<'a>(
         container(
             text(result_label)
                 .size(TEXT_CAPTION)
-                .font(UI_FONT_MEDIUM)
+                .font(ui_font_medium())
                 .color(result_color)
         )
         .width(Length::Fixed(COL_RESULT)),
@@ -645,7 +646,7 @@ fn outcome_row<'a>(
         container(
             text(outcome.method.as_str())
                 .size(TEXT_CAPTION)
-                .font(MONO)
+                .font(mono())
                 .color(t.on_raised.methods.for_method(outcome.method.as_str()))
         )
         .width(Length::Fixed(COL_METHOD)),
@@ -708,18 +709,18 @@ fn outcome_detail<'a>(
     let header = row![
         text(result_label)
             .size(TEXT_CAPTION)
-            .font(UI_FONT_MEDIUM)
+            .font(ui_font_medium())
             .color(result_color),
         text(format!("#{}", outcome.iteration))
             .size(TEXT_CAPTION)
             .color(t.on_raised.text_muted),
         text(outcome.method.as_str())
             .size(TEXT_CAPTION)
-            .font(MONO)
+            .font(mono())
             .color(t.on_raised.methods.for_method(outcome.method.as_str())),
         text(rustman_core::text::head_capped(&outcome.name, 64).to_owned())
             .size(TEXT_SM)
-            .font(UI_FONT_MEDIUM)
+            .font(ui_font_medium())
             .color(t.text),
         Space::new().width(Length::Fill),
         if outcome.skipped {
@@ -864,7 +865,7 @@ fn outcome_detail<'a>(
 fn section_label<'a>(t: &'a Tokens, label: &'static str) -> Element<'a, Message> {
     text(label)
         .size(TEXT_CAPTION)
-        .font(UI_FONT_MEDIUM)
+        .font(ui_font_medium())
         .color(t.on_raised.text_muted)
         .into()
 }
@@ -872,7 +873,7 @@ fn section_label<'a>(t: &'a Tokens, label: &'static str) -> Element<'a, Message>
 fn mono_line<'a>(t: &'a Tokens, value: String) -> Element<'a, Message> {
     text(value)
         .size(TEXT_SM)
-        .font(MONO)
+        .font(mono())
         .line_height(line(LINE_MD))
         .color(t.text)
         .into()
@@ -882,7 +883,7 @@ fn mono_block<'a>(t: &'a Tokens, value: String) -> Element<'a, Message> {
     container(
         text(value)
             .size(TEXT_CAPTION + 1.0)
-            .font(MONO)
+            .font(mono())
             .line_height(line(LINE_SM))
             .color(t.text),
     )

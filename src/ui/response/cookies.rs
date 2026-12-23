@@ -1,6 +1,6 @@
 use iced::{
     Background, Border, Element, Length,
-    widget::{column, container, row, text},
+    widget::{column, container, row},
 };
 
 use crate::{
@@ -8,6 +8,7 @@ use crate::{
     state::tabs::RequestTabState,
     ui::{theme::Palette, widgets::kv_table},
 };
+use crate::ui::widgets::font::text;
 
 pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
     let Some(resp) = &tab.response else {
@@ -29,7 +30,7 @@ pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
                     text("#")
                         .size(10)
                         .color(Palette::text_subtle())
-                        .font(crate::ui::theme::MONO),
+                        .font(crate::ui::theme::mono()),
                 )
                 .width(32)
                 .padding([3, 4]),
@@ -37,7 +38,7 @@ pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
                     text("Name")
                         .size(10)
                         .color(Palette::text_subtle())
-                        .font(crate::ui::theme::MONO),
+                        .font(crate::ui::theme::mono()),
                 )
                 .width(180)
                 .padding([3, 4]),
@@ -45,7 +46,7 @@ pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
                     text("Value")
                         .size(10)
                         .color(Palette::text_subtle())
-                        .font(crate::ui::theme::MONO),
+                        .font(crate::ui::theme::mono()),
                 )
                 .width(Length::Fill)
                 .padding([3, 4]),
@@ -81,7 +82,7 @@ pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
                         text(format!("{}", i + 1))
                             .size(10)
                             .color(Palette::text_subtle())
-                            .font(crate::ui::theme::MONO),
+                            .font(crate::ui::theme::mono()),
                     )
                     .width(32)
                     .padding([2, 4]),
@@ -89,7 +90,7 @@ pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
                         text(name)
                             .size(11)
                             .color(Palette::accent())
-                            .font(crate::ui::theme::MONO),
+                            .font(crate::ui::theme::mono()),
                     )
                     .width(180)
                     .padding([2, 4]),
@@ -97,7 +98,7 @@ pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
                         text(value)
                             .size(11)
                             .color(Palette::text())
-                            .font(crate::ui::theme::MONO),
+                            .font(crate::ui::theme::mono()),
                     )
                     .width(Length::Fill)
                     .padding([2, 4]),

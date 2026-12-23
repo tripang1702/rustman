@@ -1,7 +1,7 @@
 //! The request pane's tab bar. On the Body tab its end holds the Format
 //! action and the body-type menu, so the body starts right under the bar.
 
-use iced::widget::{row, text};
+use iced::widget::{row};
 use iced::{Alignment, Element};
 
 use crate::domain::request::BodyType;
@@ -14,6 +14,7 @@ use crate::ui::components::tab_bar::{Tab, TabBar};
 use crate::ui::components::{icon_button, tooltip};
 use crate::ui::icons;
 use crate::ui::theme::{SPACE_XS, TEXT_SM, Tokens};
+use crate::ui::widgets::font::text;
 
 const TABS: [(RequestTab, &str); 7] = [
     (RequestTab::Params, "Params"),

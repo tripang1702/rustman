@@ -1,13 +1,14 @@
 //! Text buttons: one shape (radius 6), three variants, four heights.
 
-use iced::widget::{Button, Text, container, row, text};
+use iced::widget::{Button, Text, container, row};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::ui::components::Surface;
 use crate::ui::theme::{
     CONTROL_LG, CONTROL_MD, CONTROL_SM, CONTROL_XL, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_XL,
-    TEXT_MD, TEXT_SM, Tokens, UI_FONT, UI_FONT_MEDIUM,
+    TEXT_MD, TEXT_SM, Tokens, ui_font, ui_font_medium,
 };
+use crate::ui::widgets::font::text;
 
 /// Opacity of a hovered danger fill over its surface.
 pub const DANGER_HOVER_ALPHA: f32 = 0.88;
@@ -74,7 +75,7 @@ impl Size {
 /// A text button. Add `.on_press(..)`; without it the button renders disabled.
 pub fn button<'a, M: 'a>(
     t: &'a Tokens,
-    label: impl text::IntoFragment<'a>,
+    label: impl iced::widget::text::IntoFragment<'a>,
     variant: Variant,
     size: Size,
 ) -> Button<'a, M> {
@@ -85,7 +86,7 @@ pub fn button<'a, M: 'a>(
 pub fn button_on<'a, M: 'a>(
     t: &'a Tokens,
     surface: Surface,
-    label: impl text::IntoFragment<'a>,
+    label: impl iced::widget::text::IntoFragment<'a>,
     variant: Variant,
     size: Size,
 ) -> Button<'a, M> {
@@ -96,7 +97,7 @@ pub fn button_on<'a, M: 'a>(
 pub fn button_with_icon<'a, M: 'a>(
     t: &'a Tokens,
     icon: Text<'a>,
-    label: impl text::IntoFragment<'a>,
+    label: impl iced::widget::text::IntoFragment<'a>,
     variant: Variant,
     size: Size,
 ) -> Button<'a, M> {
@@ -106,7 +107,7 @@ pub fn button_with_icon<'a, M: 'a>(
 /// A text button with a trailing icon (a disclosure chevron).
 pub fn button_with_trailing_icon<'a, M: 'a>(
     t: &'a Tokens,
-    label: impl text::IntoFragment<'a>,
+    label: impl iced::widget::text::IntoFragment<'a>,
     icon: Text<'a>,
     variant: Variant,
     size: Size,
@@ -118,12 +119,12 @@ fn build<'a, M: 'a>(
     t: &'a Tokens,
     surface: Surface,
     leading: Option<Text<'a>>,
-    label: impl text::IntoFragment<'a>,
+    label: impl iced::widget::text::IntoFragment<'a>,
     trailing: Option<Text<'a>>,
     variant: Variant,
     size: Size,
 ) -> Button<'a, M> {
-    let font = if size == Size::Compact { UI_FONT } else { UI_FONT_MEDIUM };
+    let font = if size == Size::Compact { ui_font() } else { ui_font_medium() };
     let mut content = row![].spacing(SPACE_MD - 2.0).align_y(Alignment::Center);
     if let Some(icon) = leading {
         content = content.push(icon.size(TEXT_SM));
@@ -143,12 +144,12 @@ fn build<'a, M: 'a>(
 /// place without moving the row).
 pub fn fixed<'a, M: 'a>(
     t: &'a Tokens,
-    label: impl text::IntoFragment<'a>,
+    label: impl iced::widget::text::IntoFragment<'a>,
     variant: Variant,
     size: Size,
     width: f32,
 ) -> Button<'a, M> {
-    let font = if size == Size::Compact { UI_FONT } else { UI_FONT_MEDIUM };
+    let font = if size == Size::Compact { ui_font() } else { ui_font_medium() };
     iced::widget::button(container(text(label).size(size.text_size()).font(font)).center(Length::Fill))
         .width(width)
         .height(size.height())

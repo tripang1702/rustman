@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use iced::widget::{Space, checkbox, column, container, row, pick_list, text, text_input};
+use iced::widget::{Space, checkbox, column, container, row};
 use iced::{Alignment, Background, Border, Element, Length, Padding};
 
 use crate::domain::environment::{EnvVariable, VariableKind};
@@ -15,9 +15,10 @@ use crate::ui::components::menu::{self, Align};
 use crate::ui::components::{field, tooltip};
 use crate::ui::icons::{self, eye, eye_closed};
 use crate::ui::theme::{
-    CONTROL_SM, HAIRLINE, MONO, RADIUS_XS, SPACE_MD, SPACE_XS, TABLE_ROW_HEIGHT,
-    TEXT_CAPTION, TEXT_SM, Tokens, UI_FONT_MEDIUM,
+    CONTROL_SM, HAIRLINE, mono, RADIUS_XS, SPACE_MD, SPACE_XS, TABLE_ROW_HEIGHT,
+    TEXT_CAPTION, TEXT_SM, Tokens, ui_font_medium,
 };
+use crate::ui::widgets::font::{pick_list, text, text_input};
 
 const KINDS: [VariableKind; 4] = [
     VariableKind::String,
@@ -106,7 +107,7 @@ pub fn variables_table<'a>(
 
 fn wide_header<'a>(t: &'a Tokens) -> Element<'a, Message> {
     let caption = |label: &'static str| {
-        text(label).size(TEXT_CAPTION).font(UI_FONT_MEDIUM).color(t.text_muted)
+        text(label).size(TEXT_CAPTION).font(ui_font_medium()).color(t.text_muted)
     };
     container(
         row![
@@ -136,8 +137,8 @@ fn compact_header<'a>(t: &'a Tokens) -> Element<'a, Message> {
     container(
         row![
             Space::new().width(CHECK_COLUMN),
-            text("Variable").size(TEXT_CAPTION).font(UI_FONT_MEDIUM).color(t.text_muted).width(Length::FillPortion(2)),
-            text("Value").size(TEXT_CAPTION).font(UI_FONT_MEDIUM).color(t.text_muted).width(Length::FillPortion(3)),
+            text("Variable").size(TEXT_CAPTION).font(ui_font_medium()).color(t.text_muted).width(Length::FillPortion(2)),
+            text("Value").size(TEXT_CAPTION).font(ui_font_medium()).color(t.text_muted).width(Length::FillPortion(3)),
         ]
         .spacing(SPACE_XS),
     )
@@ -282,7 +283,7 @@ fn key_input<'a>(
     let key = actions.key.clone();
     text_input("name", &variable.key)
         .size(TEXT_SM)
-        .font(MONO)
+        .font(mono())
         .padding([0.0, SPACE_XS])
         .style(move |_, status| iced::widget::text_input::Style {
             value: if duplicate { t.status.error } else { t.text },
@@ -304,14 +305,14 @@ fn value_cell<'a>(
     let input: Element<'a, Message> = if crate::ui::request::cell::is_inline(&variable.value) {
         text_input("value", &variable.value)
             .size(TEXT_SM)
-            .font(MONO)
+            .font(mono())
             .secure(hidden)
             .padding([0.0, SPACE_XS])
             .style(move |_, status| field::cell(t, status))
             .on_input(move |v| set_value(id.to_owned(), v))
             .into()
     } else if hidden {
-        text("••••••").size(TEXT_SM).font(MONO).color(t.text_muted).into()
+        text("••••••").size(TEXT_SM).font(mono()).color(t.text_muted).into()
     } else {
         crate::ui::request::cell::preview(&variable.value, t)
     };

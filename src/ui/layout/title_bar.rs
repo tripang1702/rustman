@@ -2,7 +2,7 @@
 //! layout toggles, and the window controls. Empty space drags the window;
 //! a double click maximizes it.
 
-use iced::widget::{Space, button, container, mouse_area, row, svg, text};
+use iced::widget::{Space, button, container, mouse_area, row, svg};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::app::AppState;
@@ -14,8 +14,9 @@ use crate::ui::components::{hairline, tooltip};
 use crate::ui::icons;
 use crate::ui::theme::{
     CONTROL_MD, ICON_LG, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_XS, TAB_STRIP_HEIGHT, TEXT_MD,
-    TEXT_SM, Tokens, UI_FONT_MEDIUM,
+    TEXT_SM, Tokens, ui_font_medium,
 };
+use crate::ui::widgets::font::text;
 
 /// The row's height without its bottom hairline.
 const HEIGHT: f32 = TAB_STRIP_HEIGHT - 1.0;
@@ -53,7 +54,7 @@ fn brand(t: &Tokens) -> Element<'_, Message> {
     row![
         lead,
         Space::new().width(SPACE_LG),
-        text("Rustman").size(TEXT_MD).font(UI_FONT_MEDIUM).color(t.text),
+        text("Rustman").size(TEXT_MD).font(ui_font_medium()).color(t.text),
     ]
     .align_y(Alignment::Center)
     .into()

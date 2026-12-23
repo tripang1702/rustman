@@ -1,5 +1,5 @@
 use crate::app::AppState;
-use crate::ui::theme::TEXT_MD;
+use crate::ui::theme::{FontPreset, TEXT_MD, font_preset};
 use crate::ui::tree_label::Measured;
 
 use super::model::{self, Row};
@@ -10,6 +10,7 @@ use super::row;
 #[derive(Debug, Clone, Default)]
 pub struct TreeCache {
     fingerprint: Option<u64>,
+    preset: Option<FontPreset>,
     width_bits: Option<u32>,
     lines: Vec<Line>,
 }
@@ -25,7 +26,8 @@ pub struct Line {
 impl TreeCache {
     pub fn sync(&mut self, state: &AppState) -> &[Line] {
         let fingerprint = model::fingerprint(state);
-        if self.fingerprint != Some(fingerprint) {
+        let preset = font_preset();
+        if self.fingerprint != Some(fingerprint) || self.preset != Some(preset) {
             self.lines = model::rows(state)
                 .into_iter()
                 .map(|row| Line {
@@ -35,6 +37,7 @@ impl TreeCache {
                 })
                 .collect();
             self.fingerprint = Some(fingerprint);
+            self.preset = Some(preset);
             self.width_bits = None;
         }
         let width = state.sidebar_width;

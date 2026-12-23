@@ -2,7 +2,7 @@
 //! one heading per scope with the effective value (secrets masked). It floats
 //! under the active field (`menu::popover`) and supports keyboard selection.
 
-use iced::widget::{Space, button, column, container, row, text};
+use iced::widget::{Space, button, column, container, row};
 use iced::{Alignment, Background, Border, Element, Length, Padding};
 
 use crate::message::{Message, RequestMsg};
@@ -13,10 +13,11 @@ use crate::ui::components::menu::{self, Align, panel_style};
 use crate::ui::components::scroll;
 use crate::ui::icons;
 use crate::ui::theme::{
-    CONTROL_LG, HAIRLINE, MONO, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_XS, TEXT_CAPTION, TEXT_SM,
-    Tokens, UI_FONT_MEDIUM,
+    CONTROL_LG, HAIRLINE, mono, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_XS, TEXT_CAPTION, TEXT_SM,
+    Tokens, ui_font_medium,
 };
 use crate::ui::tree_label::{Face, Measured};
+use crate::ui::widgets::font::text;
 use rustman_core::vars::{VariableEntry, VariableScope, VariableScopeKind};
 
 const MAX_ROWS: usize = 10;
@@ -199,7 +200,7 @@ fn group_header<'a>(t: &'a Tokens, scope: VariableScopeKind, count: usize) -> El
             scope_icon(scope).size(TEXT_SM).color(t.on_raised.text_muted),
             text(scope.label())
                 .size(TEXT_CAPTION)
-                .font(UI_FONT_MEDIUM)
+                .font(ui_font_medium())
                 .color(t.on_raised.text_muted),
             Space::new().width(Length::Fill),
             text(count.to_string()).size(TEXT_CAPTION).color(t.on_raised.text_muted),
@@ -227,12 +228,12 @@ fn entry_row<'a>(t: &'a Tokens, entry: VariableEntry, selected: bool) -> Element
     let fitted_value = Measured::new(raw_value.clone(), TEXT_SM, Face::Mono).fitted(VALUE_COLUMN);
     let name_text = text(fitted_name.unwrap_or_else(|| entry.name.clone()))
         .size(TEXT_SM)
-        .font(MONO)
+        .font(mono())
         .color(t.text)
         .wrapping(iced_core::text::Wrapping::None);
     let value_text = text(fitted_value.unwrap_or(raw_value))
         .size(TEXT_SM)
-        .font(MONO)
+        .font(mono())
         .color(t.on_raised.text_muted)
         .wrapping(iced_core::text::Wrapping::None);
     let mut value_row = row![].spacing(SPACE_XS).align_y(Alignment::Center);
@@ -397,7 +398,7 @@ mod tests {
     fn rendered_texts(element: Element<'_, Message>) -> Vec<String> {
         let mut renderer = iced::futures::executor::block_on(
             <iced::Renderer as Headless>::new(
-                crate::ui::theme::UI_FONT,
+                crate::ui::theme::ui_font(),
                 Pixels(16.0),
                 Some("tiny-skia"),
             ),

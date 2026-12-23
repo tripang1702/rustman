@@ -1,4 +1,4 @@
-use iced::widget::{button, column, container, pick_list, row, text, text_input};
+use iced::widget::{button, column, container, row};
 use iced::{Alignment, Background, Border, Element, Padding};
 
 use crate::app::AppState;
@@ -12,6 +12,7 @@ use crate::ui::theme::{
     CONTROL_MD, CONTROL_SM, RADIUS_XS, SPACE_MD, SPACE_XL, SPACE_XS, SPACE_2XL, TEXT_CAPTION,
     TEXT_SM, Tokens,
 };
+use crate::ui::widgets::font::{pick_list, text, text_input};
 
 use super::{Page, rows, section, setting_row, switch};
 

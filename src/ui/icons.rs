@@ -1,7 +1,9 @@
 use iced::{
     Border, Color, Element,
-    widget::{Space, Text, container, text},
+    widget::{Space, Text, container},
 };
+
+use crate::ui::widgets::font::text;
 
 /// The embedded icon font. The family name `lucide` is the one baked into the TTF.
 pub const ICON_FONT: iced::Font = iced::Font::with_name("lucide");
@@ -85,7 +87,7 @@ pub fn braces<'a>() -> Text<'a> {
 } // braces
 /// The code generator trigger: `</>` in the monospace face.
 pub fn code<'a>() -> Text<'a> {
-    text("</>").font(crate::ui::theme::MONO).size(DEFAULT_SIZE)
+    text("</>").font(crate::ui::theme::mono()).size(DEFAULT_SIZE)
 }
 pub fn check<'a>() -> Text<'a> {
     glyph('\u{e06c}')

@@ -1,6 +1,6 @@
 //! The Settings tab: how this request is sent, over inherited defaults.
 
-use iced::widget::{column, container, row, text, text_input, toggler};
+use iced::widget::{column, container, row, toggler};
 use iced::{Alignment, Background, Element, Length};
 
 use crate::app::AppState;
@@ -10,8 +10,9 @@ use crate::ui::components::button::{self as button_component, Size, Variant};
 use crate::ui::components::{Surface, field, scroll};
 use crate::ui::theme::{
     CONTROL_MD, LINE_MD, LINE_SM, SPACE_LG, SPACE_MD, SPACE_XL, SPACE_XS, TEXT_CAPTION, TEXT_MD,
-    TEXT_SM, Tokens, UI_FONT_MEDIUM, line,
+    TEXT_SM, Tokens, ui_font_medium, line,
 };
+use crate::ui::widgets::font::{text, text_input};
 
 /// The stock timeout, as the global default in Settings → General.
 const DEFAULT_TIMEOUT: u64 = 30_000;
@@ -165,7 +166,7 @@ fn setting_row<'a>(
             text(label)
                 .size(TEXT_MD)
                 .line_height(line(LINE_MD))
-                .font(UI_FONT_MEDIUM)
+                .font(ui_font_medium())
                 .color(t.text),
             text(description)
                 .size(TEXT_SM)

@@ -24,13 +24,16 @@ use crate::services::storage;
 use crate::state::session::AppSession;
 use crate::state::tabs::{RequestTabState, TabManager, TabSnapshot};
 use crate::test_support::bench_data;
-use crate::ui::theme::{MONO, TEXT_MD, UI_FONT};
+use crate::ui::theme::{mono, TEXT_MD, ui_font};
 
-const FONTS: [&[u8]; 4] = [
+const FONTS: [&[u8]; 7] = [
     include_bytes!("../../../assets/fonts/lucide.ttf"),
     include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf"),
     include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf"),
     include_bytes!("../../../assets/fonts/NotoSans-Medium.ttf"),
+    include_bytes!("../../../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../../../assets/fonts/FiraCode-Regular.ttf"),
 ];
 const VIEWPORT: Size = Size::new(1280.0, 800.0);
 const CHILD: &str = "RM_BENCH_CHILD";
@@ -128,7 +131,7 @@ fn glyph_width(content: &str) -> f32 {
         bounds: Size::INFINITE,
         size: Pixels(TEXT_MD),
         line_height: text::LineHeight::default(),
-        font: MONO,
+        font: mono(),
         align_x: text::Alignment::Left,
         align_y: alignment::Vertical::Top,
         shaping: text::Shaping::Advanced,
@@ -155,7 +158,7 @@ struct Frame {
 
 impl Frames {
     fn new() -> Self {
-        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(UI_FONT, Pixels(16.0), Some("tiny-skia")))
+        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(ui_font(), Pixels(16.0), Some("tiny-skia")))
             .expect("software renderer");
         Self {
             renderer,
@@ -354,7 +357,7 @@ fn startup_as_app() {
         Task::batch([crate::app::update::git_branch_task(&state)])
     });
     let _ = timed(s, "git branch task (runs off the UI thread)", || outputs(task));
-    timed(s, "compositor font registration (4 fonts)", load_fonts);
+    timed(s, "compositor font registration (7 fonts)", load_fonts);
     let mut frames = Frames::new();
     let first = frames.frame(s, "first frame", &state);
     report(s, "process start to first frame, CPU stages (no window/wgpu)", process.elapsed() - first.render);
@@ -378,7 +381,7 @@ fn startup_stages() {
     timed(s, "font system init (fontdb scans system fonts)", || {
         let _ = font_system();
     });
-    timed(s, "register the 4 bundled fonts", load_fonts);
+    timed(s, "register the 7 bundled fonts", load_fonts);
     timed(s, "measure 'a' in MONO", || glyph_width("a"));
     timed(s, "measure '汉' in MONO (fallback font search)", || glyph_width("汉"));
     let conn = timed(s, "DB open + migrations", || storage::open(&dir).unwrap());

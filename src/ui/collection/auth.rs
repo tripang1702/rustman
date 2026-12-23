@@ -1,7 +1,7 @@
 //! The collection Auth tab: one scheme applied to requests that choose
 //! "Inherit from Collection".
 
-use iced::widget::{Space, column, container, pick_list, row, text, text_input};
+use iced::widget::{Space, column, container, row};
 use iced::{Alignment, Element, Length};
 
 use crate::state::collection_page::CollectionPageState;
@@ -15,8 +15,9 @@ use crate::ui::icons;
 use crate::ui::styles;
 use crate::ui::theme::{
     SPACE_LG, SPACE_MD, SPACE_XL, SPACE_XS, TEXT_CAPTION, TEXT_LG, TEXT_MD, TEXT_SM, Tokens,
-    UI_FONT_MEDIUM,
+    ui_font_medium,
 };
+use crate::ui::widgets::font::{pick_list, text, text_input};
 
 const LABEL_WIDTH: f32 = 96.0;
 const CONTENT_WIDTH: f32 = 720.0;
@@ -345,7 +346,7 @@ pub fn view<'a>(page: &'a CollectionPageState, t: &'a Tokens) -> Element<'a, Mes
     let content = column![
         text("Collection authentication")
             .size(TEXT_LG)
-            .font(UI_FONT_MEDIUM)
+            .font(ui_font_medium())
             .color(t.text),
         text("Configures authentication for the whole collection. Requests whose Auth tab is set to Inherit from parent use this scheme.")
             .size(TEXT_SM)

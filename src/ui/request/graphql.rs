@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use iced::widget::{Space, checkbox, column, container, row, text, text_input};
+use iced::widget::{Space, checkbox, column, container, row};
 use iced::{Alignment, Background, Border, Element, Length, Padding};
 
 use crate::message::{Message, RequestMsg};
@@ -15,9 +15,10 @@ use crate::ui::components::scroll;
 use crate::ui::components::{Surface, field, tooltip};
 use crate::ui::icons;
 use crate::ui::theme::{
-    CONTROL_SM, HAIRLINE, MONO, RADIUS_XS, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_XS, TEXT_CAPTION,
-    TEXT_SM, Tokens, UI_FONT_MEDIUM, line,
+    CONTROL_SM, HAIRLINE, mono, RADIUS_XS, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_XS, TEXT_CAPTION,
+    TEXT_SM, Tokens, ui_font_medium, line,
 };
+use crate::ui::widgets::font::{text, text_input};
 use rustman_core::graphql::{
     CompletionCandidate, FieldSelection, GraphQlOperation, GraphQlSchema, SchemaField,
     build_query, is_selected,
@@ -143,7 +144,7 @@ fn error_bar<'a>(error: &'a str, t: &'a Tokens) -> Element<'a, Message> {
             icons::alert_triangle().size(12).color(t.status.error),
             text("Introspection failed")
                 .size(TEXT_CAPTION)
-                .font(UI_FONT_MEDIUM)
+                .font(ui_font_medium())
                 .color(t.status.error),
             text(error).size(TEXT_CAPTION).color(t.text_muted),
         ]
@@ -192,7 +193,7 @@ fn explorer<'a>(tab: &'a RequestTabState, t: &'a Tokens) -> Element<'a, Message>
             icons::braces().size(12).color(t.text_muted),
             text("Schema")
                 .size(TEXT_CAPTION)
-                .font(UI_FONT_MEDIUM)
+                .font(ui_font_medium())
                 .color(t.text_muted),
         ]
         .spacing(SPACE_XS)
@@ -336,7 +337,7 @@ fn operation_tab<'a>(
     let content = container(
         text(operation.label())
             .size(TEXT_SM)
-            .font(UI_FONT_MEDIUM)
+            .font(ui_font_medium())
             .color(color),
     )
     .center_y(Length::Fill);
@@ -420,7 +421,7 @@ fn field_rows<'a>(
 
     let name = text(field.name.as_str())
         .size(TEXT_CAPTION)
-        .font(MONO)
+        .font(mono())
         .color(if selected { t.text } else { t.text_muted });
     let name: Element<'a, Message> = match field.description.as_deref().map(str::trim) {
         Some(description) if !description.is_empty() => {
@@ -430,7 +431,7 @@ fn field_rows<'a>(
     };
     let type_label = text(field.type_ref.to_string())
         .size(10.0)
-        .font(MONO)
+        .font(mono())
         .color(t.text_subtle);
 
     let indent = SPACE_MD + (depth as f32) * SPACE_LG;
@@ -548,12 +549,12 @@ fn candidate_row<'a>(
         row![
             text(candidate.name.as_str())
                 .size(TEXT_SM)
-                .font(MONO)
+                .font(mono())
                 .color(t.text),
             Space::new().width(Length::Fill),
             text(candidate.detail.as_str())
                 .size(TEXT_CAPTION)
-                .font(MONO)
+                .font(mono())
                 .color(t.on_raised.text_muted),
         ]
         .spacing(SPACE_MD)
@@ -647,7 +648,7 @@ mod tests {
     fn element_texts(element: Element<'_, Message>) -> Vec<String> {
         let mut renderer = iced::futures::executor::block_on(
             <iced::Renderer as Headless>::new(
-                crate::ui::theme::UI_FONT,
+                crate::ui::theme::ui_font(),
                 Pixels(16.0),
                 Some("tiny-skia"),
             ),

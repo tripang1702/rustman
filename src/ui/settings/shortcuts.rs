@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use iced::widget::{column, container, row, text};
+use iced::widget::{column, container, row};
 use iced::{Alignment, Element, Length};
 
 use crate::message::Message;
@@ -8,6 +8,7 @@ use crate::ui::components::tooltip::shortcut;
 use crate::ui::components::Surface;
 use crate::ui::components::kbd::{KeyCap, kbd};
 use crate::ui::theme::{CONTROL_LG, TEXT_MD, Tokens};
+use crate::ui::widgets::font::text;
 
 use super::rule;
 

@@ -18,6 +18,13 @@ pub(super) fn handle(state: &mut AppState, msg: SettingsMsg) -> Task<Message> {
                 tab.sync_editor_themes();
             }
         }
+        SettingsMsg::FontPresetChanged(preset) => {
+            state.font_preset = preset;
+            crate::ui::theme::set_font_preset(preset);
+            for tab in &mut state.tabs.tabs {
+                tab.sync_editor_fonts();
+            }
+        }
         SettingsMsg::LayoutDirectionToggled => state.horizontal_layout = !state.horizontal_layout,
         SettingsMsg::ZoomSelected(scale) => state.ui_scale = scale.clamp(MIN_ZOOM, MAX_ZOOM),
         SettingsMsg::DefaultTimeoutChanged(v) => {
@@ -113,6 +120,22 @@ mod tests {
         assert!(!state.any_visible_code_editor_focused());
         let _ = send(&mut state, SettingsMsg::Closed);
         assert_eq!(state.settings_page, None);
+    }
+
+    #[test]
+    fn the_font_preset_switches_the_live_fonts() {
+        use crate::ui::theme::{FontPreset, font_preset, mono, ui_font};
+
+        let (mut state, _dir) = app();
+        let _ = send(&mut state, SettingsMsg::FontPresetChanged(FontPreset::Bruno));
+        assert_eq!(state.font_preset, FontPreset::Bruno);
+        assert_eq!(font_preset(), FontPreset::Bruno);
+        assert_eq!(ui_font(), FontPreset::Bruno.ui_font());
+        assert_eq!(mono(), FontPreset::Bruno.mono_font());
+
+        let _ = send(&mut state, SettingsMsg::FontPresetChanged(FontPreset::Rustman));
+        assert_eq!(state.font_preset, FontPreset::Rustman);
+        assert_eq!(font_preset(), FontPreset::Rustman);
     }
 
     #[test]

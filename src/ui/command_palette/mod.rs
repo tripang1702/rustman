@@ -4,7 +4,7 @@
 pub mod commands;
 pub mod search;
 
-use iced::widget::{Space, column, container, row, text, text_input};
+use iced::widget::{Space, column, container, row};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::app::AppState;
@@ -14,13 +14,14 @@ use crate::ui::components::kbd::{KeyCap, kbd};
 use crate::ui::components::menu::panel_style;
 use crate::ui::icons;
 use crate::ui::theme::{
-    CONTROL_XL, HAIRLINE, ICON_LG, ICON_MD, MONO, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_XL, SPACE_XS,
-    TEXT_CAPTION, TEXT_LG, TEXT_MD, TEXT_SM, Tokens, UI_FONT_MEDIUM,
+    CONTROL_XL, HAIRLINE, ICON_LG, ICON_MD, mono, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_XL, SPACE_XS,
+    TEXT_CAPTION, TEXT_LG, TEXT_MD, TEXT_SM, Tokens, ui_font_medium,
 };
 
 use search::{End, Group, Hit};
 
 use crate::ui::tree_label::{Face, Measured};
+use crate::ui::widgets::font::{text, text_input};
 
 /// Inner width of a key cap beyond its label: padding and border.
 const KBD_CHROME: f32 = 2.0 * (SPACE_XS + 2.0) + 2.0 * HAIRLINE;
@@ -160,7 +161,7 @@ fn input<'a>(state: &'a AppState, t: &'static Tokens) -> Element<'a, Message> {
         .on_submit(Message::Palette(PaletteMsg::Confirm))
         .size(TEXT_LG)
         .padding(0)
-        .style(move |_, _| text_input::Style {
+        .style(move |_, _| iced::widget::text_input::Style {
             background: Background::Color(Color::TRANSPARENT),
             border: Border::default(),
             icon: muted,
@@ -217,7 +218,7 @@ fn list<'a>(t: &'static Tokens, hits: &'a [Hit], selected: usize) -> Element<'a,
 }
 
 fn header<'a>(t: &'static Tokens, group: Group) -> Element<'a, Message> {
-    container(text(group.title()).size(TEXT_CAPTION).font(UI_FONT_MEDIUM).color(t.on_raised.text_muted))
+    container(text(group.title()).size(TEXT_CAPTION).font(ui_font_medium()).color(t.on_raised.text_muted))
         .height(HEADER)
         .padding(Padding {
             left: SPACE_XL,
@@ -233,7 +234,7 @@ fn hit_row<'a>(t: &'static Tokens, index: usize, hit: &'a Hit, selected: bool) -
     let lead: Element<'a, Message> = match (&hit.method, &hit.target) {
         (Some(method), _) => text(method.as_str())
             .size(TEXT_CAPTION)
-            .font(MONO)
+            .font(mono())
             .color(r.methods.for_method(method))
             .into(),
         (None, search::Target::Command(i)) => (commands::COMMANDS[*i].icon)().size(ICON_MD).color(r.text_muted).into(),
@@ -243,8 +244,8 @@ fn hit_row<'a>(t: &'static Tokens, index: usize, hit: &'a Hit, selected: bool) -
     if let Some(host) = &hit.host {
         content = content.push(
             row![
-                one_line(text(host.as_str()).size(TEXT_SM).font(MONO).color(r.text_muted)),
-                one_line(text(hit.label.as_str()).size(TEXT_SM).font(MONO).color(t.text)),
+                one_line(text(host.as_str()).size(TEXT_SM).font(mono()).color(r.text_muted)),
+                one_line(text(hit.label.as_str()).size(TEXT_SM).font(mono()).color(t.text)),
             ]
             .align_y(Alignment::Center),
         );

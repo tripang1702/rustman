@@ -1,4 +1,4 @@
-use iced::widget::{Space, column, container, row, svg, text};
+use iced::widget::{Space, column, container, row, svg};
 use iced::{Alignment, Background, Border, Element, Length};
 
 use crate::app::AppState;
@@ -7,8 +7,9 @@ use crate::ui::components::Surface;
 use crate::ui::components::button::{Size, Variant, button_on};
 use crate::ui::theme::{
     CONTROL_LG, HAIRLINE, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_XL, SPACE_XS, TEXT_LG, TEXT_SM,
-    Tokens, UI_FONT_MEDIUM,
+    Tokens, ui_font_medium,
 };
+use crate::ui::widgets::font::text;
 
 const LOGO: &[u8] = include_bytes!("../../../public/rustman-logo.svg");
 const REPOSITORY: &str = "https://github.com/rust-man-org/rustman";
@@ -22,7 +23,7 @@ pub fn view<'a>(state: &'a AppState, t: &'static Tokens) -> Element<'a, Message>
         row![
             svg(svg::Handle::from_memory(LOGO)).width(CONTROL_LG).height(CONTROL_LG),
             column![
-                text(format!("Rustman {}", env!("CARGO_PKG_VERSION"))).size(TEXT_LG).font(UI_FONT_MEDIUM).color(t.text),
+                text(format!("Rustman {}", env!("CARGO_PKG_VERSION"))).size(TEXT_LG).font(ui_font_medium()).color(t.text),
                 text("A native API client. Everything stays on this machine: no account, no telemetry.")
                     .size(TEXT_SM)
                     .color(t.on_raised.text_muted),

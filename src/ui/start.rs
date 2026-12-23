@@ -3,7 +3,7 @@
 
 use std::sync::LazyLock;
 
-use iced::widget::{Space, column, container, row, svg, text};
+use iced::widget::{Space, column, container, row, svg};
 use iced::{Alignment, Background, Border, Element, Length, Padding};
 
 use crate::message::{AppMsg, ImportMsg, Message, RequestMsg};
@@ -11,9 +11,10 @@ use crate::ui::components::kbd::{KeyCap, kbd};
 use crate::ui::components::{Surface, card, tooltip::shortcut};
 use crate::ui::icons;
 use crate::ui::theme::{
-    CONTROL_LG, HAIRLINE, ICON_MD, MONO, RADIUS_SM, SPACE_2XL, SPACE_LG, SPACE_MD, SPACE_XL,
-    LINE_LG, LINE_MD, SPACE_XS, TEXT_MD, TEXT_SM, TEXT_XL, Tokens, UI_FONT_MEDIUM, line,
+    CONTROL_LG, HAIRLINE, ICON_MD, mono, RADIUS_SM, SPACE_2XL, SPACE_LG, SPACE_MD, SPACE_XL,
+    LINE_LG, LINE_MD, SPACE_XS, TEXT_MD, TEXT_SM, TEXT_XL, Tokens, ui_font_medium, line,
 };
+use crate::ui::widgets::font::text;
 
 const LOGO: &[u8] = include_bytes!("../../public/rustman-logo.svg");
 pub const SAMPLE_URL: &str = "https://httpbin.org/json";
@@ -29,7 +30,7 @@ pub fn view<'a>(t: &'a Tokens) -> Element<'a, Message> {
     let head = row![
         svg(svg::Handle::from_memory(LOGO)).width(CONTROL_LG).height(CONTROL_LG),
         column![
-            text("Get started").size(TEXT_XL).line_height(line(LINE_LG)).font(UI_FONT_MEDIUM).color(t.text),
+            text("Get started").size(TEXT_XL).line_height(line(LINE_LG)).font(ui_font_medium()).color(t.text),
             text("Everything stays on this machine. No account, no telemetry.")
                 .size(TEXT_MD)
                 .line_height(line(LINE_MD))
@@ -75,7 +76,7 @@ pub fn view<'a>(t: &'a Tokens) -> Element<'a, Message> {
             t,
             icons::play(),
             "Try a sample request",
-            text(format!("GET {SAMPLE_URL}")).size(TEXT_SM).font(MONO).color(t.text_muted).into(),
+            text(format!("GET {SAMPLE_URL}")).size(TEXT_SM).font(mono()).color(t.text_muted).into(),
             None,
             Message::Import(ImportMsg::SampleRequested),
         ),
@@ -149,7 +150,7 @@ fn action<'a>(
         });
     let mut content = row![
         tile,
-        column![text(title).size(TEXT_MD).line_height(line(LINE_MD)).font(UI_FONT_MEDIUM).color(t.text), detail].width(Length::Fill),
+        column![text(title).size(TEXT_MD).line_height(line(LINE_MD)).font(ui_font_medium()).color(t.text), detail].width(Length::Fill),
     ]
     .spacing(SPACE_LG)
     .align_y(Alignment::Center);

@@ -708,7 +708,7 @@ mod graphql_shortcut_priority_tests {
 
     fn press(state: &AppState, key: Key, physical: key::Code) -> Vec<Message> {
         let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
-            crate::ui::theme::UI_FONT,
+            crate::ui::theme::ui_font(),
             Pixels(16.0),
             Some("tiny-skia"),
         ))
@@ -840,7 +840,7 @@ mod collection_page_shortcut_tests {
 
     fn press(state: &AppState, character: &str, modifiers: Modifiers) -> Vec<Message> {
         let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
-            crate::ui::theme::UI_FONT,
+            crate::ui::theme::ui_font(),
             Pixels(16.0),
             Some("tiny-skia"),
         ))
@@ -924,7 +924,7 @@ mod undo_key_tests {
     /// the focus, or nothing does.
     fn ctrl_z(state: &AppState, focused: Option<&'static str>) -> Vec<Message> {
         let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
-            crate::ui::theme::UI_FONT,
+            crate::ui::theme::ui_font(),
             Pixels(16.0),
             Some("tiny-skia"),
         ))
@@ -1029,7 +1029,7 @@ mod codegen_ui_tests {
 
     fn rendered_texts(state: &AppState) -> Vec<String> {
         let mut renderer = iced::futures::executor::block_on(
-            <iced::Renderer as Headless>::new(crate::ui::theme::UI_FONT, Pixels(16.0), Some("tiny-skia")),
+            <iced::Renderer as Headless>::new(crate::ui::theme::ui_font(), Pixels(16.0), Some("tiny-skia")),
         )
         .expect("software renderer");
         let mut ui = UserInterface::build(
@@ -1107,7 +1107,7 @@ mod completion_focus_tests {
 
     fn renderer() -> iced::Renderer {
         iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
-            crate::ui::theme::UI_FONT,
+            crate::ui::theme::ui_font(),
             Pixels(16.0),
             Some("tiny-skia"),
         ))

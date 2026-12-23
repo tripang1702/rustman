@@ -1,7 +1,7 @@
 //! Environments: one row each, the active one marked like a selection, and
 //! the open one's variables, colour and parent environment.
 
-use iced::widget::{Space, button as iced_button, column, container, hover, pick_list, row, stack, text, text_input};
+use iced::widget::{Space, button as iced_button, column, container, hover, row, stack};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::app::AppState;
@@ -22,8 +22,9 @@ use crate::ui::theme::{
     LINE_MD, LINE_SM, line,
     CONTROL_SM, HAIRLINE, ICON_LG, ICON_SM, RADIUS_XS, ROW_HEIGHT, SPACE_LG, SPACE_MD, SPACE_XL,
     SPACE_XS, TAB_INDICATOR, TAB_STRIP_HEIGHT, TEXT_CAPTION, TEXT_LG, TEXT_MD, TEXT_SM, Tokens,
-    UI_FONT, UI_FONT_MEDIUM,
+    ui_font, ui_font_medium,
 };
+use crate::ui::widgets::font::{pick_list, text, text_input};
 
 /// The chevron box in front of each name, as in the collections tree.
 const DISCLOSURE: f32 = ICON_LG;
@@ -70,7 +71,7 @@ fn header<'a>(t: &'static Tokens) -> Element<'a, Message> {
         .on_press(Message::Sidebar(SidebarMsg::EnvironmentCreated));
     container(
         row![
-            text("Environments").size(TEXT_LG).font(UI_FONT_MEDIUM).color(t.text),
+            text("Environments").size(TEXT_LG).font(ui_font_medium()).color(t.text),
             Space::new().width(Length::Fill),
             globals,
             new,
@@ -116,13 +117,13 @@ fn environment_row<'a>(state: &'a AppState, t: &'static Tokens, env: &'a AppEnvi
     content = content.push(
         text(env.name.as_str())
             .size(TEXT_MD)
-            .font(if env.is_active { UI_FONT_MEDIUM } else { UI_FONT })
+            .font(if env.is_active { ui_font_medium() } else { ui_font() })
             .color(t.text)
             .width(Length::Fill)
             .wrapping(iced_core::text::Wrapping::None),
     );
     if env.is_active {
-        content = content.push(text("Active").size(TEXT_CAPTION).font(UI_FONT_MEDIUM).color(t.accent_text));
+        content = content.push(text("Active").size(TEXT_CAPTION).font(ui_font_medium()).color(t.accent_text));
     }
     let active = env.is_active;
     let fill = active.then_some(t.accent_soft);
@@ -185,7 +186,7 @@ fn environment_menu(t: &'static Tokens, env: &AppEnvironment) -> Vec<Entry<'stat
     entries.push(
         Item::new("Delete", side(SidebarMsg::EnvironmentDeleted(env.id.clone())))
             .icon(icons::trash())
-            .styled(t.on_raised.status.error, UI_FONT)
+            .styled(t.on_raised.status.error, ui_font())
             .into(),
     );
     entries
@@ -398,7 +399,7 @@ fn empty_state<'a>(t: &'static Tokens) -> Element<'a, Message> {
         .on_press(Message::Sidebar(SidebarMsg::VariablesOpened(VariablesTarget::Global)));
     container(
         column![
-            text("No environments yet").size(TEXT_MD).line_height(line(LINE_MD)).font(UI_FONT_MEDIUM).color(t.text),
+            text("No environments yet").size(TEXT_MD).line_height(line(LINE_MD)).font(ui_font_medium()).color(t.text),
             text("Environments hold variables such as base_url. Use them as {{base_url}} in URLs, params, headers and bodies.")
                 .size(TEXT_SM)
                 .line_height(line(LINE_SM))

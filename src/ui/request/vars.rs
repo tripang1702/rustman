@@ -1,7 +1,7 @@
 //! The request Vars tab: variables that apply to this request only and win
 //! over folder, environment, collection and global scopes.
 
-use iced::widget::{column, text};
+use iced::widget::{column};
 use iced::{Element, Length};
 
 use crate::app::AppState;
@@ -11,6 +11,7 @@ use crate::ui::components::scroll;
 use crate::ui::components::vars_table::{VarActions, VarCompletion, variables_table};
 use crate::ui::request::completion;
 use crate::ui::theme::{SPACE_LG, SPACE_MD, TEXT_SM, Tokens};
+use crate::ui::widgets::font::text;
 
 const HELP: &str = "Variables defined here apply only to this request. They override folder, environment, collection and global variables.";
 

@@ -4,13 +4,14 @@
 
 use std::time::Instant;
 
-use iced::widget::{Space, button, container, row, stack, text};
+use iced::widget::{Space, button, container, row, stack};
 use iced::{Alignment, Background, Color, Element, Length, Padding};
 
 use crate::ui::components::{hairline, progress, status_dot};
 use crate::ui::theme::{
     SPACE_LG, SPACE_MD, SPACE_XL, TAB_BAR_HEIGHT, TAB_INDICATOR, TEXT_CAPTION, TEXT_SM, Tokens,
 };
+use crate::ui::widgets::font::text;
 
 pub struct Tab<'a, M> {
     label: &'a str,

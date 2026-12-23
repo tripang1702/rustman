@@ -1,13 +1,14 @@
-use iced::widget::{column, container, text, text_editor, text_input};
+use iced::widget::{column, container, text_editor};
 use iced::{Background, Border, Element, Length};
 
 use crate::app::AppState;
 use crate::message::{Message, SettingsMsg, WindowMsg};
 use crate::ui::components::{Surface, field};
 use crate::ui::theme::{
-    CONTROL_MD, HAIRLINE, LINE_SM, MONO, RADIUS_SM, SPACE_2XL, SPACE_MD, SPACE_XL, SPACE_XS,
-    TEXT_SM, Tokens, UI_FONT_MEDIUM, line,
+    CONTROL_MD, HAIRLINE, LINE_SM, mono, RADIUS_SM, SPACE_2XL, SPACE_MD, SPACE_XL, SPACE_XS,
+    TEXT_SM, Tokens, ui_font_medium, line,
 };
+use crate::ui::widgets::font::{text, text_input};
 
 use super::{rows, section, setting_row, switch};
 
@@ -69,7 +70,7 @@ fn script<'a>(
     editor: text_editor::TextEditor<'a, iced::advanced::text::highlighter::PlainText, Message>,
 ) -> Element<'a, Message> {
     let editor = editor
-        .font(MONO)
+        .font(mono())
         .size(TEXT_SM)
         .height(Length::Fill)
         .padding(SPACE_MD)
@@ -85,7 +86,7 @@ fn script<'a>(
             selection: field::selection(t),
         });
     column![
-        text(label).size(TEXT_SM).line_height(line(LINE_SM)).font(UI_FONT_MEDIUM).color(t.on_raised.text_muted),
+        text(label).size(TEXT_SM).line_height(line(LINE_SM)).font(ui_font_medium()).color(t.on_raised.text_muted),
         container(editor).height(SCRIPT_HEIGHT),
     ]
     .spacing(SPACE_XS + 2.0)

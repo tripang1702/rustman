@@ -14,10 +14,11 @@
 
 use iced::{
     Element, Length,
-    widget::{row, text},
+    widget::{row},
 };
 
 use crate::consts::INLINE_LIMIT;
+use crate::ui::widgets::font::text;
 
 /// Chars of the leading line shown in a preview.
 const PREVIEW_CHARS: usize = 200;
@@ -40,7 +41,7 @@ pub fn preview<'a, M: 'a>(value: &str, t: &'a crate::ui::theme::Tokens) -> Eleme
     row![
         text(head)
             .size(crate::ui::theme::TEXT_SM)
-            .font(crate::ui::theme::MONO)
+            .font(crate::ui::theme::mono())
             .color(t.text)
             .width(Length::Fill),
         text(rustman_core::text::human_size(value.len()))

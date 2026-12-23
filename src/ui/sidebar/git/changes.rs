@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use iced::widget::{column, container, hover, row, text, text_input};
+use iced::widget::{column, container, hover, row};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::app::AppState;
@@ -11,10 +11,11 @@ use crate::ui::components::icon_button::{IconSize, icon_button};
 use crate::ui::components::{field, scroll, tooltip};
 use crate::ui::icons;
 use crate::ui::theme::{
-    CONTROL_SM, MONO, RADIUS_SM, ROW_HEIGHT, SPACE_LG, SPACE_MD, SPACE_XS, TEXT_CAPTION, TEXT_MD,
+    CONTROL_SM, mono, RADIUS_SM, ROW_HEIGHT, SPACE_LG, SPACE_MD, SPACE_XS, TEXT_CAPTION, TEXT_MD,
     TEXT_SM, Tokens,
 };
 use crate::ui::tree_label::{Face, Measured};
+use crate::ui::widgets::font::{text, text_input};
 
 use super::section;
 
@@ -81,11 +82,11 @@ fn badge(t: &'static Tokens, change: &str) -> Element<'static, Message> {
         "renamed" => ("R", t.accent_text),
         _ => ("M", t.status.warning),
     };
-    text(letter).size(TEXT_CAPTION).font(MONO).color(color).width(CONTROL_SM).into()
+    text(letter).size(TEXT_CAPTION).font(mono()).color(color).width(CONTROL_SM).into()
 }
 
 fn diff_view<'a>(t: &'static Tokens, diff: &'a str) -> Element<'a, Message> {
-    let body = scroll::both(t, container(text(diff).size(TEXT_CAPTION).font(MONO).color(t.text_muted)).padding(SPACE_MD))
+    let body = scroll::both(t, container(text(diff).size(TEXT_CAPTION).font(mono()).color(t.text_muted)).padding(SPACE_MD))
         .height(DIFF_HEIGHT);
     container(container(body).style(move |_| container::Style {
         background: Some(Background::Color(t.surface)),
@@ -145,7 +146,7 @@ fn commit_row<'a>(
     let base = container(
         row![
             label.view(fitted.as_deref(), t.text, t),
-            text(hash).size(TEXT_CAPTION).font(MONO).color(t.text_muted),
+            text(hash).size(TEXT_CAPTION).font(mono()).color(t.text_muted),
             text(ago).size(TEXT_CAPTION).color(t.text_subtle),
         ]
         .spacing(SPACE_MD)

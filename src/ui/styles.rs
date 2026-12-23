@@ -125,7 +125,7 @@ pub fn tip_at<'a, Message: 'a>(
     let label: String = label.into();
     iced::widget::tooltip(
         content,
-        iced::widget::text(label)
+        crate::ui::widgets::font::text(label)
             .size(crate::ui::theme::TEXT_SM)
             .color(Palette::text()),
         position,

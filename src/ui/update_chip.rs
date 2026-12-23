@@ -2,7 +2,7 @@
 //! a failed check is silent here (Settings shows it), and a found update is
 //! one small chip.
 
-use iced::widget::{button, row, text};
+use iced::widget::{button, row};
 use iced::{Alignment, Background, Border, Color, Element, Padding};
 
 use crate::app::UpdateState;
@@ -10,6 +10,7 @@ use crate::message::{Message, UpdateMsg};
 use crate::ui::components::tooltip;
 use crate::ui::icons;
 use crate::ui::theme::{CONTROL_SM, RADIUS_XS, SPACE_MD, SPACE_XS, TEXT_CAPTION, TEXT_SM, Tokens};
+use crate::ui::widgets::font::text;
 
 /// Chip height: a step below the compact control height.
 const HEIGHT: f32 = CONTROL_SM - SPACE_XS;

@@ -1,6 +1,6 @@
 use iced::{
     Alignment, Element, Length,
-    widget::{Space, button, column, container, pick_list, row, text, text_input},
+    widget::{Space, button, column, container, row},
 };
 
 use crate::{
@@ -17,6 +17,7 @@ use crate::{
         theme::{ICON_SM, Palette, TEXT_CAPTION, TEXT_MD, TEXT_SM},
     },
 };
+use crate::ui::widgets::font::{pick_list, text, text_input};
 
 /// Width of the label column, so every field lines up.
 const LABEL_WIDTH: f32 = 96.0;

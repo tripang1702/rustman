@@ -5,13 +5,14 @@
 
 use iced::advanced::widget::{Operation, Tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};
-use iced::widget::{Space, Text, button, column, container, row, text};
+use iced::widget::{Space, Text, button, column, container, row};
 use iced::{
     Alignment, Background, Border, Color, Element, Event, Font, Length, Padding, Point,
     Rectangle, Shadow, Size, Vector, keyboard,
 };
 
 use crate::ui::theme::{CONTROL_LG, CONTROL_SM, RADIUS_LG, RADIUS_SM, SPACE_MD, SPACE_XS, TEXT_MD, TEXT_SM, Tokens};
+use crate::ui::widgets::font::text;
 
 /// Gap between the trigger and the panel.
 const GAP: f32 = SPACE_XS;
@@ -582,7 +583,7 @@ mod tests {
             .collect();
         let panel = panel_scrollable(t, entries, 200.0, 300.0);
         let mut renderer = iced::futures::executor::block_on(
-            <iced::Renderer as Headless>::new(crate::ui::theme::UI_FONT, Pixels(16.0), Some("tiny-skia")),
+            <iced::Renderer as Headless>::new(crate::ui::theme::ui_font(), Pixels(16.0), Some("tiny-skia")),
         )
         .expect("software renderer");
         let mut ui = UserInterface::build(panel, Size::new(400.0, 600.0), Cache::default(), &mut renderer);

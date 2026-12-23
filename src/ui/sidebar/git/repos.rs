@@ -1,4 +1,4 @@
-use iced::widget::{Space, column, container, hover, row, text, text_input};
+use iced::widget::{Space, column, container, hover, row};
 use iced::{Alignment, Background, Element, Length, Padding};
 
 use crate::app::AppState;
@@ -9,9 +9,10 @@ use crate::ui::components::icon_button::{IconSize, icon_button};
 use crate::ui::components::{field, status_dot, tooltip};
 use crate::ui::icons;
 use crate::ui::theme::{
-    CONTROL_SM, ICON_SM, MONO, ROW_HEIGHT, SPACE_LG, SPACE_MD, SPACE_XS, TEXT_CAPTION, TEXT_MD,
+    CONTROL_SM, ICON_SM, mono, ROW_HEIGHT, SPACE_LG, SPACE_MD, SPACE_XS, TEXT_CAPTION, TEXT_MD,
     TEXT_SM, Tokens,
 };
+use crate::ui::widgets::font::{text, text_input};
 
 use super::section;
 
@@ -31,7 +32,7 @@ pub fn branches<'a>(state: &'a AppState, t: &'static Tokens) -> Element<'a, Mess
         };
         let content = row![
             container(mark).width(CONTROL_SM),
-            text(branch.name.as_str()).size(TEXT_SM).font(MONO).color(if branch.is_head { t.text } else { t.text_muted }),
+            text(branch.name.as_str()).size(TEXT_SM).font(mono()).color(if branch.is_head { t.text } else { t.text_muted }),
         ]
         .align_y(Alignment::Center);
         let switch = (idle && !branch.is_head).then(|| Message::Git(GitMsg::SwitchBranch(branch.name.clone())));
@@ -69,7 +70,7 @@ pub fn repositories<'a>(state: &'a AppState, t: &'static Tokens) -> Element<'a, 
                 if *changes > 0 {
                     content = content.push(text(changes.to_string()).size(TEXT_CAPTION).color(t.status.warning));
                 }
-                content = content.push(text(branch.as_str()).size(TEXT_CAPTION).font(MONO).color(t.text_subtle));
+                content = content.push(text(branch.as_str()).size(TEXT_CAPTION).font(mono()).color(t.text_subtle));
             }
             Some(RepoHealth::Missing) => content = content.push(text("Folder missing").size(TEXT_CAPTION).color(t.status.error)),
             Some(RepoHealth::NotARepository) => content = content.push(text("Not a repo").size(TEXT_CAPTION).color(t.status.error)),

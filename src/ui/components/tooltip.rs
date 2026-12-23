@@ -1,10 +1,11 @@
 //! Hover tooltips: a raised bubble with the label and, beside it, the
 //! shortcut in muted text ("New request  Ctrl T").
 
-use iced::widget::{container, row, text, tooltip::Position};
+use iced::widget::{container, row, tooltip::Position};
 use iced::{Alignment, Background, Border, Element, Shadow, Vector};
 
 use crate::ui::theme::{RADIUS_SM, SPACE_MD, SPACE_XS, TEXT_SM, TOOLTIP_DELAY, Tokens};
+use crate::ui::widgets::font::text;
 
 /// Wraps `content` in a tooltip shown below it.
 pub fn tooltip<'a, M: 'a>(

@@ -1,6 +1,6 @@
 use iced::{
     Background, Border, Color, Element, Length,
-    widget::{Space, button, column, container, row, text, text::Wrapping},
+    widget::{Space, button, column, container, row, text::Wrapping},
 };
 
 use crate::{
@@ -13,9 +13,10 @@ use crate::{
             scroll, tooltip,
         },
         icons,
-        theme::{MONO, Palette, SPACE_MD, TEXT_SM, Tokens},
+        theme::{mono, Palette, SPACE_MD, TEXT_SM, Tokens},
     },
 };
+use crate::ui::widgets::font::text;
 
 const FORM_ACTIONS: Actions<Message> = Actions {
     toggle: |id| Message::Request(RequestMsg::FormFieldToggled(id)),
@@ -84,7 +85,7 @@ fn json_error_bar<'a>(error: &'a str) -> Element<'a, Message> {
             icons::alert_triangle().size(12).color(t.status.error),
             text("Invalid JSON")
                 .size(11)
-                .font(crate::ui::theme::UI_FONT_MEDIUM)
+                .font(crate::ui::theme::ui_font_medium())
                 .color(t.status.error),
             text(error).size(11).color(Palette::text_muted()),
         ]
@@ -253,7 +254,7 @@ fn file_picker<'a>(id: &'a str, field: &'a FormField, t: &'a Tokens) -> Element<
     let clipped = container(
         text(label)
             .size(TEXT_SM)
-            .font(MONO)
+            .font(mono())
             .color(color)
             .wrapping(Wrapping::None),
     )

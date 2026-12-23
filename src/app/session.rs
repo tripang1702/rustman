@@ -57,6 +57,7 @@ pub(crate) fn session_from_state(state: &AppState) -> AppSession {
         sidebar_width: state.sidebar_width,
         sidebar_collapsed: state.sidebar.collapsed,
         theme_idx: state.theme_idx,
+        font_preset: state.font_preset,
         horizontal_layout: state.horizontal_layout,
         panel_split: state.panel_split,
         system_title_bar: state.window_prefs.system_title_bar,
@@ -89,6 +90,8 @@ pub(crate) fn session_from_state(state: &AppState) -> AppSession {
 pub(crate) fn restore_settings(state: &mut AppState, sess: &AppSession) {
     state.theme_idx = sess.theme_idx;
     crate::ui::theme::Palette::set_theme_idx(sess.theme_idx);
+    state.font_preset = sess.font_preset;
+    crate::ui::theme::set_font_preset(sess.font_preset);
     state.sidebar.panel = parse_sidebar_panel(&sess.sidebar_panel);
     state.sidebar.collapsed = sess.sidebar_collapsed;
     state.sidebar_width = if sess.sidebar_width.is_finite() {
@@ -190,6 +193,12 @@ mod round_trip_tests {
         };
 
         send(&mut state, Message::Settings(SettingsMsg::ThemeChanged(2)));
+        send(
+            &mut state,
+            Message::Settings(SettingsMsg::FontPresetChanged(
+                crate::ui::theme::FontPreset::Bruno,
+            )),
+        );
         send(&mut state, Message::Settings(SettingsMsg::LayoutDirectionToggled));
         send(
             &mut state,
@@ -267,7 +276,13 @@ mod round_trip_tests {
         drop(state);
 
         let restored = crate::app::boot::load(dir.path().to_path_buf());
+        assert_eq!(restored.font_preset, crate::ui::theme::FontPreset::Bruno);
+        assert_eq!(
+            crate::ui::theme::font_preset(),
+            crate::ui::theme::FontPreset::Bruno
+        );
         crate::ui::theme::Palette::set_theme_idx(0);
+        crate::ui::theme::set_font_preset(crate::ui::theme::FontPreset::Rustman);
 
         assert_eq!(restored.theme_idx, 2);
         let fresh_layout = crate::app::WINDOW_SIZE.width >= crate::ui::theme::SIDE_BY_SIDE_MIN_WIDTH;

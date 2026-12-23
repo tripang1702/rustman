@@ -2,7 +2,7 @@
 //! key at 35 %, the value after a hairline, delete on hover, and a trailing
 //! placeholder row that turns into a real row as soon as it is typed in.
 
-use iced::widget::{Space, checkbox, column, container, hover, row, text, text_input};
+use iced::widget::{Space, checkbox, column, container, hover, row};
 use iced::{Alignment, Background, Border, Element, Font, Length, Padding};
 
 use crate::message::KvField;
@@ -12,9 +12,10 @@ use crate::ui::components::icon_button::IconSize;
 use crate::ui::components::{field, hairline, icon_button, tooltip, vhairline};
 use crate::ui::icons;
 use crate::ui::theme::{
-    CONTROL_LG, HAIRLINE, LINE_SM, MONO, line, RADIUS_XS, SPACE_LG, SPACE_MD, TABLE_ROW_HEIGHT, TEXT_SM, Tokens,
-    UI_FONT,
+    CONTROL_LG, HAIRLINE, LINE_SM, mono, line, RADIUS_XS, SPACE_LG, SPACE_MD, TABLE_ROW_HEIGHT, TEXT_SM, Tokens,
+    ui_font,
 };
+use crate::ui::widgets::font::{text, text_input};
 
 /// Percent of the width up to the value column's hairline.
 const KEY_PORTION: u16 = 35;
@@ -93,12 +94,12 @@ pub fn kv_table<'a, M: Clone + 'a>(
 
 fn data_row<'a, M: Clone + 'a>(t: &'a Tokens, r: Row<'a, M>, a: Actions<M>) -> Element<'a, M> {
     let Row { id, enabled, key, value, suffix, value_override, detail, key_completion, value_completion } = r;
-    let key = cell(t, "Key", key, MONO, Some(input_id(id, KvField::Key)), move |s| (a.key)(id.to_owned(), s), a.paste);
+    let key = cell(t, "Key", key, mono(), Some(input_id(id, KvField::Key)), move |s| (a.key)(id.to_owned(), s), a.paste);
     let key = wrap_completion(key, key_completion);
     let value = match value_override {
         Some(element) => element,
         None => {
-            let value = cell(t, "Value", value, MONO, Some(input_id(id, KvField::Value)), move |s| (a.value)(id.to_owned(), s), a.paste);
+            let value = cell(t, "Value", value, mono(), Some(input_id(id, KvField::Value)), move |s| (a.value)(id.to_owned(), s), a.paste);
             wrap_completion(value, value_completion)
         }
     };
@@ -146,8 +147,8 @@ fn placeholder_row<'a, M: Clone + 'a>(t: &'a Tokens, a: Actions<M>, placeholder:
         columns(
             t,
             Space::new().width(EDGE_CELL).into(),
-            cell(t, placeholder, "", UI_FONT, None, move |s| (a.append)(KvField::Key, s), a.paste),
-            cell(t, "Value", "", UI_FONT, None, move |s| (a.append)(KvField::Value, s), a.paste),
+            cell(t, placeholder, "", ui_font(), None, move |s| (a.append)(KvField::Key, s), a.paste),
+            cell(t, "Value", "", ui_font(), None, move |s| (a.append)(KvField::Value, s), a.paste),
         ),
     )
 }
