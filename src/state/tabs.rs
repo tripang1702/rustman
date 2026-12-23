@@ -1516,6 +1516,24 @@ impl RequestTabState {
         }
     }
 
+    /// Re-applies the active font preset to every code editor this tab owns.
+    pub fn sync_editor_fonts(&mut self) {
+        let font = crate::ui::theme::mono();
+        for editor in [
+            &mut self.body_editor,
+            &mut self.graphql_variables_editor,
+            &mut self.response_editor,
+            &mut self.pre_request_editor,
+            &mut self.post_response_editor,
+            &mut self.test_editor,
+        ] {
+            editor.set_font(font);
+        }
+        for viewer in self.form_viewers.values_mut() {
+            viewer.apply_font(font);
+        }
+    }
+
     pub fn is_websocket(&self) -> bool {
         let u = self.url.trim_start().to_ascii_lowercase();
         u.starts_with("ws://") || u.starts_with("wss://")
@@ -1930,6 +1948,10 @@ impl FormValueEditor {
         self.editor.set_theme(style);
     }
 
+    fn apply_font(&mut self, font: iced::Font) {
+        self.editor.set_font(font);
+    }
+
     fn invalidate(&mut self) {
         self.editor.invalidate_render_cache();
     }
@@ -2073,10 +2095,10 @@ pub fn has_json_shape(content: &str) -> bool {
 
 /// Create a themed CodeEditor for the given content and syntax.
 pub fn make_code_editor(content: &str, syntax: &str) -> CodeEditor {
-    use crate::ui::theme::{MONO, Palette};
+    use crate::ui::theme::{mono, Palette};
     let mut ed = CodeEditor::new(content, syntax);
     ed.set_theme(Palette::code_editor_style());
-    ed.set_font(MONO);
+    ed.set_font(mono());
     ed.set_font_size(crate::ui::theme::TEXT_MD, true);
     ed.set_line_height(crate::ui::theme::EDITOR_LINE_HEIGHT);
     ed.set_indent_style(iced_code_editor::IndentStyle::Spaces(4));

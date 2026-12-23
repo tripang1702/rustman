@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use iced::widget::{container, row, text};
+use iced::widget::{container, row};
 use iced::{Alignment, Background, Element, Length, Padding};
 
 use crate::app::AppState;
@@ -9,6 +9,7 @@ use crate::ui::components::tooltip::tooltip_at;
 use crate::ui::icons;
 use crate::ui::theme::{HAIRLINE, SPACE_LG, SPACE_MD, SPACE_XL, SPACE_XS, STATUS_BAR_HEIGHT, TEXT_SM, Tokens};
 use crate::ui::widgets::toast_timer::toast_timer;
+use crate::ui::widgets::font::text;
 
 /// Messages longer than this also get the full text on hover.
 const LONG_MESSAGE: usize = 80;

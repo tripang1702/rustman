@@ -7,7 +7,7 @@ mod git;
 pub mod network;
 mod shortcuts;
 
-use iced::widget::{Space, Text, column, container, row, text, toggler};
+use iced::widget::{Space, Text, column, container, row, toggler};
 use iced::{Alignment, Background, Border, Element, Length, Padding};
 
 use crate::app::AppState;
@@ -18,15 +18,15 @@ use crate::ui::components::{scroll, tooltip};
 use crate::ui::icons;
 use crate::ui::theme::{
     CONTROL_LG, HAIRLINE, ICON_LG, ICON_MD, LINE_LG, LINE_MD, LINE_SM, RADIUS_SM, SPACE_2XL, SPACE_LG,
-    SPACE_MD, SPACE_XL, TEXT_LG, TEXT_MD, TEXT_SM, TEXT_XL, Tokens, UI_FONT_MEDIUM, line,
+    SPACE_MD, SPACE_XL, TEXT_LG, TEXT_MD, TEXT_SM, TEXT_XL, Tokens, ui_font_medium, line,
 };
+use crate::ui::widgets::font::text;
 
 const WIDTH: f32 = 880.0;
 const HEIGHT: f32 = 600.0;
 /// The nav and its divider together, as in the mockup.
 const NAV_WIDTH: f32 = 200.0;
 const TOGGLE_SIZE: f32 = 18.0;
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -95,7 +95,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
 fn nav<'a>(t: &'static Tokens, current: Page) -> Element<'a, Message> {
     let mut items = column![
-        container(text("Settings").size(TEXT_XL).line_height(line(LINE_LG)).font(UI_FONT_MEDIUM).color(t.text)).padding(Padding {
+        container(text("Settings").size(TEXT_XL).line_height(line(LINE_LG)).font(ui_font_medium()).color(t.text)).padding(Padding {
             left: SPACE_MD,
             bottom: SPACE_LG,
             ..Padding::ZERO
@@ -148,7 +148,7 @@ fn nav_item<'a>(t: &'static Tokens, page: Page, on: bool) -> Element<'a, Message
 fn body<'a>(state: &'a AppState, t: &'static Tokens, page: Page) -> Element<'a, Message> {
     let close = icon_button(t, icons::close(), IconSize::Medium).on_press(Message::Settings(SettingsMsg::Closed));
     let head = row![
-        text(page.title()).size(TEXT_LG).line_height(line(LINE_LG)).font(UI_FONT_MEDIUM).color(t.text),
+        text(page.title()).size(TEXT_LG).line_height(line(LINE_LG)).font(ui_font_medium()).color(t.text),
         Space::new().width(Length::Fill),
         tooltip::tooltip(t, close, "Close", Some("Esc".to_owned())),
     ]
@@ -192,7 +192,7 @@ fn body<'a>(state: &'a AppState, t: &'static Tokens, page: Page) -> Element<'a, 
 /// A titled section: a 13 px title, a muted description and its content.
 fn section<'a>(t: &'static Tokens, title: &'static str, description: &'static str, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     column![
-        body_text(t, title).font(UI_FONT_MEDIUM),
+        body_text(t, title).font(ui_font_medium()),
         hint(t, description),
         Space::new().height(SPACE_LG),
         content.into(),

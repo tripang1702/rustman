@@ -1,12 +1,13 @@
 //! The notice over a request a Git pull changed while it was open.
 
-use iced::widget::{Space, column, container, row, text};
+use iced::widget::{Space, column, container, row};
 use iced::{Alignment, Background, Element, Length, Padding};
 
 use crate::message::{GitMsg, Message};
 use crate::ui::components::button::{Size, Variant, button};
 use crate::ui::components::hairline;
 use crate::ui::theme::{HAIRLINE, SPACE_LG, SPACE_MD, TABLE_ROW_HEIGHT, TEXT_SM, Tokens};
+use crate::ui::widgets::font::text;
 
 /// One table row high, the notice offers to take Git's version or keep the
 /// edits in the tab.

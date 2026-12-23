@@ -1,15 +1,16 @@
 //! Collections from a URL: the Import dialog's URL form, and the Refresh
 //! dialog that fetches one again.
 
-use iced::widget::{Space, column, container, row, text};
+use iced::widget::{Space, column, container, row};
 use iced::{Element, Length, Padding};
 
 use crate::app::AppState;
 use crate::message::{ImportMsg, Message, RefreshMsg, UrlMsg};
 use crate::state::source::RefreshPhase;
 use crate::ui::theme::{
-    LINE_MD, LINE_SM, MONO, SPACE_MD, SPACE_XS, TEXT_MD, TEXT_SM, Tokens, UI_FONT_MEDIUM, line,
+    LINE_MD, LINE_SM, mono, SPACE_MD, SPACE_XS, TEXT_MD, TEXT_SM, Tokens, ui_font_medium, line,
 };
+use crate::ui::widgets::font::text;
 
 use super::locations::name_field;
 use super::{Dialog, MEDIUM, cancel, confirm, label, note, paragraph, title};
@@ -86,7 +87,7 @@ pub(in crate::ui::layout) fn refresh_dialog(state: &AppState) -> Element<'_, Mes
             let mut body = column![text(summary.counts())
                 .size(TEXT_MD)
                 .line_height(line(LINE_MD))
-                .font(UI_FONT_MEDIUM)
+                .font(ui_font_medium())
                 .color(t.text)
                 .width(Length::Fill)
                 .wrapping(iced_core::text::Wrapping::WordOrGlyph)];
@@ -113,7 +114,7 @@ pub(in crate::ui::layout) fn refresh_dialog(state: &AppState) -> Element<'_, Mes
     let subtitle = text(location)
         .size(TEXT_SM)
         .line_height(line(LINE_MD))
-        .font(MONO)
+        .font(mono())
         .color(t.on_raised.text_muted)
         .width(Length::Fill)
         .wrapping(iced_core::text::Wrapping::WordOrGlyph);
@@ -155,7 +156,7 @@ mod tests {
 
     fn texts(state: &AppState) -> Vec<(String, Rectangle)> {
         let mut renderer = iced::futures::executor::block_on(
-            <iced::Renderer as Headless>::new(crate::ui::theme::UI_FONT, Pixels(16.0), Some("tiny-skia")),
+            <iced::Renderer as Headless>::new(crate::ui::theme::ui_font(), Pixels(16.0), Some("tiny-skia")),
         )
         .expect("software renderer");
         let mut ui = UserInterface::build(

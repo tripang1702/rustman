@@ -1,6 +1,6 @@
 use iced::{
     Alignment, Background, Border, Color, Element, Length,
-    widget::{Space, button, column, container, row, text, text_input},
+    widget::{Space, button, column, container, row},
 };
 
 use crate::{
@@ -8,10 +8,11 @@ use crate::{
     state::tabs::{RequestTabState, WsFrame, WsMessage},
     ui::{
         icons,
-        theme::{MONO, Palette, TEXT_SM, TEXT_CAPTION},
+        theme::{mono, Palette, TEXT_SM, TEXT_CAPTION},
         widgets::keyed_list::keyed_list,
     },
 };
+use crate::ui::widgets::font::{text, text_input};
 
 /// Messages the feed draws, newest last: a widget each, every frame, so
 /// the rest of the kept history waits off screen.
@@ -138,7 +139,7 @@ fn message_bubble(msg: &WsMessage) -> Element<'_, Message> {
             text(msg.text.as_str())
                 .size(12)
                 .color(if msg.frame == WsFrame::Binary { Palette::text_muted() } else { Palette::text() })
-                .font(MONO),
+                .font(mono()),
         ]
         .spacing(2),
     )

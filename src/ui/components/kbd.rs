@@ -1,10 +1,11 @@
 //! A keycap for shortcut hints ("Ctrl Enter", "↵").
 
-use iced::widget::{container, text};
+use iced::widget::{container};
 use iced::{Background, Border, Element, Length, Padding};
 
 use crate::ui::components::Surface;
 use crate::ui::theme::{CONTROL_SM, RADIUS_XS, SPACE_XS, TEXT_CAPTION, Tokens};
+use crate::ui::widgets::font::text;
 
 /// Keycap height: a step below the compact control height.
 const HEIGHT: f32 = CONTROL_SM - SPACE_XS;

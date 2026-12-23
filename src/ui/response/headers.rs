@@ -1,6 +1,6 @@
 use iced::{
     Background, Border, Element, Length,
-    widget::{column, container, row, text},
+    widget::{column, container, row},
 };
 
 use crate::{
@@ -8,6 +8,7 @@ use crate::{
     state::tabs::RequestTabState,
     ui::{theme::Palette, widgets::kv_table},
 };
+use crate::ui::widgets::font::text;
 
 pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
     let Some(resp) = &tab.response else {
@@ -37,7 +38,7 @@ pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
                         text(format!("{}", i + 1))
                             .size(10)
                             .color(Palette::text_subtle())
-                            .font(crate::ui::theme::MONO),
+                            .font(crate::ui::theme::mono()),
                     )
                     .width(32)
                     .padding([2, 4]),
@@ -45,7 +46,7 @@ pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
                         text(key)
                             .size(11)
                             .color(Palette::accent())
-                            .font(crate::ui::theme::MONO),
+                            .font(crate::ui::theme::mono()),
                     )
                     .width(200)
                     .padding([2, 4]),
@@ -53,7 +54,7 @@ pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
                         text(val)
                             .size(11)
                             .color(Palette::text())
-                            .font(crate::ui::theme::MONO)
+                            .font(crate::ui::theme::mono())
                             .width(Length::Fill)
                             .wrapping(iced_core::text::Wrapping::WordOrGlyph),
                     )

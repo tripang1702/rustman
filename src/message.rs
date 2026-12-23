@@ -1219,6 +1219,7 @@ pub enum SettingsMsg {
     PageSelected(crate::ui::settings::Page),
     Closed,
     ThemeChanged(usize),
+    FontPresetChanged(crate::ui::theme::FontPreset),
     LayoutDirectionToggled,
     ZoomSelected(f64),
     DefaultTimeoutChanged(String),

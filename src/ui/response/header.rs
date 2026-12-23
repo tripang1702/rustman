@@ -1,9 +1,7 @@
 //! The response header at the end of the response tab bar: colored status,
 //! muted timing and size, then the body actions.
 
-use std::sync::LazyLock;
-
-use iced::widget::{Text, row, text};
+use iced::widget::{Text, row};
 use iced::{Alignment, Element};
 
 use crate::domain::response::HttpResponse;
@@ -16,11 +14,15 @@ use crate::ui::components::tooltip::shortcut;
 use crate::ui::components::{icon_button, status_dot, tooltip, vsep};
 use crate::ui::icons;
 use crate::ui::theme::{INLINE_SEPARATOR, SPACE_MD, TEXT_SM, Tokens};
+use crate::ui::widgets::font::text;
 
 /// The gap between the header's muted items: one space of its text, so
 /// "2 ms · 1.4 KB" reads as the one line it was before it was split up for
 /// the tooltips.
-static GAP: LazyLock<f32> = LazyLock::new(|| Face::Regular.advance(' ', TEXT_SM));
+fn gap() -> f32 {
+    Face::Regular.advance(' ', TEXT_SM)
+}
+
 const DOT: &str = "·";
 
 /// `None` until there is a response to describe.
@@ -52,7 +54,7 @@ fn meta<'a>(view: &'a ResponseView, t: &'a Tokens) -> Element<'a, Message> {
             None => item.into(),
         }
     };
-    let mut line = row![muted(&view.elapsed, t)].spacing(*GAP).align_y(Alignment::Center);
+    let mut line = row![muted(&view.elapsed, t)].spacing(gap()).align_y(Alignment::Center);
     if let Some(size) = &view.size {
         line = line.push(muted(DOT, t)).push(with_tip(muted(size, t), view.size_tip.as_deref()));
     }

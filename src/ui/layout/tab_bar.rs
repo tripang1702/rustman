@@ -4,7 +4,7 @@
 
 use std::hash::{Hash, Hasher};
 
-use iced::widget::{Space, button, column, container, hover, mouse_area, row, scrollable, stack, text};
+use iced::widget::{Space, button, column, container, hover, mouse_area, row, scrollable, stack};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, gradient};
 
 use crate::app::AppState;
@@ -17,12 +17,13 @@ use crate::ui::components::menu::{self, Align, Entry, Item};
 use crate::ui::components::tooltip::shortcut;
 use crate::ui::components::{hairline, status_dot, tooltip};
 use crate::ui::icons;
-use crate::ui::sidebar::collections::METHOD_COLUMN;
+use crate::ui::sidebar::collections::method_column;
 use crate::ui::theme::{
-    CONTROL_MD, HAIRLINE, ICON_LG, MONO, RADIUS_XS, SPACE_LG, SPACE_MD, SPACE_XL, SPACE_XS,
+    CONTROL_MD, HAIRLINE, ICON_LG, mono, RADIUS_XS, SPACE_LG, SPACE_MD, SPACE_XL, SPACE_XS,
     TAB_STRIP_HEIGHT, TEXT_CAPTION, TEXT_MD, TEXT_SM, Tokens,
 };
 use crate::ui::tree_label::{Face, Measured};
+use crate::ui::widgets::font::text;
 
 /// Widget id of the strip's scrollable, so the active tab can be revealed.
 pub const TAB_STRIP_ID: &str = "tab-strip";
@@ -225,7 +226,7 @@ fn tab_view<'a>(tab: &'a RequestTabState, index: usize, active: bool, t: &'a Tok
     let method_color = t.method_color(method_text(tab));
     let content = |end: Element<'a, Message>| {
         row![
-            text(method_text(tab)).font(MONO).size(TEXT_CAPTION).color(method_color),
+            text(method_text(tab)).font(mono()).size(TEXT_CAPTION).color(method_color),
             text(label.text.as_str())
                 .size(TEXT_SM)
                 .wrapping(iced_core::text::Wrapping::None)
@@ -331,11 +332,11 @@ fn open_tabs_menu<'a>(state: &'a AppState, t: &'a Tokens) -> Element<'a, Message
             .map(|(i, tab)| {
                 let method = container(
                     text(method_text(tab))
-                        .font(MONO)
+                        .font(mono())
                         .size(TEXT_CAPTION)
                         .color(t.on_raised.methods.for_method(method_text(tab))),
                 )
-                .width(*METHOD_COLUMN)
+                .width(method_column())
                 .align_x(Alignment::End);
                 Item::new(tab_label(tab), Message::Request(RequestMsg::SwitchTab(i)))
                     .lead(method)
@@ -468,9 +469,10 @@ mod tests {
 
     #[test]
     fn the_open_tabs_menu_fits_every_method() {
+        let column = method_column();
         for method in crate::domain::request::HttpMethod::all() {
             let label = Measured::new(method.as_str(), TEXT_CAPTION, Face::Mono).width();
-            assert!(label <= *METHOD_COLUMN, "{} overflows by {:.1}px", method.as_str(), label - *METHOD_COLUMN);
+            assert!(label <= column, "{} overflows by {:.1}px", method.as_str(), label - column);
         }
     }
 }

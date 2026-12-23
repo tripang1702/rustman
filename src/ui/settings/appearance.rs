@@ -1,5 +1,5 @@
 use iced::border::Radius;
-use iced::widget::{Space, column, container, row, stack, text};
+use iced::widget::{Space, column, container, row, stack};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow};
 
 use crate::app::AppState;
@@ -7,9 +7,10 @@ use crate::message::{AppMsg, MenuId, Message, SettingsMsg};
 use crate::ui::components::menu::{self, Align, Item};
 use crate::ui::icons;
 use crate::ui::theme::{
-    CONTROL_LG, CONTROL_MD, HAIRLINE, ICON_SM, RADIUS_SM, SPACE_2XL, SPACE_LG, SPACE_MD,
-    SPACE_XL, SPACE_XS, TEXT_SM, THEMES, Tokens,
+    CONTROL_LG, CONTROL_MD, FontPreset, HAIRLINE, ICON_SM, RADIUS_SM, SPACE_2XL, SPACE_LG,
+    SPACE_MD, SPACE_XL, SPACE_XS, TEXT_CAPTION, TEXT_SM, TEXT_XL, THEMES, Tokens,
 };
+use crate::ui::widgets::font::text;
 
 use super::{rule, section, setting_row};
 
@@ -36,12 +37,20 @@ pub fn view<'a>(state: &'a AppState, t: &'static Tokens) -> Element<'a, Message>
             .map(|(i, spec)| theme_card(t, i, spec.name, i == state.theme_idx))
             .collect(),
     );
+    let fonts = grid(
+        FontPreset::ALL
+            .iter()
+            .map(|&preset| font_card(t, preset, preset == state.font_preset))
+            .collect(),
+    );
     let layouts = grid(vec![
         layout_card(t, "Left / Right", true, state.horizontal_layout),
         layout_card(t, "Top / Bottom", false, !state.horizontal_layout),
     ]);
     column![
         section(t, "Theme", "Each theme is a full token set, so method and status colors stay readable in all eight.", themes),
+        Space::new().height(SPACE_2XL),
+        section(t, "Font", "Typeface pairing for the interface and code editors.", fonts),
         Space::new().height(SPACE_2XL),
         section(t, "Layout", "Where the response goes. Side by side is the default from 1280 px wide.", layouts),
         Space::new().height(SPACE_2XL),
@@ -199,6 +208,38 @@ fn theme_card<'a>(t: &'static Tokens, index: usize, name: &'static str, on: bool
         hline(t.on_raised.border),
     ];
     card(t, preview.into(), name, on, Message::Settings(SettingsMsg::ThemeChanged(index)))
+}
+
+fn font_card<'a>(t: &'static Tokens, preset: FontPreset, on: bool) -> Element<'a, Message> {
+    let sample = container(
+        row![
+            text("Aa").size(TEXT_XL).font(preset.ui_font_medium()).color(t.text),
+            column![
+                text(preset.description()).size(TEXT_SM).font(preset.ui_font_medium()).color(t.text),
+                text("GET /users · 200 OK").size(TEXT_CAPTION).font(preset.mono_font()).color(t.text_muted),
+            ]
+            .spacing(SPACE_XS),
+        ]
+        .spacing(SPACE_LG)
+        .align_y(Alignment::Center),
+    )
+    .padding(Padding {
+        left: SPACE_LG,
+        right: SPACE_MD,
+        ..Padding::ZERO
+    })
+    .center_y(Length::Fill);
+    let preview = column![
+        preview_frame(t.canvas, t.on_raised.border, sample),
+        hline(t.on_raised.border),
+    ];
+    card(
+        t,
+        preview.into(),
+        preset.label(),
+        on,
+        Message::Settings(SettingsMsg::FontPresetChanged(preset)),
+    )
 }
 
 fn layout_card<'a>(t: &'static Tokens, name: &'static str, horizontal: bool, on: bool) -> Element<'a, Message> {

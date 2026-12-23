@@ -1,7 +1,7 @@
 //! The response pane before there is a body to show: waiting, nothing sent
 //! yet, and a request that failed without a response.
 
-use iced::widget::{Space, column, container, row, text};
+use iced::widget::{Space, column, container, row};
 use iced::{Alignment, Background, Border, Element, Length, Padding};
 
 use crate::message::{Message, RequestMsg, ResponseMsg};
@@ -14,9 +14,10 @@ use crate::ui::components::tab_bar::{Tab, TabBar};
 use crate::ui::components::{card, hairline, status_dot};
 use crate::ui::{format, icons};
 use crate::ui::theme::{
-    CONTROL_LG, LINE_MD, LINE_SM, MONO, line, RADIUS_SM, SPACE_2XL, SPACE_LG, SPACE_MD, SPACE_XL, SPACE_XS, TEXT_LG,
-    TEXT_MD, TEXT_SM, Tokens, UI_FONT_MEDIUM,
+    CONTROL_LG, LINE_MD, LINE_SM, mono, line, RADIUS_SM, SPACE_2XL, SPACE_LG, SPACE_MD, SPACE_XL, SPACE_XS, TEXT_LG,
+    TEXT_MD, TEXT_SM, Tokens, ui_font_medium,
 };
+use crate::ui::widgets::font::text;
 
 /// The failure card's width.
 const CARD_WIDTH: f32 = 440.0;
@@ -67,7 +68,7 @@ pub fn failed<'a>(tab: &'a RequestTabState, failure: &'a Failure, status: &'a st
 
 fn prompt<'a>(t: &'a Tokens, title: &'a str, before: &'a str, keys: &'a str, after: &'a str) -> Element<'a, Message> {
     column![
-        text(title).size(TEXT_MD).line_height(line(LINE_MD)).font(UI_FONT_MEDIUM).color(t.text),
+        text(title).size(TEXT_MD).line_height(line(LINE_MD)).font(ui_font_medium()).color(t.text),
         row![
             text(before).size(TEXT_SM).color(t.text_muted),
             kbd(t, KeyCap::Text(keys), Surface::Canvas),
@@ -98,7 +99,7 @@ fn failure_card<'a>(tab: &'a RequestTabState, failure: &'a Failure, t: &'a Token
     let mut content = column![
         failure_icon(failure.kind, t),
         Space::new().height(SPACE_XL),
-        text(failure.title.as_str()).size(TEXT_LG).line_height(line(LINE_MD)).font(UI_FONT_MEDIUM).color(t.text),
+        text(failure.title.as_str()).size(TEXT_LG).line_height(line(LINE_MD)).font(ui_font_medium()).color(t.text),
         Space::new().height(SPACE_XS),
         text(failure.hint.as_str()).size(TEXT_MD).line_height(line(LINE_MD)).color(t.text_muted),
         Space::new().height(SPACE_XL),
@@ -150,7 +151,7 @@ fn failure_details<'a>(failure: &'a Failure, t: &'a Tokens) -> Element<'a, Messa
     let line = |label: &'a str, value: &'a str| {
         row![
             text(label).size(TEXT_SM).line_height(line(LINE_SM)).color(t.text_muted).width(DETAIL_LABEL_WIDTH),
-            text(value).size(TEXT_SM).line_height(line(LINE_SM)).font(MONO).color(t.text).width(Length::Fill),
+            text(value).size(TEXT_SM).line_height(line(LINE_SM)).font(mono()).color(t.text).width(Length::Fill),
         ]
         .spacing(SPACE_LG)
     };

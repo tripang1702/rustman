@@ -5,18 +5,17 @@
 //! fallback fonts are ignored; the tooltip gate keeps a margin
 //! ([`OVERFLOW_SLACK_PX`]) so the estimate errs toward fewer popups.
 
-use iced::widget::{text, tooltip::Position};
+use iced::widget::{tooltip::Position};
 use iced::{Color, Element, Font, Length};
 
 use crate::consts::{HOVER_TIP_BYTES, LABEL_RENDER_LIMIT, OVERFLOW_SLACK_PX};
 use crate::services::format::head_capped;
 use crate::ui::components::tooltip::tooltip_at;
-use crate::ui::theme::{MONO, Tokens, UI_FONT, UI_FONT_MEDIUM};
+use crate::ui::theme::{FontPreset, Tokens, font_preset, mono, ui_font, ui_font_medium};
+use crate::ui::widgets::font::text;
 
 const ELLIPSIS: char = '…';
-/// JetBrains Mono advances every glyph by exactly this many em.
-const MONO_ADVANCE_EM: f32 = 0.6;
-/// Advance used for glyphs the font lacks, about the Noto Sans mean.
+/// Advance used for glyphs the font lacks, about the UI fonts' mean.
 const FALLBACK_ADVANCE_EM: f32 = 0.55;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,32 +27,54 @@ pub enum Face {
 
 type ParsedFace = Option<ttf_parser::Face<'static>>;
 
+struct ParsedFaces {
+    regular: ParsedFace,
+    medium: ParsedFace,
+}
+
 impl Face {
     pub fn font(self) -> Font {
         match self {
-            Face::Regular => UI_FONT,
-            Face::Medium => UI_FONT_MEDIUM,
-            Face::Mono => MONO,
+            Face::Regular => ui_font(),
+            Face::Medium => ui_font_medium(),
+            Face::Mono => mono(),
         }
     }
 
-    fn parsed(self) -> Option<&'static ttf_parser::Face<'static>> {
-        static REGULAR: std::sync::OnceLock<ParsedFace> = std::sync::OnceLock::new();
-        static MEDIUM: std::sync::OnceLock<ParsedFace> = std::sync::OnceLock::new();
-        let (cell, data): (&std::sync::OnceLock<ParsedFace>, &'static [u8]) = match self {
-            Face::Regular => (&REGULAR, include_bytes!("../../assets/fonts/NotoSans-Regular.ttf")),
-            Face::Medium => (&MEDIUM, include_bytes!("../../assets/fonts/NotoSans-Medium.ttf")),
-            Face::Mono => return None,
+    fn parsed(self, preset: FontPreset) -> Option<&'static ttf_parser::Face<'static>> {
+        static RUSTMAN: std::sync::OnceLock<ParsedFaces> = std::sync::OnceLock::new();
+        static BRUNO: std::sync::OnceLock<ParsedFaces> = std::sync::OnceLock::new();
+        let parse = |data: &'static [u8]| ttf_parser::Face::parse(data, 0).ok();
+        let faces = match preset {
+            FontPreset::Rustman => RUSTMAN.get_or_init(|| ParsedFaces {
+                regular: parse(include_bytes!("../../assets/fonts/NotoSans-Regular.ttf")),
+                medium: parse(include_bytes!("../../assets/fonts/NotoSans-Medium.ttf")),
+            }),
+            FontPreset::Bruno => BRUNO.get_or_init(|| ParsedFaces {
+                regular: parse(include_bytes!("../../assets/fonts/Inter-Regular.ttf")),
+                medium: parse(include_bytes!("../../assets/fonts/Inter-Medium.ttf")),
+            }),
         };
-        cell.get_or_init(|| ttf_parser::Face::parse(data, 0).ok()).as_ref()
+        match self {
+            Face::Regular => faces.regular.as_ref(),
+            Face::Medium => faces.medium.as_ref(),
+            Face::Mono => None,
+        }
     }
 
-    /// Advance of `c` at `size` px.
+    /// Advance of `c` at `size` px in the active preset.
     pub fn advance(self, c: char, size: f32) -> f32 {
+        self.advance_for(font_preset(), c, size)
+    }
+
+    /// Advance of `c` at `size` px in `preset`.
+    pub fn advance_for(self, preset: FontPreset, c: char, size: f32) -> f32 {
         if self == Face::Mono {
-            return size * MONO_ADVANCE_EM;
+            // Both monospace fonts advance every glyph by the same em:
+            // JetBrains Mono 600/1000, Fira Code 1200/1950.
+            return size * preset.mono_advance_em();
         }
-        let Some(face) = self.parsed() else {
+        let Some(face) = self.parsed(preset) else {
             return size * FALLBACK_ADVANCE_EM;
         };
         let scale = size / f32::from(face.units_per_em());
@@ -61,6 +82,11 @@ impl Face {
             .and_then(|glyph| face.glyph_hor_advance(glyph))
             .map_or(size * FALLBACK_ADVANCE_EM, |adv| f32::from(adv) * scale)
     }
+}
+
+/// Width of `text` at `size` px in `preset`, without caching.
+pub fn width_for(preset: FontPreset, text: &str, size: f32, face: Face) -> f32 {
+    text.chars().map(|c| face.advance_for(preset, c, size)).sum()
 }
 
 /// A label with its glyph edges measured once, so fitting it to a width
@@ -194,7 +220,11 @@ mod tests {
 
     #[test]
     fn mono_advances_are_exact() {
-        assert!((width_of("OPTIONS", 10.0, Face::Mono) - 42.0).abs() < 1e-3);
+        let rustman = width_for(FontPreset::Rustman, "OPTIONS", 10.0, Face::Mono);
+        assert!((rustman - 42.0).abs() < 1e-3, "{rustman}");
+        let bruno = width_for(FontPreset::Bruno, "OPTIONS", 10.0, Face::Mono);
+        let expected = 7.0 * 10.0 * (1200.0 / 1950.0);
+        assert!((bruno - expected).abs() < 1e-3, "{bruno} vs {expected}");
     }
 
     #[test]

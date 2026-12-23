@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use iced::widget::{Space, column, container, mouse_area, row, text, text_editor};
+use iced::widget::{Space, column, container, mouse_area, row, text_editor};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::app::AppState;
@@ -21,9 +21,10 @@ use crate::ui::components::{Surface, field, status_dot, tooltip};
 use crate::ui::request::completion;
 use crate::ui::icons;
 use crate::ui::theme::{
-    CONTROL_XL, HAIRLINE, MONO, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_XS, TEXT_CAPTION, TEXT_MD,
+    CONTROL_XL, HAIRLINE, mono, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_XS, TEXT_CAPTION, TEXT_MD,
     TEXT_SM, Tokens,
 };
+use crate::ui::widgets::font::text;
 use rustman_core::vars::VariableScope;
 
 /// Widget id of the URL editor, for Ctrl+L focus.
@@ -99,7 +100,7 @@ fn url_field<'a>(
         .id(URL_EDITOR_ID)
         .placeholder("Enter a URL, or paste a cURL command")
         .on_action(|action| Message::Request(RequestMsg::UrlEdited(action)))
-        .font(MONO)
+        .font(mono())
         .size(TEXT_MD)
         .height(Length::Shrink)
         .padding([0.0, SPACE_LG])
@@ -142,7 +143,7 @@ fn editor_style(t: &Tokens) -> text_editor::Style {
 fn method_menu<'a>(tab: &'a RequestTabState, open: bool, t: &'a Tokens) -> Element<'a, Message> {
     let trigger = iced::widget::button(
         row![
-            text(tab.method.as_str()).font(MONO).size(TEXT_SM).color(t.method_color(tab.method.as_str())),
+            text(tab.method.as_str()).font(mono()).size(TEXT_SM).color(t.method_color(tab.method.as_str())),
             Space::new().width(Length::Fill),
             icons::chevron_down().size(TEXT_SM).color(t.text_muted),
         ]
@@ -184,7 +185,7 @@ fn method_entries<'a>(tab: &RequestTabState, t: &'a Tokens) -> Vec<Entry<'a, Mes
         .iter()
         .map(|m| {
             Item::new(m.as_str(), Message::Request(RequestMsg::MethodChanged(m.clone())))
-                .styled(t.on_raised.methods.for_method(m.as_str()), MONO)
+                .styled(t.on_raised.methods.for_method(m.as_str()), mono())
                 .checked(&tab.method == m)
                 .into()
         })
@@ -192,7 +193,7 @@ fn method_entries<'a>(tab: &RequestTabState, t: &'a Tokens) -> Vec<Entry<'a, Mes
 }
 
 fn ws_badge(t: &Tokens) -> Element<'_, Message> {
-    container(text("WS").font(MONO).size(TEXT_SM).color(t.accent_text))
+    container(text("WS").font(mono()).size(TEXT_SM).color(t.accent_text))
         .center_y(Length::Fill)
         .width(METHOD_WIDTH)
         .padding(Padding {
@@ -470,11 +471,11 @@ fn hover_preview<'a>(
             .push(
                 text(format!("{{{{{}}}}}", entry.name))
                     .size(TEXT_CAPTION)
-                    .font(MONO)
+                    .font(mono())
                     .color(t.status.success),
             )
             .push(text("=").size(TEXT_CAPTION).color(t.text_subtle))
-            .push(text(value).size(TEXT_CAPTION).font(MONO).color(t.text_muted))
+            .push(text(value).size(TEXT_CAPTION).font(mono()).color(t.text_muted))
             .push(text(entry.scope.label()).size(TEXT_CAPTION).color(t.text_subtle));
     } else {
         let menu_open = state.chrome.open_menu == Some(MenuId::UndefinedVariable)
@@ -482,7 +483,7 @@ fn hover_preview<'a>(
         let chip = iced::widget::button(
             text(format!("{{{{{name}}}}}"))
                 .size(TEXT_CAPTION)
-                .font(MONO)
+                .font(mono())
                 .color(t.status.error),
         )
         .on_press(Message::Request(RequestMsg::VariableMenuOpened(name.clone())))

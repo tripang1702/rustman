@@ -3,13 +3,104 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use iced::font::Weight;
 use iced::{Color, Font};
 
-pub const MONO: Font = Font::with_name("JetBrains Mono");
+/// Typeface pairing used by the interface and the code editors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FontPreset {
+    /// Noto Sans + JetBrains Mono.
+    #[default]
+    Rustman,
+    /// Bruno's desktop stack: Inter + Fira Code.
+    Bruno,
+}
 
-pub const UI_FONT: Font = Font::with_name("Noto Sans");
-pub const UI_FONT_MEDIUM: Font = Font {
-    weight: Weight::Medium,
-    ..UI_FONT
-};
+impl FontPreset {
+    pub const ALL: [FontPreset; 2] = [FontPreset::Rustman, FontPreset::Bruno];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FontPreset::Rustman => "Rustman native",
+            FontPreset::Bruno => "Bruno native",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            FontPreset::Rustman => "Noto Sans + JetBrains Mono",
+            FontPreset::Bruno => "Inter + Fira Code",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        matches!(self, FontPreset::Rustman)
+    }
+
+    pub fn ui_family(self) -> &'static str {
+        match self {
+            FontPreset::Rustman => "Noto Sans",
+            FontPreset::Bruno => "Inter",
+        }
+    }
+
+    pub fn mono_family(self) -> &'static str {
+        match self {
+            FontPreset::Rustman => "JetBrains Mono",
+            FontPreset::Bruno => "Fira Code",
+        }
+    }
+
+    pub fn ui_font(self) -> Font {
+        Font::with_name(self.ui_family())
+    }
+
+    pub fn ui_font_medium(self) -> Font {
+        Font {
+            weight: Weight::Medium,
+            ..self.ui_font()
+        }
+    }
+
+    pub fn mono_font(self) -> Font {
+        Font::with_name(self.mono_family())
+    }
+
+    /// Every monospace glyph's advance, as a fraction of the em.
+    pub fn mono_advance_em(self) -> f32 {
+        match self {
+            FontPreset::Rustman => 0.6,
+            FontPreset::Bruno => 1200.0 / 1950.0,
+        }
+    }
+}
+
+static FONT_PRESET: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_font_preset(preset: FontPreset) {
+    FONT_PRESET.store(preset as usize, Ordering::Relaxed);
+}
+
+pub fn font_preset() -> FontPreset {
+    if FONT_PRESET.load(Ordering::Relaxed) == FontPreset::Bruno as usize {
+        FontPreset::Bruno
+    } else {
+        FontPreset::Rustman
+    }
+}
+
+/// The active UI font for a normal-weight label.
+pub fn ui_font() -> Font {
+    font_preset().ui_font()
+}
+
+/// The active UI font for a medium-weight label.
+pub fn ui_font_medium() -> Font {
+    font_preset().ui_font_medium()
+}
+
+/// The active monospace font for code, URLs, methods and tables.
+pub fn mono() -> Font {
+    font_preset().mono_font()
+}
 
 // ── Type scale ──────────────────────────────────────────────────────────────
 // Nothing renders below 11 px: smaller text is unreadable at 1x.

@@ -74,7 +74,7 @@ pub(in crate::ui::layout) fn variables_dialog(state: &AppState) -> Element<'_, M
     )
     .height(Length::Fixed(TABLE_HEIGHT));
     let body = column![
-        container(iced::widget::text(subtitle).size(TEXT_SM).color(t.on_raised.text_muted))
+        container(crate::ui::widgets::font::text(subtitle).size(TEXT_SM).color(t.on_raised.text_muted))
             .padding(Padding { bottom: SPACE_MD, ..Padding::ZERO }),
         scrolled,
     ];

@@ -166,6 +166,8 @@ pub struct AppState {
     pub git_user_email: String,
     pub git_history_search: String,
     pub theme_idx: usize,
+    /// Interface and editor font preset (Settings → Appearance).
+    pub font_preset: crate::ui::theme::FontPreset,
     /// Split ratio: request panel FillPortion (1-99). Response = 100 - panel_split.
     pub panel_split: u16,
     /// Sidebar content width in px (issue #53: the sidebar used to be a fixed
@@ -650,7 +652,10 @@ pub fn run() -> iced::Result {
         .font(include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf").as_slice())
         .font(include_bytes!("../../assets/fonts/NotoSans-Regular.ttf").as_slice())
         .font(include_bytes!("../../assets/fonts/NotoSans-Medium.ttf").as_slice())
-        .default_font(crate::ui::theme::UI_FONT)
+        .font(include_bytes!("../../assets/fonts/Inter-Regular.ttf").as_slice())
+        .font(include_bytes!("../../assets/fonts/Inter-Medium.ttf").as_slice())
+        .font(include_bytes!("../../assets/fonts/FiraCode-Regular.ttf").as_slice())
+        .default_font(crate::ui::theme::ui_font())
         .window(window)
         .subscription(subscription::subscription)
         .theme(app_theme)

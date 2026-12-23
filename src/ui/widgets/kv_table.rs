@@ -1,12 +1,13 @@
 use iced::{
     Alignment, Element, Length,
-    widget::{Space, button, column, container, row, text, text_editor},
+    widget::{Space, button, column, container, row, text_editor},
 };
 
 use crate::{
     message::Message,
     ui::theme::{Palette, TEXT_CAPTION, TEXT_SM},
 };
+use crate::ui::widgets::font::text;
 
 pub fn empty_state(message: &str) -> Element<'static, Message> {
     container(
@@ -48,7 +49,7 @@ pub fn bulk_panel<'a>(
     let editor = text_editor(content)
         .on_action(on_edited)
         .height(Length::Fill)
-        .font(crate::ui::theme::MONO)
+        .font(crate::ui::theme::mono())
         .style(crate::ui::styles::scripts_editor);
 
     column![toolbar, editor]

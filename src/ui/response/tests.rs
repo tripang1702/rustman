@@ -1,6 +1,6 @@
 use iced::{
     Background, Border, Element, Length,
-    widget::{column, container, row, text},
+    widget::{column, container, row},
 };
 
 use crate::{
@@ -8,6 +8,7 @@ use crate::{
     state::tabs::RequestTabState,
     ui::{theme::{Palette, Tokens}, widgets::kv_table},
 };
+use crate::ui::widgets::font::text;
 
 /// Tallest the console grows in this tab.
 const CONSOLE_MAX_HEIGHT: f32 = 400.0;
@@ -27,12 +28,12 @@ pub fn view<'a>(tab: &'a RequestTabState, t: &'a Tokens) -> Element<'a, Message>
                 text("Script error")
                     .size(13)
                     .color(Palette::error())
-                    .font(crate::ui::theme::UI_FONT_MEDIUM),
+                    .font(crate::ui::theme::ui_font_medium()),
                 iced::widget::Space::new().height(6),
                 text(err.as_str())
                     .size(12)
                     .color(Palette::text_muted())
-                    .font(crate::ui::theme::MONO),
+                    .font(crate::ui::theme::mono()),
             ])
             .padding(12)
             .width(Length::Fill),
@@ -62,7 +63,7 @@ pub fn view<'a>(tab: &'a RequestTabState, t: &'a Tokens) -> Element<'a, Message>
                 } else {
                     Palette::error()
                 })
-                .font(crate::ui::theme::UI_FONT_MEDIUM),
+                .font(crate::ui::theme::ui_font_medium()),
         )
         .padding([8, 12]),
     );
@@ -80,7 +81,7 @@ pub fn view<'a>(tab: &'a RequestTabState, t: &'a Tokens) -> Element<'a, Message>
                         text(icon)
                             .size(12)
                             .color(color)
-                            .font(crate::ui::theme::MONO)
+                            .font(crate::ui::theme::mono())
                     )
                     .width(24),
                     text(result.name.clone()).size(12).color(Palette::text()),

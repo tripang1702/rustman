@@ -1,9 +1,7 @@
 //! Collection → Settings: Presets, Proxy, Client certificates, TLS, HTTP and
 //! GraphQL, grouped under General and Protocols as in Bruno.
 
-use iced::widget::{
-    Space, button, checkbox, column, container, pick_list, row, text, text_input, toggler,
-};
+use iced::widget::{Space, button, checkbox, column, container, row, toggler};
 use iced::{Alignment, Background, Border, Element, Length, Padding};
 
 use crate::app::AppState;
@@ -20,8 +18,9 @@ use crate::ui::icons;
 use crate::ui::styles;
 use crate::ui::theme::{
     CONTROL_MD, HAIRLINE, ICON_MD, RADIUS_SM, SPACE_2XL, SPACE_LG, SPACE_MD, SPACE_XL, SPACE_XS,
-    TEXT_CAPTION, TEXT_LG, TEXT_MD, TEXT_SM, Tokens, UI_FONT_MEDIUM,
+    TEXT_CAPTION, TEXT_LG, TEXT_MD, TEXT_SM, Tokens, ui_font_medium,
 };
+use crate::ui::widgets::font::{pick_list, text, text_input};
 
 const NAV_WIDTH: f32 = 208.0;
 const FIELD_WIDTH: f32 = 360.0;
@@ -97,7 +96,7 @@ fn nav<'a>(page: &'a CollectionPageState, t: &'a Tokens) -> Element<'a, Message>
     ];
     for (heading, items) in [("General", general.as_slice()), ("Protocols", protocols.as_slice())] {
         list = list.push(
-            container(text(heading).size(TEXT_CAPTION).font(UI_FONT_MEDIUM).color(t.text_subtle))
+            container(text(heading).size(TEXT_CAPTION).font(ui_font_medium()).color(t.text_subtle))
                 .padding(Padding {
                     top: SPACE_LG,
                     bottom: SPACE_XS,
@@ -190,7 +189,7 @@ fn has_proxy(page: &CollectionPageState) -> bool {
 
 fn heading<'a>(t: &'a Tokens, title: &'static str, description: &'static str) -> Element<'a, Message> {
     column![
-        text(title).size(TEXT_LG).font(UI_FONT_MEDIUM).color(t.text),
+        text(title).size(TEXT_LG).font(ui_font_medium()).color(t.text),
         text(description).size(TEXT_SM).color(t.text_muted),
     ]
     .spacing(SPACE_XS)
@@ -649,7 +648,7 @@ fn certificates<'a>(page: &'a CollectionPageState, t: &'a Tokens) -> Element<'a,
         let head = row![
             text(format!("Certificate {}", index + 1))
                 .size(TEXT_MD)
-                .font(UI_FONT_MEDIUM)
+                .font(ui_font_medium())
                 .color(t.text),
             Space::new().width(Length::Fill),
             remove,

@@ -2,7 +2,7 @@
 //! one location picker of collections, folders and an inline new
 //! collection.
 
-use iced::widget::{Space, column, container, row, stack, text, text_input};
+use iced::widget::{Space, column, container, row, stack};
 use iced::{Alignment, Background, Element, Length, Padding};
 
 use crate::app::AppState;
@@ -13,9 +13,10 @@ use crate::ui::components::Surface;
 use crate::ui::components::{field, scroll};
 use crate::ui::icons;
 use crate::ui::theme::{
-    CONTROL_LG, CONTROL_XL, HAIRLINE, ICON_LG, ICON_MD, LINE_MD, MONO, ROW_HEIGHT, SPACE_LG,
+    CONTROL_LG, CONTROL_XL, HAIRLINE, ICON_LG, ICON_MD, LINE_MD, mono, ROW_HEIGHT, SPACE_LG,
     SPACE_MD, SPACE_XL, SPACE_XS, TAB_INDICATOR, TEXT_CAPTION, TEXT_MD, TEXT_SM, Tokens, line,
 };
+use crate::ui::widgets::font::{text, text_input};
 
 use super::{Dialog, MEDIUM, cancel, confirm, label, note, panel, title};
 
@@ -42,11 +43,11 @@ pub(in crate::ui::layout) fn save_dialog(state: &AppState) -> Element<'_, Messag
     let tab = state.tabs.tabs.iter().find(|t| t.id == dialog.tab_id).unwrap_or_else(|| state.tabs.active_tab());
     let method = tab.method.as_str();
     let subtitle = row![
-        text(method).size(TEXT_CAPTION).font(MONO).color(t.on_raised.methods.for_method(method)),
+        text(method).size(TEXT_CAPTION).font(mono()).color(t.on_raised.methods.for_method(method)),
         text(tab.url.as_str())
             .size(TEXT_SM)
             .line_height(line(LINE_MD))
-            .font(MONO)
+            .font(mono())
             .color(t.on_raised.text_muted)
             .wrapping(iced_core::text::Wrapping::None),
     ]
@@ -143,7 +144,7 @@ pub(in crate::ui::layout) fn folder_dialog(state: &AppState) -> Element<'_, Mess
     .view(t)
 }
 
-pub(super) fn name_field<'a>(t: &'a Tokens, placeholder: &'a str, value: &'a str) -> text_input::TextInput<'a, Message> {
+pub(super) fn name_field<'a>(t: &'a Tokens, placeholder: &'a str, value: &'a str) -> iced::widget::TextInput<'a, Message> {
     text_input(placeholder, value)
         .size(TEXT_MD)
         .line_height(line(LINE_MD))

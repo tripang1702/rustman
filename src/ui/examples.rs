@@ -2,7 +2,7 @@
 //! snapshot the example was saved with, the response it shows, and a "Try"
 //! button that sends the snapshot in a new unlinked tab.
 
-use iced::widget::{Space, column, container, row, text};
+use iced::widget::{Space, column, container, row};
 use iced::{Alignment, Background, Border, Element, Length, Padding};
 
 use crate::app::AppState;
@@ -14,10 +14,11 @@ use crate::ui::components::icon_button::{IconSize, icon_button};
 use crate::ui::components::{scroll, tooltip};
 use crate::ui::icons;
 use crate::ui::theme::{
-    HAIRLINE, ICON_MD, LINE_LG, LINE_MD, LINE_SM, MONO, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_XL,
-    SPACE_XS, TAB_STRIP_HEIGHT, TEXT_CAPTION, TEXT_LG, TEXT_MD, TEXT_SM, Tokens, UI_FONT_MEDIUM,
+    HAIRLINE, ICON_MD, LINE_LG, LINE_MD, LINE_SM, mono, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_XL,
+    SPACE_XS, TAB_STRIP_HEIGHT, TEXT_CAPTION, TEXT_LG, TEXT_MD, TEXT_SM, Tokens, ui_font_medium,
     line,
 };
+use crate::ui::widgets::font::text;
 
 const CONTENT_WIDTH: f32 = 900.0;
 /// Longest body preview rendered inline; examples can hold large bodies.
@@ -86,7 +87,7 @@ fn header<'a>(
             text(example_name)
                 .size(TEXT_LG)
                 .line_height(line(LINE_LG))
-                .font(UI_FONT_MEDIUM)
+                .font(ui_font_medium())
                 .color(t.text),
             text(format!("on {request_name}"))
                 .size(TEXT_CAPTION)
@@ -94,7 +95,7 @@ fn header<'a>(
             Space::new().width(Length::Fill),
             text(status)
                 .size(TEXT_SM)
-                .font(MONO)
+                .font(mono())
                 .color(t.status_color(response.status)),
             try_button,
             close,
@@ -122,7 +123,7 @@ fn section<'a>(
         column![
             text(title)
                 .size(TEXT_MD)
-                .font(UI_FONT_MEDIUM)
+                .font(ui_font_medium())
                 .color(t.text),
             Space::new().height(SPACE_XS),
             content,
@@ -153,11 +154,11 @@ fn request_details<'a>(
         row![
             text(snapshot.method.as_str())
                 .size(TEXT_SM)
-                .font(MONO)
+                .font(mono())
                 .color(t.method_color(snapshot.method.as_str())),
             text(snapshot.url.as_str())
                 .size(TEXT_SM)
-                .font(MONO)
+                .font(mono())
                 .color(t.text)
                 .width(Length::Fill)
                 .wrapping(iced_core::text::Wrapping::WordOrGlyph),
@@ -247,7 +248,7 @@ fn response_details<'a>(response: &'a ExampleResponse, t: &'a Tokens) -> Element
         row![
             text(status)
                 .size(TEXT_SM)
-                .font(MONO)
+                .font(mono())
                 .color(t.status_color(response.status)),
             text(rustman_core::text::human_size(response.size))
                 .size(TEXT_SM)
@@ -315,7 +316,7 @@ fn meta_line<'a>(
     row![
         text(label)
             .size(TEXT_CAPTION)
-            .font(UI_FONT_MEDIUM)
+            .font(ui_font_medium())
             .color(t.text_muted)
             .width(120.0),
         text(value)
@@ -344,13 +345,13 @@ fn pairs<'a>(
             row![
                 text(key)
                     .size(TEXT_SM)
-                    .font(MONO)
+                    .font(mono())
                     .color(t.accent_text)
                     .width(220.0),
                 text(value)
                     .size(TEXT_SM)
                     .line_height(line(LINE_SM))
-                    .font(MONO)
+                    .font(mono())
                     .color(t.text)
                     .width(Length::Fill)
                     .wrapping(iced_core::text::Wrapping::WordOrGlyph),
@@ -363,7 +364,7 @@ fn pairs<'a>(
         column![
             text(label)
                 .size(TEXT_CAPTION)
-                .font(UI_FONT_MEDIUM)
+                .font(ui_font_medium())
                 .color(t.text_muted),
             Space::new().height(SPACE_XS),
             list,
@@ -389,7 +390,7 @@ fn body_block<'a>(t: &'a Tokens, label: &'static str, body: &'a str) -> Element<
     let block = container(
         text(head)
             .size(TEXT_SM)
-            .font(MONO)
+            .font(mono())
             .color(t.text)
             .width(Length::Fill)
             .wrapping(iced_core::text::Wrapping::WordOrGlyph),
@@ -408,7 +409,7 @@ fn body_block<'a>(t: &'a Tokens, label: &'static str, body: &'a str) -> Element<
     let mut section = column![
         text(label)
             .size(TEXT_CAPTION)
-            .font(UI_FONT_MEDIUM)
+            .font(ui_font_medium())
             .color(t.text_muted),
         Space::new().height(SPACE_XS),
         block,
@@ -462,7 +463,7 @@ mod tests {
 
     fn rendered_texts(state: &AppState) -> Vec<String> {
         let mut renderer = iced::futures::executor::block_on(
-            <iced::Renderer as Headless>::new(crate::ui::theme::UI_FONT, Pixels(16.0), Some("tiny-skia")),
+            <iced::Renderer as Headless>::new(crate::ui::theme::ui_font(), Pixels(16.0), Some("tiny-skia")),
         )
         .expect("software renderer");
         let mut ui = UserInterface::build(

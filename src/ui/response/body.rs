@@ -2,10 +2,7 @@ use std::fmt::Write as _;
 
 use iced::{
     Alignment, Background, Border, ContentFit, Element, Length,
-    widget::{
-        Space, button, column, container, image as image_widget, rich_text, row, span as rich_span,
-        text, text_input,
-    },
+    widget::{Space, button, column, container, image as image_widget, rich_text, row, span as rich_span},
 };
 
 use crate::{
@@ -17,11 +14,12 @@ use crate::{
     ui::{
         icons,
         theme::{
-            MONO, Palette, SPACE_LG, SPACE_XS, TEXT_CAPTION, TEXT_LG, TEXT_MD, TEXT_SM, UI_FONT,
-            UI_FONT_MEDIUM,
+            mono, Palette, SPACE_LG, SPACE_XS, TEXT_CAPTION, TEXT_LG, TEXT_MD, TEXT_SM, ui_font,
+            ui_font_medium,
         },
     },
 };
+use crate::ui::widgets::font::{text, text_input};
 
 pub fn view(tab: &RequestTabState) -> Element<'_, Message> {
     let Some(resp) = tab.response.as_ref() else {
@@ -113,7 +111,7 @@ fn html_view_toggle(current: HtmlViewMode) -> Element<'static, Message> {
         button(
             text(label)
                 .size(TEXT_SM)
-                .font(if active { UI_FONT_MEDIUM } else { UI_FONT }),
+                .font(if active { ui_font_medium() } else { ui_font() }),
         )
         .on_press(Message::Response(ResponseMsg::HtmlViewModeSelected(mode)))
         .padding([4, 10])
@@ -246,7 +244,7 @@ fn html_block_view<'a>(block: &'a HtmlBlock, base_url: Option<&'a str>) -> Eleme
         HtmlBlock::Code { text: code } => {
             let t = Palette::tokens();
             let code = text(code.as_str())
-                .font(MONO)
+                .font(mono())
                 .size(TEXT_SM)
                 .color(Palette::text());
             container(
@@ -339,7 +337,7 @@ fn html_rich_text_colored<'a>(
     let spans: Vec<iced::widget::text::Span<'a, String, iced::Font>> = spans
         .iter()
         .map(|span| {
-            let mut font = if span.code { MONO } else { UI_FONT };
+            let mut font = if span.code { mono() } else { ui_font() };
             if span.bold || base_bold {
                 font.weight = iced::font::Weight::Bold;
             }
@@ -472,7 +470,7 @@ fn paging_bar<'a>(tab: &RequestTabState, resp: &HttpResponse) -> Option<Element<
         let _ = write!(note, " (+{} past the preview limit)", human_bytes(beyond));
     }
     let page = tab.viewer_page;
-    let step = |icon: text::Text<'a>, enabled: bool, msg: ResponseMsg| {
+    let step = |icon: iced::widget::Text<'a>, enabled: bool, msg: ResponseMsg| {
         button(icon.size(11).color(Palette::text_muted()))
             .padding([4, 6])
             .style(crate::ui::styles::ghost_button)
@@ -532,7 +530,7 @@ fn find_bar(search: &crate::services::format::BodySearch) -> Element<'_, Message
 
     let case_on = search.case_sensitive;
     let case_toggle = crate::ui::styles::tip(
-        button(text("Aa").size(TEXT_SM).font(MONO))
+        button(text("Aa").size(TEXT_SM).font(mono()))
             .on_press(Message::Response(ResponseMsg::SearchToggleCase))
             .padding([2, 6])
             .style(move |theme, status| {
@@ -550,7 +548,7 @@ fn find_bar(search: &crate::services::format::BodySearch) -> Element<'_, Message
         },
     );
 
-    let step_button = |icon: text::Text<'static>, msg: ResponseMsg, label: &str| {
+    let step_button = |icon: iced::widget::Text<'static>, msg: ResponseMsg, label: &str| {
         let btn = button(icon.size(11))
             .padding([4, 6])
             .style(crate::ui::styles::ghost_button);
@@ -614,7 +612,7 @@ impl FindKeys<'_> {
     fn input_focused(tree: &iced::advanced::widget::Tree) -> bool {
         use iced::advanced::widget::tree;
         type InputState =
-            text_input::State<<iced::Renderer as iced::advanced::text::Renderer>::Paragraph>;
+            iced::widget::text_input::State<<iced::Renderer as iced::advanced::text::Renderer>::Paragraph>;
         tree.tag == tree::Tag::of::<InputState>()
             && tree.state.downcast_ref::<InputState>().is_focused()
     }
@@ -870,7 +868,7 @@ fn binary_view_with_note(resp: &HttpResponse, note: &str) -> Element<'static, Me
         text(title)
             .size(TEXT_LG)
             .color(Palette::text())
-            .font(UI_FONT_MEDIUM),
+            .font(ui_font_medium()),
         Space::new().height(4),
         text(format!("{content_type} · {size_str}"))
             .size(TEXT_SM)
@@ -925,7 +923,7 @@ fn binary_view_with_note(resp: &HttpResponse, note: &str) -> Element<'static, Me
 /// every frame.
 fn spreadsheet_view(sheet: &ParsedSheet) -> Element<'_, Message> {
     fn cells(lines: &str, color: iced::Color) -> iced::widget::Text<'_> {
-        text(lines).font(MONO).size(TEXT_SM).color(color).wrapping(iced_core::text::Wrapping::None)
+        text(lines).font(mono()).size(TEXT_SM).color(color).wrapping(iced_core::text::Wrapping::None)
     }
     let t = Palette::tokens();
     let toolbar = container(text(sheet.summary.as_str()).size(TEXT_CAPTION).color(t.text_subtle))
@@ -965,7 +963,7 @@ mod tests {
     fn render_texts(element: Element<'_, Message>) -> Vec<String> {
         let mut renderer = iced::futures::executor::block_on(
             <iced::Renderer as Headless>::new(
-                crate::ui::theme::UI_FONT,
+                crate::ui::theme::ui_font(),
                 Pixels(16.0),
                 Some("tiny-skia"),
             ),

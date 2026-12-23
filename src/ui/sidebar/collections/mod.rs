@@ -8,11 +8,11 @@ pub mod model;
 mod row;
 
 pub use cache::TreeCache;
-pub use row::METHOD_COLUMN;
+pub use row::method_column;
 
 use std::ops::Range;
 
-use iced::widget::{Space, column, container, responsive, row as hrow, text};
+use iced::widget::{Space, column, container, responsive, row as hrow};
 use iced::{Alignment, Element, Length, Padding};
 
 use crate::app::AppState;
@@ -23,8 +23,9 @@ use crate::ui::icons;
 use crate::ui::theme::{
     LINE_MD, LINE_SM, line,
     HAIRLINE, ICON_SM, ROW_HEIGHT, SPACE_LG, SPACE_MD, SPACE_XL, SPACE_XS, TAB_STRIP_HEIGHT, TEXT_LG, TEXT_MD,
-    TEXT_SM, Tokens, UI_FONT_MEDIUM,
+    TEXT_SM, Tokens, ui_font_medium,
 };
+use crate::ui::widgets::font::text;
 
 use row::{Context, Drag};
 
@@ -41,7 +42,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 fn header<'a>(state: &AppState, t: &'static Tokens) -> Element<'a, Message> {
     let open = state.chrome.open_menu == Some(MenuId::SidebarNew);
     let label = hrow![
-        text("New").size(TEXT_SM).font(UI_FONT_MEDIUM),
+        text("New").size(TEXT_SM).font(ui_font_medium()),
         icons::chevron_down().size(ICON_SM).color(t.text_muted),
     ]
     .spacing(SPACE_XS)
@@ -62,7 +63,7 @@ fn header<'a>(state: &AppState, t: &'static Tokens) -> Element<'a, Message> {
     let new = menus::popover(trigger, panel, Align::Start, Message::App(AppMsg::MenuDismissed));
     container(
         hrow![
-            text("Collections").size(TEXT_LG).font(UI_FONT_MEDIUM).color(t.text),
+            text("Collections").size(TEXT_LG).font(ui_font_medium()).color(t.text),
             Space::new().width(Length::Fill),
             new,
         ]
@@ -154,7 +155,7 @@ fn empty_state(t: &'static Tokens) -> Element<'static, Message> {
         .on_press(Message::Import(ImportMsg::ImportCollectionFile));
     container(
         column![
-            text("No collections yet").size(TEXT_MD).line_height(line(LINE_MD)).font(UI_FONT_MEDIUM).color(t.text),
+            text("No collections yet").size(TEXT_MD).line_height(line(LINE_MD)).font(ui_font_medium()).color(t.text),
             text("Collections group related requests. Save a request into one, or import from Postman, Bruno or OpenAPI.")
                 .size(TEXT_SM)
                 .line_height(line(LINE_SM))
@@ -218,7 +219,7 @@ mod tests {
 
     fn frame(state: &AppState) -> Frame {
         let mut renderer =
-            iced::futures::executor::block_on(<iced::Renderer as Headless>::new(crate::ui::theme::UI_FONT, Pixels(16.0), Some("tiny-skia")))
+            iced::futures::executor::block_on(<iced::Renderer as Headless>::new(crate::ui::theme::ui_font(), Pixels(16.0), Some("tiny-skia")))
                 .expect("software renderer");
         let mut ui = UserInterface::build(crate::ui::layout::view(state), iced::Size::new(1280.0, 800.0), Cache::default(), &mut renderer);
         let mut frame = Frame::default();

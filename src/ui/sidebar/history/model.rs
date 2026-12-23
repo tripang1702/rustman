@@ -5,8 +5,8 @@ use chrono::{Datelike, Local, NaiveDate};
 
 use crate::app::AppState;
 use crate::domain::history::HistorySummary;
-use crate::ui::sidebar::collections::METHOD_COLUMN;
-use crate::ui::theme::{SPACE_MD, TEXT_SM};
+use crate::ui::sidebar::collections::method_column;
+use crate::ui::theme::{FontPreset, SPACE_MD, TEXT_SM, font_preset};
 use crate::ui::tree_label::{Face, Measured};
 
 /// A host cut shorter than this says nothing; it is left out instead.
@@ -29,6 +29,7 @@ struct Key {
     oldest: String,
     today: NaiveDate,
     width_bits: u32,
+    preset: FontPreset,
 }
 
 impl Key {
@@ -38,6 +39,7 @@ impl Key {
             && history.last().is_some_and(|e| e.id == self.oldest)
             && self.today == today
             && self.width_bits == width.to_bits()
+            && self.preset == font_preset()
     }
 }
 
@@ -72,6 +74,7 @@ impl HistoryCache {
                 oldest: state.history.last().map(|e| e.id.clone()).unwrap_or_default(),
                 today,
                 width_bits: width.to_bits(),
+                preset: font_preset(),
             });
         }
         &self.lines
@@ -93,7 +96,7 @@ fn entry_line(entry: &HistorySummary, width: f32) -> EntryLine {
     let status = if code == 0 { "Error".to_owned() } else { code.to_string() };
     let (host, path) = split_url(&entry.url);
     let status_width = Measured::new(status.as_str(), TEXT_SM, Face::Medium).width();
-    let budget = width - 4.0 * SPACE_MD - *METHOD_COLUMN - status_width;
+    let budget = width - 4.0 * SPACE_MD - method_column() - status_width;
     let (host, path) = fit_url(host, path, budget);
     let time = chrono::DateTime::from_timestamp_millis(entry.timestamp)
         .map(|t| t.with_timezone(&Local).format("%H:%M").to_string())

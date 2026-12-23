@@ -1,7 +1,7 @@
 use std::ops::Range;
-use std::sync::LazyLock;
+use std::sync::OnceLock;
 
-use iced::widget::{Space, container, hover, row, stack, text, text_input};
+use iced::widget::{Space, container, hover, row, stack};
 use iced::{Alignment, Background, Element, Length, Padding};
 
 use crate::app::tree::{DropZones, NodeKind, drop_zones};
@@ -13,10 +13,11 @@ use crate::ui::components::menu::{self, Align};
 use crate::ui::components::{button, field, tooltip};
 use crate::ui::icons;
 use crate::ui::theme::{
-    CONTROL_SM, ICON_LG, ICON_SM, MONO, ROW_HEIGHT, SPACE_MD, SPACE_XS, TAB_INDICATOR,
-    TEXT_CAPTION, TEXT_MD, Tokens,
+    CONTROL_SM, FontPreset, ICON_LG, ICON_SM, mono, ROW_HEIGHT, SPACE_MD, SPACE_XS, TAB_INDICATOR,
+    TEXT_CAPTION, TEXT_MD, Tokens, font_preset,
 };
-use crate::ui::tree_label::{Face, Measured};
+use crate::ui::tree_label::{Face, width_for};
+use crate::ui::widgets::font::{text, text_input};
 
 use super::drag_row::drag_row;
 use super::menu::{refresh_message, row_menu};
@@ -33,13 +34,22 @@ const ACTIONS: f32 = CONTROL_SM + SPACE_MD;
 /// Width of the method column: the widest method label rounded up to the
 /// spacing grid. Methods are right-aligned in it, so every request title sits
 /// a fixed gap after its method instead of after the widest possible method.
-pub static METHOD_COLUMN: LazyLock<f32> = LazyLock::new(|| {
+fn method_column_for(preset: FontPreset) -> f32 {
     let widest = HttpMethod::all()
         .iter()
-        .map(|m| Measured::new(m.as_str(), TEXT_CAPTION, Face::Mono).width())
+        .map(|m| width_for(preset, m.as_str(), TEXT_CAPTION, Face::Mono))
         .fold(0.0, f32::max);
     (widest / SPACE_XS).ceil() * SPACE_XS
-});
+}
+
+pub fn method_column() -> f32 {
+    static WIDTHS: OnceLock<[f32; 2]> = OnceLock::new();
+    let widths = WIDTHS.get_or_init(|| FontPreset::ALL.map(method_column_for));
+    match font_preset() {
+        FontPreset::Rustman => widths[0],
+        FontPreset::Bruno => widths[1],
+    }
+}
 
 /// What the rows of one frame share.
 pub struct Context<'a> {
@@ -212,15 +222,15 @@ fn actions_width(row: &Row) -> f32 {
 
 fn lead_width(row: &Row) -> f32 {
     match row.kind {
-        RowKind::Request { .. } | RowKind::Example { .. } => *METHOD_COLUMN + SPACE_MD,
+        RowKind::Request { .. } | RowKind::Example { .. } => method_column() + SPACE_MD,
         _ => INDENT,
     }
 }
 
 fn method_lead<'a>(t: &'a Tokens, label: String, color: iced::Color) -> Element<'a, Message> {
     row![
-        container(text(label).size(TEXT_CAPTION).font(MONO).color(color))
-            .width(*METHOD_COLUMN)
+        container(text(label).size(TEXT_CAPTION).font(mono()).color(color))
+            .width(method_column())
             .align_x(Alignment::End),
         Space::new().width(SPACE_MD),
     ]
@@ -338,15 +348,18 @@ mod tests {
 
     #[test]
     fn the_method_column_fits_the_widest_method_without_extra_gap() {
-        let widest = HttpMethod::all()
-            .iter()
-            .map(|method| Measured::new(method.as_str(), TEXT_CAPTION, Face::Mono).width())
-            .fold(0.0, f32::max);
-        for method in HttpMethod::all() {
-            let label = Measured::new(method.as_str(), TEXT_CAPTION, Face::Mono).width();
-            assert!(label <= *METHOD_COLUMN, "{} overflows by {:.1}px", method.as_str(), label - *METHOD_COLUMN);
+        for preset in FontPreset::ALL {
+            let column = method_column_for(preset);
+            let widest = HttpMethod::all()
+                .iter()
+                .map(|method| width_for(preset, method.as_str(), TEXT_CAPTION, Face::Mono))
+                .fold(0.0, f32::max);
+            for method in HttpMethod::all() {
+                let label = width_for(preset, method.as_str(), TEXT_CAPTION, Face::Mono);
+                assert!(label <= column, "{} overflows by {:.1}px", method.as_str(), label - column);
+            }
+            assert!(column - widest < SPACE_XS, "column leaves {:.1}px", column - widest);
+            assert_eq!(column % SPACE_XS, 0.0, "on the spacing grid");
         }
-        assert!(*METHOD_COLUMN - widest < SPACE_XS, "column leaves {:.1}px", *METHOD_COLUMN - widest);
-        assert_eq!(*METHOD_COLUMN % SPACE_XS, 0.0, "on the spacing grid");
     }
 }

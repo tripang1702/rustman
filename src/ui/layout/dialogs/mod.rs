@@ -1,7 +1,7 @@
 //! The app's dialogs on one raised shell: title row, body, right-aligned
 //! footer. Esc and a click on the scrim dismiss them.
 
-use iced::widget::{Space, Text, column, container, pick_list, row, text};
+use iced::widget::{Space, Text, column, container, row};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::app::AppState;
@@ -17,9 +17,10 @@ use crate::ui::components::menu::panel_style;
 use crate::ui::components::{scroll, tooltip};
 use crate::ui::icons;
 use crate::ui::theme::{
-    CONTROL_LG, HAIRLINE, ICON_MD, LINE_LG, LINE_MD, LINE_SM, MONO, RADIUS_SM, SPACE_2XL, SPACE_LG,
-    SPACE_MD, SPACE_XL, SPACE_XS, TEXT_MD, TEXT_SM, TEXT_XL, Tokens, UI_FONT_MEDIUM, line,
+    CONTROL_LG, HAIRLINE, ICON_MD, LINE_LG, LINE_MD, LINE_SM, mono, RADIUS_SM, SPACE_2XL, SPACE_LG,
+    SPACE_MD, SPACE_XL, SPACE_XS, TEXT_MD, TEXT_SM, TEXT_XL, Tokens, ui_font_medium, line,
 };
+use crate::ui::widgets::font::{pick_list, text};
 
 mod examples;
 mod folder_auth;
@@ -104,17 +105,17 @@ impl<'a> Dialog<'a> {
     }
 }
 
-fn title<'a>(t: &'a Tokens, s: impl text::IntoFragment<'a>) -> Element<'a, Message> {
+fn title<'a>(t: &'a Tokens, s: impl iced::widget::text::IntoFragment<'a>) -> Element<'a, Message> {
     text(s)
         .size(TEXT_XL)
         .line_height(line(LINE_LG))
-        .font(UI_FONT_MEDIUM)
+        .font(ui_font_medium())
         .color(t.text)
         .wrapping(iced_core::text::Wrapping::WordOrGlyph)
         .into()
 }
 
-fn paragraph<'a>(t: &'a Tokens, s: impl text::IntoFragment<'a>) -> Element<'a, Message> {
+fn paragraph<'a>(t: &'a Tokens, s: impl iced::widget::text::IntoFragment<'a>) -> Element<'a, Message> {
     text(s)
         .size(TEXT_MD)
         .line_height(line(LINE_MD))
@@ -124,7 +125,7 @@ fn paragraph<'a>(t: &'a Tokens, s: impl text::IntoFragment<'a>) -> Element<'a, M
 }
 
 fn label<'a>(t: &'a Tokens, s: &'static str) -> Element<'a, Message> {
-    container(text(s).size(TEXT_SM).font(UI_FONT_MEDIUM).color(t.on_raised.text_muted))
+    container(text(s).size(TEXT_SM).font(ui_font_medium()).color(t.on_raised.text_muted))
         .padding(Padding {
             bottom: SPACE_XS + 2.0,
             ..Padding::ZERO
@@ -133,7 +134,7 @@ fn label<'a>(t: &'a Tokens, s: &'static str) -> Element<'a, Message> {
 }
 
 /// A line of small text under a field: a hint, or what went wrong.
-fn note<'a>(s: impl text::IntoFragment<'a>, color: Color) -> Element<'a, Message> {
+fn note<'a>(s: impl iced::widget::text::IntoFragment<'a>, color: Color) -> Element<'a, Message> {
     container(
         text(s)
             .size(TEXT_SM)
@@ -278,7 +279,7 @@ fn option<'a>(
     let mut content = row![
         tile,
         column![
-            text(title).size(TEXT_MD).font(UI_FONT_MEDIUM).color(t.text),
+            text(title).size(TEXT_MD).font(ui_font_medium()).color(t.text),
             text(detail).size(TEXT_SM).color(t.on_raised.text_muted),
         ]
         .width(Length::Fill),
@@ -392,7 +393,7 @@ pub(super) fn restore_confirm_dialog(state: &AppState) -> Element<'_, Message> {
     let short: String = id.chars().take(7).collect();
     let heading = row![
         title(t, "Restore commit "),
-        text(short).size(TEXT_XL).font(MONO).color(t.accent_text),
+        text(short).size(TEXT_XL).font(mono()).color(t.accent_text),
         title(t, "?"),
     ]
     .align_y(Alignment::Center);
@@ -444,7 +445,7 @@ pub(super) fn codegen_modal(state: &AppState) -> Element<'_, Message> {
         );
         body = body.push(Space::new().height(SPACE_MD));
     }
-    let shown = scroll::both(t, container(text(head).font(MONO).size(TEXT_SM).color(t.text)).padding([SPACE_MD + 2.0, SPACE_LG]))
+    let shown = scroll::both(t, container(text(head).font(mono()).size(TEXT_SM).color(t.text)).padding([SPACE_MD + 2.0, SPACE_LG]))
         .width(Length::Fill)
         .height(COMMAND_HEIGHT);
     let keep = crate::ui::settings::setting_row(

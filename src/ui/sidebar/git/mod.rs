@@ -5,7 +5,7 @@ mod changes;
 mod prompts;
 mod repos;
 
-use iced::widget::{Space, column, container, row, text, text_input};
+use iced::widget::{Space, column, container, row};
 use iced::{Alignment, Element, Length, Padding};
 
 use crate::app::AppState;
@@ -15,9 +15,10 @@ use crate::ui::components::icon_button::{IconSize, icon_button};
 use crate::ui::components::{field, hairline, scroll, tooltip};
 use crate::ui::icons;
 use crate::ui::theme::{
-    CONTROL_SM, HAIRLINE, ICON_SM, MONO, ROW_HEIGHT, SPACE_LG, SPACE_MD, SPACE_XS,
-    TAB_STRIP_HEIGHT, TEXT_CAPTION, TEXT_LG, TEXT_SM, Tokens, UI_FONT_MEDIUM,
+    CONTROL_SM, HAIRLINE, ICON_SM, mono, ROW_HEIGHT, SPACE_LG, SPACE_MD, SPACE_XS,
+    TAB_STRIP_HEIGHT, TEXT_CAPTION, TEXT_LG, TEXT_SM, Tokens, ui_font_medium,
 };
+use crate::ui::widgets::font::{text, text_input};
 
 /// The commit message box, focused when a switch prompt sends the user to
 /// commit first.
@@ -57,7 +58,7 @@ fn header<'a>(state: &AppState, t: &'static Tokens) -> Element<'a, Message> {
     let refresh = icon_button(t, icons::refresh(), IconSize::Small).on_press(Message::Git(GitMsg::Refresh));
     container(
         row![
-            text("Source control").size(TEXT_LG).font(UI_FONT_MEDIUM).color(t.text),
+            text("Source control").size(TEXT_LG).font(ui_font_medium()).color(t.text),
             Space::new().width(Length::Fill),
             status,
             tooltip::tooltip(t, refresh, "Refresh", None),
@@ -86,10 +87,10 @@ fn repository<'a>(state: &'a AppState, t: &'static Tokens) -> Element<'a, Messag
     let branch = status.map_or("", |s| s.branch.as_str());
     let title = row![
         icons::folder_git().size(ICON_SM).color(t.text_muted),
-        text(repo_name).size(TEXT_SM).font(UI_FONT_MEDIUM).color(t.text),
+        text(repo_name).size(TEXT_SM).font(ui_font_medium()).color(t.text),
         Space::new().width(Length::Fill),
         icons::git_branch().size(ICON_SM).color(t.text_muted),
-        text(branch).size(TEXT_CAPTION).font(MONO).color(t.text_muted),
+        text(branch).size(TEXT_CAPTION).font(mono()).color(t.text_muted),
     ]
     .spacing(SPACE_XS + 2.0)
     .align_y(Alignment::Center);
@@ -194,7 +195,7 @@ fn sync_counts(ahead: usize, behind: usize) -> String {
 
 /// A section title with an optional count: "Changes 5".
 fn section<'a>(t: &'static Tokens, title: &'static str, count: Option<usize>, end: Option<Element<'a, Message>>) -> Element<'a, Message> {
-    let mut head = row![text(title).size(TEXT_CAPTION).font(UI_FONT_MEDIUM).color(t.text_muted)]
+    let mut head = row![text(title).size(TEXT_CAPTION).font(ui_font_medium()).color(t.text_muted)]
         .spacing(SPACE_XS + 2.0)
         .align_y(Alignment::Center);
     if let Some(n) = count {

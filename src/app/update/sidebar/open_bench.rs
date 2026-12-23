@@ -17,13 +17,16 @@ use crate::domain::history::HistoryEntry;
 use crate::message::{Message, SidebarMsg, SidebarPanel};
 use crate::services::storage;
 use crate::state::tabs::{RequestTabState, make_code_editor};
-use crate::ui::theme::{MONO, TEXT_MD, UI_FONT};
+use crate::ui::theme::{mono, TEXT_MD, ui_font};
 
-const FONTS: [&[u8]; 4] = [
+const FONTS: [&[u8]; 7] = [
     include_bytes!("../../../../assets/fonts/lucide.ttf"),
     include_bytes!("../../../../assets/fonts/JetBrainsMono-Regular.ttf"),
     include_bytes!("../../../../assets/fonts/NotoSans-Regular.ttf"),
     include_bytes!("../../../../assets/fonts/NotoSans-Medium.ttf"),
+    include_bytes!("../../../../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../../../../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../../../../assets/fonts/FiraCode-Regular.ttf"),
 ];
 const VIEWPORT: Size = Size::new(1280.0, 800.0);
 /// The body pane's width in a 1280-wide window, for the wrap pass.
@@ -62,7 +65,7 @@ fn char_width(content: &str) -> f32 {
         bounds: Size::INFINITE,
         size: Pixels(TEXT_MD),
         line_height: text::LineHeight::default(),
-        font: MONO,
+        font: mono(),
         align_x: text::Alignment::Left,
         align_y: alignment::Vertical::Top,
         shaping: text::Shaping::Advanced,
@@ -80,7 +83,7 @@ pub(super) struct Frames {
 
 impl Frames {
     pub(super) fn new() -> Self {
-        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(UI_FONT, Pixels(16.0), Some("tiny-skia")))
+        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(ui_font(), Pixels(16.0), Some("tiny-skia")))
             .expect("software renderer");
         Self { renderer, cache: None }
     }
@@ -114,7 +117,7 @@ fn editor_parts(large: &str) {
     time("part: CodeEditor::new(empty)", || iced_code_editor::CodeEditor::new("", "json"));
     let mut editor = iced_code_editor::CodeEditor::new("", "json");
     time("part: set_theme", || editor.set_theme(crate::ui::theme::Palette::code_editor_style()));
-    time("part: set_font", || editor.set_font(MONO));
+    time("part: set_font", || editor.set_font(mono()));
     time("part: set_font_size", || editor.set_font_size(TEXT_MD, true));
     time("part: make_code_editor(empty)", || make_code_editor("", "json"));
     time("part: CodeEditor::new(large)", || iced_code_editor::CodeEditor::new(large, "json"));

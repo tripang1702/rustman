@@ -30,6 +30,10 @@ pub struct AppSession {
     pub sidebar_collapsed: bool,
     #[serde(default)]
     pub theme_idx: usize,
+    /// Interface and editor font preset (Settings → Appearance). Omitted at
+    /// its default so older sessions and fixtures stay unchanged.
+    #[serde(default, skip_serializing_if = "crate::ui::theme::FontPreset::is_default")]
+    pub font_preset: crate::ui::theme::FontPreset,
     /// Request/response arrangement: false = stacked, true = side by side
     /// (Settings → Layout). Not persisted before issue #68.
     #[serde(default)]
@@ -169,6 +173,30 @@ mod tests {
         let json = serde_json::to_string(&custom).unwrap();
         let restored: AppSession = serde_json::from_str(&json).unwrap();
         assert_eq!(restored.proxy_settings, custom.proxy_settings);
+    }
+
+    #[test]
+    fn font_preset_is_omitted_at_default_and_round_trips_when_bruno() {
+        use crate::ui::theme::{FontPreset, font_preset, set_font_preset};
+
+        let default_json = serde_json::to_value(AppSession::default()).unwrap();
+        assert!(
+            default_json.get("font_preset").is_none(),
+            "the default preset keeps old sessions and goldens unchanged"
+        );
+        let saved = AppSession {
+            font_preset: FontPreset::Bruno,
+            ..AppSession::default()
+        };
+        let json = serde_json::to_string(&saved).unwrap();
+        assert!(json.contains("\"font_preset\":\"bruno\""), "{json}");
+        let restored: AppSession = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.font_preset, FontPreset::Bruno);
+
+        set_font_preset(FontPreset::Bruno);
+        assert_eq!(font_preset(), FontPreset::Bruno);
+        set_font_preset(FontPreset::Rustman);
+        assert_eq!(font_preset(), FontPreset::Rustman);
     }
 
     #[test]

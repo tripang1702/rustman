@@ -3,7 +3,7 @@
 mod model;
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, column, container, row, text};
+use iced::widget::{Space, column, container, row};
 use iced::{Alignment, Background, Element, Length, Padding};
 
 use crate::app::AppState;
@@ -11,12 +11,13 @@ use crate::message::{Message, RequestMsg, SidebarMsg};
 use crate::ui::components::button::{Size, Variant, button, button_with_icon};
 use crate::ui::components::{hairline, scroll, tooltip};
 use crate::ui::icons;
-use crate::ui::sidebar::collections::METHOD_COLUMN;
+use crate::ui::sidebar::collections::method_column;
 use crate::ui::theme::{
     LINE_MD, LINE_SM, line,
-    CONTROL_SM, HAIRLINE, MONO, ROW_HEIGHT, SPACE_LG, SPACE_MD, SPACE_XL, SPACE_XS,
-    TAB_STRIP_HEIGHT, TEXT_CAPTION, TEXT_LG, TEXT_MD, TEXT_SM, Tokens, UI_FONT_MEDIUM,
+    CONTROL_SM, HAIRLINE, mono, ROW_HEIGHT, SPACE_LG, SPACE_MD, SPACE_XL, SPACE_XS,
+    TAB_STRIP_HEIGHT, TEXT_CAPTION, TEXT_LG, TEXT_MD, TEXT_SM, Tokens, ui_font_medium,
 };
+use crate::ui::widgets::font::text;
 
 pub use model::{HistoryCache, split_url};
 
@@ -35,7 +36,7 @@ fn header<'a>(state: &AppState, t: &'static Tokens) -> Element<'a, Message> {
         .on_press_maybe((!state.history.is_empty()).then_some(Message::Sidebar(SidebarMsg::ClearHistory)));
     container(
         row![
-            text("History").size(TEXT_LG).font(UI_FONT_MEDIUM).color(t.text),
+            text("History").size(TEXT_LG).font(ui_font_medium()).color(t.text),
             Space::new().width(Length::Fill),
             tooltip::tooltip(t, clear, "Delete all history entries", None),
         ]
@@ -62,7 +63,7 @@ fn list<'a>(state: &'a AppState, t: &'static Tokens) -> Element<'a, Message> {
 }
 
 fn day_header(t: &'static Tokens, label: &str) -> Element<'static, Message> {
-    container(text(label.to_owned()).size(TEXT_CAPTION).font(UI_FONT_MEDIUM).color(t.text_muted))
+    container(text(label.to_owned()).size(TEXT_CAPTION).font(ui_font_medium()).color(t.text_muted))
         .height(CONTROL_SM)
         .padding(Padding {
             left: SPACE_MD,
@@ -74,7 +75,7 @@ fn day_header(t: &'static Tokens, label: &str) -> Element<'static, Message> {
 }
 
 fn entry_row(t: &'static Tokens, entry: &model::EntryLine) -> Element<'static, Message> {
-    let part = |s: &str, color| text(s.to_owned()).size(TEXT_SM).font(MONO).color(color).wrapping(Wrapping::None);
+    let part = |s: &str, color| text(s.to_owned()).size(TEXT_SM).font(mono()).color(color).wrapping(Wrapping::None);
     let mut url = row![part(&entry.path, t.text)].spacing(SPACE_MD).align_y(Alignment::Center);
     if let Some(host) = &entry.host {
         url = url.push(part(host, t.text_muted));
@@ -83,17 +84,17 @@ fn entry_row(t: &'static Tokens, entry: &model::EntryLine) -> Element<'static, M
         container(
             text(entry.method.clone())
                 .size(TEXT_CAPTION)
-                .font(MONO)
+                .font(mono())
                 .color(t.method_color(&entry.method)),
         )
-        .width(*METHOD_COLUMN)
+        .width(method_column())
         .align_x(Alignment::End),
         Space::new().width(SPACE_MD),
         container(url).width(Length::Fill).clip(true),
         Space::new().width(SPACE_MD),
         text(entry.status.clone())
             .size(TEXT_SM)
-            .font(UI_FONT_MEDIUM)
+            .font(ui_font_medium())
             .color(t.status_color(entry.code)),
     ]
     .align_y(Alignment::Center)
@@ -124,7 +125,7 @@ fn empty_state(t: &'static Tokens) -> Element<'static, Message> {
         .on_press(Message::Request(RequestMsg::NewTab));
     container(
         column![
-            text("No history yet").size(TEXT_MD).line_height(line(LINE_MD)).font(UI_FONT_MEDIUM).color(t.text),
+            text("No history yet").size(TEXT_MD).line_height(line(LINE_MD)).font(ui_font_medium()).color(t.text),
             text("Every request you send is listed here, newest first.")
                 .size(TEXT_SM)
                 .line_height(line(LINE_SM))

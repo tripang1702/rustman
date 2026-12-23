@@ -712,7 +712,7 @@ mod modal_focus_tests {
         assert!(state.modal_open(), "the Save dialog is up");
 
         let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
-            crate::ui::theme::UI_FONT,
+            crate::ui::theme::ui_font(),
             Pixels(16.0),
             Some("tiny-skia"),
         ))

@@ -8,7 +8,7 @@ use crate::app::AppState;
 use crate::message::{ExampleMsg, Message};
 use crate::state::examples::{create_name_input_id, save_name_input_id};
 use crate::ui::components::{Surface, field};
-use crate::ui::theme::{HAIRLINE, MONO, RADIUS_SM, SPACE_MD, TEXT_SM, Tokens};
+use crate::ui::theme::{HAIRLINE, mono, RADIUS_SM, SPACE_MD, TEXT_SM, Tokens};
 
 use super::locations::name_field;
 use super::{Dialog, MEDIUM, NARROW, cancel, confirm, label, note, paragraph, title};
@@ -119,7 +119,7 @@ fn editor<'a>(
 ) -> Element<'a, Message> {
     let widget = text_editor(content)
         .on_action(on_action)
-        .font(MONO)
+        .font(mono())
         .size(TEXT_SM)
         .height(Length::Fill)
         .padding(SPACE_MD)

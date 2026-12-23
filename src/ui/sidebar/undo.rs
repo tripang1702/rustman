@@ -1,7 +1,7 @@
 //! The toast that offers to restore the last deleted request or
 //! environment, floating at the bottom of the sidebar panel.
 
-use iced::widget::{Space, container, row, stack, text};
+use iced::widget::{Space, container, row, stack};
 use iced::{Alignment, Element, Length, Padding};
 
 use crate::app::AppState;
@@ -10,6 +10,7 @@ use crate::ui::components::Surface;
 use crate::ui::components::button::{Size, Variant, button_on};
 use crate::ui::components::menu::panel_style;
 use crate::ui::theme::{SPACE_LG, SPACE_MD, SPACE_XS, TEXT_SM, Tokens};
+use crate::ui::widgets::font::text;
 
 /// `panel` with the toast over its bottom edge while an undo is offered.
 /// The layer is always there so the panel's widget state survives it.

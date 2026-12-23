@@ -4,14 +4,15 @@
 use std::ops::Range;
 
 use iced::advanced::text::highlighter::{Format, Highlighter};
-use iced::widget::{Space, column, container, row, text, text_editor};
+use iced::widget::{Space, column, container, row, text_editor};
 use iced::{Alignment, Background, Border, Color, Element, Length};
 
 use crate::message::{Message, ResponseMsg};
 use crate::state::console::tag_len;
 use crate::state::tabs::RequestTabState;
 use crate::ui::components::button::{Size, Variant, button};
-use crate::ui::theme::{MONO, Palette, Tokens, UI_FONT_MEDIUM};
+use crate::ui::theme::{mono, Palette, Tokens, ui_font_medium};
+use crate::ui::widgets::font::text;
 
 const LINE_HEIGHT: f32 = 20.0;
 const MIN_HEIGHT: f32 = 140.0;
@@ -22,7 +23,7 @@ pub const CONSOLE_ID: &str = "script-console";
 /// The console's header and its lines, at most `max_height` tall.
 pub fn view<'a>(tab: &'a RequestTabState, t: &'a Tokens, max_height: f32) -> Element<'a, Message> {
     let header = row![
-        text("Console").size(11).color(t.text_muted).font(UI_FONT_MEDIUM),
+        text("Console").size(11).color(t.text_muted).font(ui_font_medium()),
         Space::new().width(Length::Fill),
         button(t, "Copy", Variant::Ghost, Size::Compact).on_press(Message::Response(ResponseMsg::CopyConsole)),
         button(t, "Clear", Variant::Ghost, Size::Compact).on_press(Message::Response(ResponseMsg::ClearConsole)),
@@ -33,7 +34,7 @@ pub fn view<'a>(tab: &'a RequestTabState, t: &'a Tokens, max_height: f32) -> Ele
     let editor = text_editor(&tab.console_editor)
         .id(CONSOLE_ID)
         .on_action(|a| Message::Response(ResponseMsg::ConsoleEdited(a)))
-        .font(MONO)
+        .font(mono())
         .size(12)
         .height(height)
         .style(|_theme, _status| text_editor::Style {

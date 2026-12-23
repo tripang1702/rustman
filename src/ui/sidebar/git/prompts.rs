@@ -1,7 +1,7 @@
 //! The panel's questions before anything it can't undo, and what the last
 //! refresh had to leave out of git.
 
-use iced::widget::{Space, column, container, row, text};
+use iced::widget::{Space, column, container, row};
 use iced::{Background, Border, Element, Length};
 
 use crate::app::AppState;
@@ -9,8 +9,9 @@ use crate::message::{GitMsg, Message};
 use crate::state::git::GitPrompt;
 use crate::ui::components::button::{Size, Variant, button};
 use crate::ui::theme::{
-    MONO, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_XS, TEXT_CAPTION, TEXT_SM, Tokens, UI_FONT_MEDIUM,
+    mono, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_XS, TEXT_CAPTION, TEXT_SM, Tokens, ui_font_medium,
 };
+use crate::ui::widgets::font::text;
 
 use super::changes::change_label;
 
@@ -29,7 +30,7 @@ pub fn prompt<'a>(state: &'a AppState, t: &'static Tokens) -> Element<'a, Messag
             let mut body = column![
                 text(path.display().to_string())
                     .size(TEXT_CAPTION)
-                    .font(MONO)
+                    .font(mono())
                     .color(t.text_muted),
                 text(init_note(*entries)).size(TEXT_SM).color(t.text_muted),
             ]
@@ -195,7 +196,7 @@ fn card<'a>(
     actions: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let inner = column![
-        text(title).size(TEXT_SM).font(UI_FONT_MEDIUM).color(t.text),
+        text(title).size(TEXT_SM).font(ui_font_medium()).color(t.text),
         body.into(),
         actions.into()
     ]
