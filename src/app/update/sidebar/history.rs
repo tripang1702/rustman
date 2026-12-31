@@ -41,8 +41,7 @@ fn open_as_draft(state: &mut AppState, entry: &HistoryEntry) {
     let mut tab = RequestTabState::from_saved(&entry.request);
     tab.saved_as = None;
     tab.scope_collection_id = None;
-    state.tabs.tabs.push(tab);
-    state.tabs.active = state.tabs.tabs.len() - 1;
+    state.tabs.add_tab(tab);
     state.tabs.reveal_active();
 }
 
@@ -109,6 +108,7 @@ mod tests {
     #[test]
     fn each_open_of_an_entry_is_its_own_unsaved_draft() {
         let (mut state, _dir) = app();
+        state.tabs.reveal_active();
         let entry = rustman_testkit::history_entry();
         let tabs = state.tabs.tabs.len();
         for _ in 0..2 {
@@ -140,6 +140,7 @@ mod tests {
     #[test]
     fn an_open_asked_for_before_a_clear_still_finds_its_entry() {
         let (mut state, _dir) = app();
+        state.tabs.reveal_active();
         let entry = rustman_testkit::history_entry();
         recorded(&mut state, &entry);
         let task = send(&mut state, SidebarMsg::HistoryEntryOpened(entry.id.clone()));

@@ -2143,12 +2143,24 @@ impl TabManager {
         self.tabs.iter_mut().find(|t| t.id == id)
     }
 
+    /// Adds `tab` as the active tab. While the workspace is still on the
+    /// Start card, its lone placeholder tab is replaced instead of left
+    /// behind as a second "New Request" tab.
+    pub fn add_tab(&mut self, tab: RequestTabState) {
+        if self.shows_start() {
+            self.tabs[0] = tab;
+            self.active = 0;
+        } else {
+            self.tabs.push(tab);
+            self.active = self.tabs.len() - 1;
+        }
+    }
+
     /// A new tab the user asked for, so it is revealed at once.
     pub fn new_tab(&mut self) {
         let mut tab = RequestTabState::new();
         tab.revealed = true;
-        self.tabs.push(tab);
-        self.active = self.tabs.len() - 1;
+        self.add_tab(tab);
     }
 
     /// The workspace is a single untouched tab: show the Start card in
@@ -2215,8 +2227,7 @@ impl TabManager {
         {
             self.active = idx;
         } else {
-            self.tabs.push(RequestTabState::from_saved(req));
-            self.active = self.tabs.len() - 1;
+            self.add_tab(RequestTabState::from_saved(req));
         }
         self.reveal_active();
     }
@@ -2777,9 +2788,13 @@ mod start_tests {
         tabs.close_tab(0);
         assert!(tabs.shows_start(), "closing the last tab is a fresh start");
         tabs.new_tab();
-        assert!(!tabs.shows_start(), "two tabs");
-        tabs.close_tab(0);
+        assert_eq!(tabs.tabs.len(), 1, "the start placeholder becomes the requested tab");
         assert!(!tabs.shows_start(), "a requested new tab is revealed");
+        tabs.new_tab();
+        assert_eq!(tabs.tabs.len(), 2, "a second request adds another tab");
+        tabs.close_tab(1);
+        tabs.close_tab(0);
+        assert!(tabs.shows_start(), "closing them all is a fresh start again");
     }
 
     #[test]
@@ -2821,6 +2836,8 @@ mod start_tests {
         let req: SavedRequest = RequestTabState::new().to_request().into();
         tabs.open_request(&req);
         assert!(!tabs.shows_start());
+        assert_eq!(tabs.tabs.len(), 1, "the start placeholder is replaced, not left as a second tab");
+        assert_eq!(tabs.active_tab().saved_as.as_ref().map(|(_, id)| id.as_str()), Some(req.id.as_str()));
     }
 }
 

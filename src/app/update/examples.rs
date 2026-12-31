@@ -235,8 +235,7 @@ fn try_example(state: &mut AppState) -> Task<Message> {
     };
     state.collection_page = None;
     state.example_view = None;
-    state.tabs.tabs.push(tab);
-    state.tabs.active = state.tabs.tabs.len() - 1;
+    state.tabs.add_tab(tab);
     state.tabs.reveal_active();
     super::request::handle(state, RequestMsg::Send)
 }
@@ -526,6 +525,7 @@ mod tests {
     #[test]
     fn trying_an_example_sends_a_copy_in_an_unlinked_tab_with_its_scope() {
         let (mut state, _dir) = app();
+        state.tabs.reveal_active();
         let folder = Group::new("api".into(), true, "Pets".into(), 0);
         let folder_id = folder.id.clone();
         storage::create_group(&state.db(), &folder).unwrap();

@@ -510,6 +510,7 @@ mod tests {
     fn only_a_loading_active_tab_ticks() {
         let dir = crate::test_support::TempDir::new("loading-tick");
         let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        state.tabs.reveal_active();
         state.tabs.new_tab();
         let idle = subscription(&state).units();
         state.tabs.tabs[0].is_loading = true;
