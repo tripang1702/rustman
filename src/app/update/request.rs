@@ -2711,6 +2711,7 @@ mod command_import_tests {
     #[test]
     fn a_background_parse_checkpoints_its_own_tab() {
         let (_dir, mut state) = app();
+        state.tabs.reveal_active();
         let background = state.tabs.active_tab().id.clone();
         state.tabs.new_tab();
         let cmd = "curl https://x.io";
@@ -3751,6 +3752,7 @@ mod close_tab_tests {
     /// Tabs A, B and a modified C.
     fn three_tabs(dir: &TempDir) -> (AppState, Vec<String>) {
         let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        state.tabs.reveal_active();
         state.tabs.new_tab();
         state.tabs.new_tab();
         state.tabs.tabs[2].modified = true;
@@ -3802,6 +3804,17 @@ mod close_tab_tests {
         let tab = state.tabs.active_tab();
         assert!(!before.contains(&tab.id), "the new tab is the active one");
         assert!(tab.revealed && !tab.body_editor.has_keyboard_focus());
+    }
+
+    #[test]
+    fn a_new_tab_from_the_start_card_replaces_the_placeholder() {
+        let dir = TempDir::new("new-tab-start");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        assert!(state.tabs.shows_start());
+        let _ = handle(&mut state, RequestMsg::NewTab);
+        assert_eq!(state.tabs.tabs.len(), 1, "not two New Request tabs");
+        assert!(!state.tabs.shows_start());
+        assert!(state.tabs.active_tab().revealed);
     }
 
     #[test]
@@ -4487,6 +4500,7 @@ mod tab_routing_tests {
     fn a_clipboard_import_lands_in_the_tab_it_was_asked_from() {
         let dir = TempDir::new("import-clipboard-tab");
         let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        state.tabs.reveal_active();
         let read = handle(&mut state, RequestMsg::ImportFromClipboard);
         state.tabs.new_tab();
         deliver(&mut state, with_clipboard(read, "curl https://imported.test/a"));
@@ -4498,6 +4512,7 @@ mod tab_routing_tests {
     fn a_file_import_lands_in_the_tab_it_was_asked_from_or_nowhere() {
         let dir = TempDir::new("import-file-tab");
         let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        state.tabs.reveal_active();
         let origin = state.tabs.active_tab().id.clone();
         state.tabs.new_tab();
         let ready = |tab_id: &str| RequestMsg::ImportFileReady {
@@ -4531,6 +4546,7 @@ mod tab_routing_tests {
         ];
         let dir = TempDir::new("paste-tab");
         let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        state.tabs.reveal_active();
         state.tabs.new_tab();
         for (edited, text) in editors {
             state.tabs.switch_to(0);
@@ -4546,6 +4562,7 @@ mod tab_routing_tests {
     fn a_paste_into_an_expanded_form_value_lands_in_its_tab() {
         let dir = TempDir::new("paste-form-tab");
         let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        state.tabs.reveal_active();
         let _ = handle(&mut state, RequestMsg::FormFieldAdded);
         let id = state.tabs.active_tab().form_fields[0].id.clone();
         let _ = handle(&mut state, RequestMsg::FormFieldValueChanged(id.clone(), "line 1\nline 2".into()));
