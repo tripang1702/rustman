@@ -1700,36 +1700,52 @@ fn apply(state: &mut AppState, msg: RequestMsg) -> Task<Message> {
     Task::none()
 }
 
-/// Ctrl+/ comments the lines of the code editor being typed in, and only
-/// that one: with the focus anywhere else, the URL bar included, it does
-/// nothing.
+/// Ctrl+/ comments the line under the caret, or every line in the selection,
+/// in the code editor being typed in and only that one: with the focus
+/// anywhere else, the URL bar included, it does nothing.
 fn toggle_comments(tab: &mut RequestTabState) -> Task<Message> {
     use crate::message::RequestTab;
-    fn toggle(editor: &mut iced_code_editor::CodeEditor) -> Task<iced_code_editor::Message> {
-        let toggled = toggle_js_comments(&editor.content());
-        let _ = editor.update(&iced_code_editor::Message::SelectAll);
-        editor.update(&iced_code_editor::Message::Paste(toggled))
-    }
     match tab.active_request_tab {
         RequestTab::Body if tab.body_editor.has_keyboard_focus() => {
             tab.modified = true;
-            let toggled = toggle_js_comments(&tab.body_editor.content());
-            tab.replace_body_text(toggled).map(|m| Message::Request(RequestMsg::BodyEdited(m)))
+            let task = toggle_editor_comments(&mut tab.body_editor);
+            tab.refresh_body_json_error();
+            task.map(|m| Message::Request(RequestMsg::BodyEdited(m)))
         }
         RequestTab::Scripts if tab.test_editor.has_keyboard_focus() => {
             tab.modified = true;
-            toggle(&mut tab.test_editor).map(|m| Message::Request(RequestMsg::TestScriptEdited(m)))
+            toggle_editor_comments(&mut tab.test_editor)
+                .map(|m| Message::Request(RequestMsg::TestScriptEdited(m)))
         }
         RequestTab::Scripts if tab.post_response_editor.has_keyboard_focus() => {
             tab.modified = true;
-            toggle(&mut tab.post_response_editor)
+            toggle_editor_comments(&mut tab.post_response_editor)
                 .map(|m| Message::Request(RequestMsg::PostResponseScriptEdited(m)))
         }
         RequestTab::Scripts if tab.pre_request_editor.has_keyboard_focus() => {
             tab.modified = true;
-            toggle(&mut tab.pre_request_editor).map(|m| Message::Request(RequestMsg::PreRequestScriptEdited(m)))
+            toggle_editor_comments(&mut tab.pre_request_editor)
+                .map(|m| Message::Request(RequestMsg::PreRequestScriptEdited(m)))
         }
         _ => Task::none(),
+    }
+}
+
+/// Toggles `//` line comments on the current line or selection through the
+/// editor's own command, so indentation, cursor and undo history are kept.
+/// The editor's token table only knows `//` for JS-like syntaxes, not `json`
+/// or `txt`, so lend it one for the edit and restore the real syntax at once.
+fn toggle_editor_comments(
+    editor: &mut iced_code_editor::CodeEditor,
+) -> Task<iced_code_editor::Message> {
+    let syntax = editor.syntax().to_owned();
+    if matches!(syntax.as_str(), "json" | "txt") {
+        editor.set_syntax("js");
+        let task = editor.update(&iced_code_editor::Message::ToggleComment);
+        editor.set_syntax(syntax);
+        task
+    } else {
+        editor.update(&iced_code_editor::Message::ToggleComment)
     }
 }
 
@@ -1985,35 +2001,6 @@ fn edit_class(tab: &RequestTabState, msg: &RequestMsg) -> EditClass {
         // (`import_into`, `attach_upload`): it may not be the active one.
         _ => Skip,
     }
-}
-
-/// Toggle `// ` comments on every non-empty line. If ALL non-empty lines already
-/// start with `//` they are removed; otherwise `// ` is prepended to each.
-fn toggle_js_comments(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let all_commented = lines
-        .iter()
-        .filter(|l| !l.trim().is_empty())
-        .all(|l| l.trim_start().starts_with("//"));
-    lines
-        .iter()
-        .map(|l| {
-            if l.trim().is_empty() {
-                l.to_string()
-            } else if all_commented {
-                let trimmed = l.trim_start();
-                let without = trimmed
-                    .strip_prefix("// ")
-                    .or_else(|| trimmed.strip_prefix("//"))
-                    .unwrap_or(trimmed);
-                let leading = &l[..l.len() - trimmed.len()];
-                format!("{leading}{without}")
-            } else {
-                format!("// {l}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 /// Parse a bulk-edit text block into key/value rows. One entry per line,
@@ -3980,6 +3967,54 @@ mod json_validation_tests {
         saved.body = "{oops".into();
         let tab = RequestTabState::from_saved(&saved);
         assert!(tab.body_json_error.is_some());
+    }
+
+    #[test]
+    fn json_errors_ignore_comments_and_keep_original_lines() {
+        let dir = TempDir::new("json-comment-error");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let tab = state.tabs.active_tab_mut();
+        tab.body_type = BodyType::Json;
+        tab.reset_body_editor("{\n  // \"off\": true,\n  \"on\": true // note\n}");
+        assert_eq!(tab.body_json_error, None);
+        tab.reset_body_editor("{\n  // note\n  sds: 32\n}");
+        let error = tab.body_json_error.as_deref().expect("unquoted key");
+        assert!(error.contains("line 3"), "{error}");
+    }
+
+    #[test]
+    fn ctrl_slash_toggles_only_the_line_under_the_caret() {
+        let dir = TempDir::new("json-comment-toggle");
+        let mut state = crate::app::scratch_state(dir.path().to_path_buf());
+        let tab = state.tabs.active_tab_mut();
+        tab.body_type = BodyType::Json;
+        tab.active_request_tab = crate::message::RequestTab::Body;
+        tab.reset_body_editor("{\n  \"on\": true,\n  \"off\": false // note\n}");
+        tab.body_editor.request_focus();
+        let _ = tab
+            .body_editor
+            .update(&iced_code_editor::Message::CanvasFocusGained);
+        let _ = tab
+            .body_editor
+            .update(&iced_code_editor::Message::GotoPosition(1, 2));
+        assert_eq!(tab.body_json_error, None);
+
+        let _ = handle(&mut state, RequestMsg::CommentToggle);
+        let tab = state.tabs.active_tab();
+        assert_eq!(
+            tab.body_editor.content(),
+            "{\n  // \"on\": true,\n  \"off\": false // note\n}"
+        );
+        assert_eq!(tab.body_json_error, None);
+
+        let _ = handle(&mut state, RequestMsg::CommentToggle);
+        let tab = state.tabs.active_tab();
+        assert_eq!(
+            tab.body_editor.content(),
+            "{\n  \"on\": true,\n  \"off\": false // note\n}"
+        );
+        assert_eq!(tab.body_editor.syntax(), "json");
+        assert_eq!(tab.body_json_error, None);
     }
 }
 

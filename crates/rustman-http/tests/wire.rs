@@ -432,6 +432,24 @@ async fn multipart_forms_stay_multipart_without_files() {
 }
 
 #[tokio::test]
+async fn json_comments_are_stripped_before_the_body_is_sent() {
+    let (url, server) = serve_once(ok());
+    let mut req = post(url, BodyType::Json);
+    req.body =
+        "{\n  // \"off\": true,\n  \"url\": \"https://x.io/a//b\", // note\n  \"on\": true\n}"
+            .into();
+
+    send_to_test_server(&req).await;
+    let wire = server.join().unwrap();
+    assert_eq!(wire.header("content-type"), ["application/json"]);
+    assert_eq!(
+        wire.body_text(),
+        "{\n  \n  \"url\": \"https://x.io/a//b\", \n  \"on\": true\n}"
+    );
+    assert!(serde_json::from_str::<serde_json::Value>(&wire.body_text()).is_ok());
+}
+
+#[tokio::test]
 async fn xml_bodies_are_sent_as_application_xml() {
     let (url, server) = serve_once(ok());
     let mut req = post(url, BodyType::Xml);
