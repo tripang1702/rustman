@@ -1,6 +1,8 @@
 //! A request with its `{{variables}}` expanded: the one input every
 //! transport and exporter works from.
 
+use std::borrow::Cow;
+
 use super::collection::SavedRequest;
 use super::environment::AppEnvironment;
 use super::headers::Headers;
@@ -9,6 +11,7 @@ use super::request::{
     ApiKeyLocation, FormField, FormFieldType, HttpMethod, KeyValue, TokenPlacement, graphql_body,
 };
 use crate::template::resolve_url_in;
+use crate::text::strip_json_comments;
 use crate::url::{encode_query_component, split_fragment};
 use crate::vars::{VariableScope, substitute_in};
 
@@ -171,7 +174,18 @@ fn resolve_body<'a>(body: Body<'a>, scope: &VariableScope) -> ResolvedBody<'a> {
     let sub = |text: &str| substitute_in(text, scope);
     match body {
         Body::None => ResolvedBody::None,
-        Body::Json(text) => ResolvedBody::Json(sub(text)),
+        Body::Json(text) => {
+            // Comments are editor-only: drop them before variables expand so a
+            // commented-out `{{var}}` is not resolved, and again after so a
+            // value that carries `//` cannot leak a comment onto the wire.
+            let stripped = strip_json_comments(text);
+            let expanded = sub(stripped.as_ref());
+            let body = match strip_json_comments(&expanded) {
+                Cow::Borrowed(_) => expanded,
+                Cow::Owned(body) => body,
+            };
+            ResolvedBody::Json(body)
+        }
         Body::Xml(text) => ResolvedBody::Xml(sub(text)),
         Body::Text(text) => ResolvedBody::Text(sub(text)),
         Body::GraphQl {
@@ -359,6 +373,26 @@ mod tests {
         );
         assert_eq!(resolved.body, ResolvedBody::Json("{\"id\": \"7\"}".into()));
         assert_eq!(resolved.full_url(), "https://api.example.com/items?page=2");
+    }
+
+    #[test]
+    fn json_comments_are_dropped_before_the_body_is_sent() {
+        let mut req = request();
+        req.body.kind = BodyKind::Json;
+        req.body.text =
+            "{\n  // \"off\": true,\n  \"url\": \"https://x.io/a//b\",\n  \"on\": {{on}} // note\n}"
+                .into();
+        let resolved = req.resolve(Some(&env(&[("on", "true")])));
+        assert_eq!(
+            resolved.body,
+            ResolvedBody::Json(
+                "{\n  \n  \"url\": \"https://x.io/a//b\",\n  \"on\": true \n}".into()
+            )
+        );
+
+        req.body.text = "{\"a\": {{raw}}\n}".into();
+        let resolved = req.resolve(Some(&env(&[("raw", "1 // injected")])));
+        assert_eq!(resolved.body, ResolvedBody::Json("{\"a\": 1 \n}".into()));
     }
 
     #[test]
